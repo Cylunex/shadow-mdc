@@ -41,6 +41,7 @@ from .strm_export import (
     read_sidecar,
     read_sidecar_scope,
 )
+from .tvbox_stream import BrowserStreams
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +78,7 @@ def token_ok(expected: str | None, supplied: str | None) -> bool:
 
 class StrmRelay:
     def __init__(self, pan: PanService, *, index_dir: Path | None = None) -> None:
+        self.streams = BrowserStreams(max_connections=8)
         self._pan = pan
         self._index_dir = index_dir
         self._picks: OrderedDict[tuple[str, int, str, str], str] = OrderedDict()

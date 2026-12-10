@@ -33,7 +33,7 @@ def detect_media_part(path: Path, code: str | None) -> MediaPart | None:
     if parent_match:
         return MediaPart(index=int(parent_match.group("number")))
 
-    if code is None:
+    if code is None or re.fullmatch(_code_pattern(code), stem, re.IGNORECASE):
         return None
     match = _VERSION_PART.search(stem) or _TRAILING_PART.search(stem)
     if match:
@@ -62,6 +62,10 @@ def _subtitle_name(subtitle: Path) -> tuple[str, str]:
     if match is None:
         return subtitle.stem, ""
     return subtitle.stem[:match.start()], match.group()
+
+
+def subtitle_media_stem(subtitle: Path) -> str:
+    return _subtitle_name(subtitle)[0]
 
 
 def subtitle_matches_stem(subtitle: Path, stem: str) -> bool:

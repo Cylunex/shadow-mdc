@@ -74,7 +74,7 @@ async def open_proxy(proxy: httpx.URL, request: httpx.Request) -> AsyncIterator[
     )
     try:
         result = await connection.handle_async_request(httpcore.Request(
-            b"GET",
+            request.method.encode("ascii"),
             httpcore.URL(scheme=url.raw_scheme, host=url.raw_host, port=url.port, target=url.raw_path),
             headers=request.headers.raw,
             extensions=request.extensions,

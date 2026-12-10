@@ -107,12 +107,15 @@ async def test_backfill_dry_run_and_partial_failure_preserve_manual_fields(tmp_p
         work_id = work.id
 
     calls: list[list[str]] = []
+    offline = True
 
     def serve(request: httpx.Request) -> httpx.Response:
         queries = json.loads(request.content)["codes"]
         calls.append(queries)
         if len(queries) == 1:
-            return httpx.Response(503)
+            if offline:
+                return httpx.Response(503)
+            return httpx.Response(200, json={"results": [miss(queries[0])]})
         results = [hit(code) if code == first else miss(code) for code in queries]
         results[1] = {**hit("OTHER-999"), "query": queries[1]}
         return httpx.Response(200, json={"results": results})
@@ -123,12 +126,21 @@ async def test_backfill_dry_run_and_partial_failure_preserve_manual_fields(tmp_p
         assert preview.candidates == 100 and preview.matched == 1 and preview.updated == 0
         with database.session() as session:
             assert session.scalar(select(func.count()).select_from(SourceSnapshot)) == 0
-        outcome = await enrich_existing_jav_from_service(database, provider)
+        outcome = await enrich_existing_jav_from_service(database, provider, run_id="test-run")
         assert outcome.candidates == 101 and outcome.batches_completed == 1
         assert outcome.error and "503" in outcome.error
         assert outcome.conflicts == 1
         assert outcome.matched == outcome.updated == 1 and outcome.not_found == 98
         assert [len(query) for query in calls] == [100, 100, 1, 1]
+        offline = False
+        with database.session() as session:
+            session.add(Work(title="New candidate", family="jav", primary_code="NEW-123", created_at=start))
+        resumed = await enrich_existing_jav_from_service(database, provider, run_id="test-run", resume=True)
+        assert resumed.batches_completed == 2 and resumed.processed == 101
+        assert resumed.updated == 1 and resumed.not_found == 99 and resumed.error is None
+        assert calls[-1] == calls[-2] == ["OTHER-199"]
+        assert await enrich_existing_jav_from_service(database, provider, run_id="test-run", resume=True) == resumed
+        assert len(calls) == 5
     finally:
         await provider.aclose()
 
@@ -140,5 +152,5 @@ async def test_backfill_dry_run_and_partial_failure_preserve_manual_fields(tmp_p
         assert work.studio == "Fixture studio" and work.tags == ["Existing tag"]
         assert work.artwork[0]["url"] == "https://images.example.com/local.jpg"
         assert work.field_sources["studio"] == "r18dump"
-        assert session.scalar(select(func.count()).select_from(Work)) == 101
+        assert session.scalar(select(func.count()).select_from(Work)) == 102
         assert session.scalar(select(func.count()).select_from(SourceSnapshot)) == 1

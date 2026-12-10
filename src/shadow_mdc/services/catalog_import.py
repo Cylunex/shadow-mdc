@@ -319,7 +319,10 @@ def _resolve_bundle_root(root: Path) -> _ResolvedBundle:
 
 
 def _unwrap_single_directory(root: Path) -> Path:
-    children = [path for path in root.iterdir() if path.name not in {".DS_Store", "__MACOSX"}]
+    children = [
+        path for path in root.iterdir()
+        if path.name.casefold() not in {".ds_store", "__macosx"} and not path.name.startswith("._")
+    ]
     if len(children) == 1 and children[0].is_dir():
         return children[0]
     return root

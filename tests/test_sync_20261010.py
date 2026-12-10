@@ -318,7 +318,7 @@ def test_stream_cache_expiry_requires_known_t() -> None:
 
 
 def test_strm_relay_caches_signed_url_and_isolates_cancel(tmp_path: Path) -> None:
-    future = int(datetime(2026, 12, 1, tzinfo=UTC).timestamp())
+    future = int((datetime.now(UTC) + timedelta(hours=1)).timestamp())
     calls: list[str] = []
     started = asyncio.Event()
     release = asyncio.Event()

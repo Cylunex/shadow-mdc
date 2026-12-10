@@ -96,7 +96,8 @@ MEDIA_PATH=/path/to/media docker compose up -d --build
 
 - **OpenList 模式**（默认，原有行为）：`.strm` = `{URL 前缀}/{115 路径}`。
 - **302 中转模式**：`.strm` = `{对外地址}/api/strm/play/{115 file_id}[?token=…]`。本服务收到播放请求后
-  用播放器同一 User-Agent 向 115 取直链并 302 跳转；直链失败才回退到 115 播放/转码地址。
+  用播放器同一 User-Agent 向 115 取直链并 302 跳转。直链失败时尝试 115 播放/转码地址。
+  没有 User-Agent 的播放器由 MDC 使用同一个备用 User-Agent 取链并转发正文，支持 HEAD、单段 Range 和 HLS。
   设置了令牌时必须携带正确的 `token`，否则返回 403。建议仅在局域网暴露。
 - 修改对外地址、令牌、模式或前缀后，会按目录内 `.shadow-strm.json` 记录的 file_id **原地重写**
   现有 `.strm`，不重新导出；也可点“按当前设置重写 STRM”。
@@ -387,8 +388,10 @@ Docker 镜像已经包含 `ffmpeg`；直接在 Windows/macOS/Linux 本地运行�
 
 脚本使用同一个私有配置，通过 `POST /videos/batch` 每次最多查询 100 个番号，分批写回已有作品的空字段，
 并保留人工字段。返回记录与查询番号冲突时，该条计入冲突结果。打开 `--dry-run` 时只查询和统计。
-连接或服务故障重试后仍失败时，脚本退出并报告已完成批次，
-已提交的补全可以安全重跑。需要使用本地转储时，可通过 `--sqlite` 指定文件。
+正式运行会打印任务 ID，并在目录数据库里保存本次候选清单及已提交进度。中断后使用
+`python scripts/enrich_from_r18_dump.py --resume <任务 ID>` 从该清单的未完成项继续。
+`--limit`、`--offset`、`--year` 和 `--codes` 用于创建新任务时筛选。
+需要使用本地转储时，可通过 `--sqlite` 指定文件。
 
 JavDB **短评**经移动端 App API（``/api/v1/movies/{id}/reviews``）刮入本地 ``work.reviews``，详情页「精选评价」直接展示，不嵌外站。新刮/刷新作品会自动带上；已有库可用 ``scripts/backfill_javdb_reviews.py --code SSNI-806`` 补写，或对单部 ``POST /api/works/{id}/refresh`` 重刮。片源里的 JavDB 镜像仅作外站深链备用，与短评落库无关。
 

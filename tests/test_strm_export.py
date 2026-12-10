@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from shadow_mdc.api import app
 from shadow_mdc.services import pan as pan_module
-from shadow_mdc.services import strm_export
+from shadow_mdc.services import strm_export, tvbox_stream
 from shadow_mdc.services.emby_notify import EmbyNotifier, post_media_updated
 from shadow_mdc.services.media_server import MediaServerSettings
 from shadow_mdc.services.pan import (
@@ -625,6 +627,58 @@ def test_relay_errors() -> None:
         asyncio.run(StrmRelay(_fake_pan(_FakeRelayClient(download=None, play=None))).resolve("5", "x"))
     assert nothing.value.status_code == 502
     assert token_ok(None, None) and token_ok("a", "a") and not token_ok("a", "b") and not token_ok("a", None)
+
+
+def test_strm_play_without_user_agent_proxies_with_matching_headers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'app.db'}")
+    calls: list[tuple[str, str, str, str | None]] = []
+
+    @asynccontextmanager
+    async def open_stream(
+        url: str, *, headers: dict[str, str], method: str, **_options: object,
+    ) -> AsyncIterator[tuple[httpx.URL, httpx.Response]]:
+        path = httpx.URL(url).path
+        received_range = headers.get("Range")
+        calls.append((path, method, headers["User-Agent"], received_range))
+        if path == "/manifest" and not received_range:
+            payload = b"#EXTM3U\n#EXTINF:2,\npart.ts\n"
+            response = httpx.Response(200, stream=httpx.ByteStream(payload), request=httpx.Request(method, url))
+        else:
+            response = httpx.Response(
+                206, headers={"content-range": "bytes 0-2/9", "content-length": "3"},
+                stream=httpx.ByteStream(b"abc"), request=httpx.Request(method, url),
+            )
+        yield httpx.URL(url), response
+
+    monkeypatch.setattr(tvbox_stream, "open_remote", open_stream)
+    with TestClient(app) as client:
+        client.headers.pop("user-agent", None)
+        relay = app.state.runtime.strm_relay
+        fake = _FakeRelayClient(download="https://cdn.115/manifest", play=None)
+        monkeypatch.setattr(relay, "_pan", _fake_pan(fake, ua="RelayUA"))
+        assert client.put("/api/pan/settings", json={"strm_token": "secret"}).status_code == 200
+
+        path = "/api/strm/play/123?token=secret"
+        assert client.get("/api/strm/play/123").status_code == 403
+        head = client.head(path, headers={"Range": "bytes=0-2"})
+        assert head.status_code == 206 and head.content == b""
+        assert head.headers["content-range"] == "bytes 0-2/9"
+        manifest = client.get(path)
+        assert manifest.status_code == 200
+        resource = manifest.text.splitlines()[-1]
+        assert resource.count("/") == 1 and "cdn.115" not in manifest.text
+        segment = client.get("/api/strm/play/" + resource, headers={"Range": "bytes=0-2"})
+        assert segment.status_code == 206 and segment.content == b"abc"
+        assert client.get("/api/strm/play/" + resource.split("/")[0] + "/unknown").status_code == 404
+        assert fake.uas == ["RelayUA", "RelayUA"]
+        assert calls == [
+            ("/manifest", "HEAD", "RelayUA", "bytes=0-2"),
+            ("/manifest", "GET", "RelayUA", None),
+            ("/part.ts", "GET", "RelayUA", "bytes=0-2"),
+        ]
 
 
 def test_strm_play_endpoint_redirects_with_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

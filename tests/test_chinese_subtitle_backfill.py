@@ -1,4 +1,4 @@
-"""Chinese subtitle backfill checks the primary stream and its language suffixes."""
+"""Check Chinese subtitles for each stream and its language and part markers."""
 
 from pathlib import Path
 
@@ -68,6 +68,52 @@ def test_backfill_adds_chinese_alongside_foreign_and_unrelated_sidecars(tmp_path
         calls.clear()
         assert fetcher.fetch("SSIS-001", root, "SSIS-001").status == "exists"
         assert not calls
+
+
+def test_backfill_matches_each_part_and_resumes_within_a_directory(tmp_path: Path) -> None:
+    db = Database(f"sqlite:///{tmp_path / 'backfill.db'}")
+    db.initialize()
+    root = tmp_path / "library"
+    root.mkdir()
+    for name in ("SSIS-001-CD1.strm", "SSIS-001-CD2.strm", "SSIS-001-CD3.strm", "SSIS-001-CD1.zh.srt"):
+        (root / name).touch()
+    search = '<table>' + "".join(
+        f'<tr><td><a href="/{i}">SSIS-001{part}.zh.srt</a></td></tr>'
+        for i, part in enumerate(("", "-CD2", "-CD3"))
+    ) + '</table>'
+    requested: list[str] = []
+
+    def upstream(req: httpx.Request) -> httpx.Response:
+        requested.append(req.url.path)
+        if req.url.path == "/index.php":
+            return httpx.Response(200, text=search)
+        if req.url.path.endswith(".srt"):
+            return httpx.Response(200, content=b"1\n00:00:01,000 --> 00:00:02,000\nTitle\n")
+        return httpx.Response(200, text=f'<a id="download_zh-CN" href="{req.url.path}.srt">Download</a>')
+
+    def fetcher() -> SubtitleCatFetcher:
+        return SubtitleCatFetcher(client=httpx.Client(transport=httpx.MockTransport(upstream)), min_interval_seconds=0)
+
+    job = SubtitleBackfillJob(database=db, fetcher_factory=fetcher)
+    with db.session() as session:
+        repo = Repository(session)
+        task = repo.create_task_run(kind=TASK_KIND, scope=str(root))
+        repo.save_checkpoint(CHECKPOINT_KEY, kind=TASK_KIND, status="running",
+                             cursor={"root": str(root), "limit": 1}, task_id=task.id)
+        task_id = task.id
+    assert job.run_sync(task_id) == "paused"
+    assert job.status().last_file == "SSIS-001-CD2.strm"
+    assert (root / "SSIS-001-CD2.zh.srt").is_file()
+    assert not (root / "SSIS-001-CD3.zh.srt").exists()
+    with db.session() as session:
+        repo = Repository(session)
+        task = repo.create_task_run(kind=TASK_KIND, scope=str(root))
+        repo.save_checkpoint(CHECKPOINT_KEY, kind=TASK_KIND, status="running", task_id=task.id)
+        task_id = task.id
+    assert job.run_sync(task_id) == "done"
+    assert (root / "SSIS-001-CD3.zh.srt").is_file()
+    assert job.status().stats.processed_files == 3
+    assert requested == ["/index.php", "/1", "/1.srt", "/index.php", "/2", "/2.srt"]
 
 
 def test_only_uppercase_stream_is_discovered(tmp_path: Path) -> None:

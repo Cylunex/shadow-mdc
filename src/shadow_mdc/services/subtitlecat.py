@@ -30,8 +30,10 @@ from ..identity import extract_code
 from ..media.nfo_import import parse_movie_nfo, resolve_sidecar_nfo
 from ..media.parts import (
     SUBTITLE_EXTENSIONS,
+    detect_media_part,
     media_stem_is_ambiguous,
     subtitle_matches_stem,
+    subtitle_media_stem,
     subtitle_satisfies_chinese_backfill,
 )
 from ..media.subtitle_validation import SrtTiming, inspect_srt
@@ -96,11 +98,11 @@ def _edition(name: str) -> frozenset[str]:
     return labels
 
 
-def _release_edition(directory: Path, stem: str) -> frozenset[str]:
+def _remote_stem(directory: Path, stem: str) -> str | None:
     for entry in read_sidecar(directory):
         if Path(entry.name).stem == stem and entry.remote_path:
-            return _edition(PurePosixPath(entry.remote_path).stem) or _edition(stem)
-    return _edition(stem)
+            return PurePosixPath(entry.remote_path).stem
+    return None
 
 
 def _timing_warning(directory: Path, stem: str, timing: SrtTiming) -> str | None:
@@ -149,6 +151,7 @@ class SubtitleFetchResult:
 
 def parse_search(
     page: str, code: str, base_url: str, *, edition: frozenset[str] = frozenset(),
+    part: int | None = None,
 ) -> list[SubtitleCatHit]:
     """Rows with a matching catalogue number and edition, best first."""
     hits: list[SubtitleCatHit] = []
@@ -156,8 +159,14 @@ def parse_search(
         name = html.unescape(match.group("name")).strip()
         normalized = unicodedata.normalize("NFKC", name)
         suffix = Path(normalized).suffix
-        stem = normalized.removesuffix(suffix) if suffix.casefold() in SUBTITLE_EXTENSIONS else normalized
+        stem = (
+            subtitle_media_stem(Path(normalized))
+            if suffix.casefold() in SUBTITLE_EXTENSIONS else normalized
+        )
         if not _code_in_name(stem, code) or _edition(stem) != edition:
+            continue
+        candidate_part = detect_media_part(Path(f"{strip_remaster_marker(stem)}.strm"), code)
+        if (candidate_part.index if candidate_part else None) != part:
             continue
         downloads_match = _DOWNLOADS.search(match.group("rest"))
         downloads = int(downloads_match.group(1).replace(",", "")) if downloads_match else 0
@@ -291,14 +300,16 @@ class SubtitleCatFetcher:
         response.raise_for_status()
         return response
 
-    def lookup(self, code: str, *, edition: frozenset[str] | None = None) -> SubtitleCatPick | None:
+    def lookup(
+        self, code: str, *, edition: frozenset[str] | None = None, part: int | None = None,
+    ) -> SubtitleCatPick | None:
         """Best zh-CN (else zh-TW) subtitle for ``code``; None when not found."""
 
         base_code = strip_remaster_marker(code)
         if edition is None:
             edition = frozenset({"remastered"}) if base_code != code.strip() else frozenset()
         page = self._get(f"{self.base_url.rstrip('/')}/index.php", params={"search": base_code}).text
-        hits = parse_search(page, base_code, self.base_url, edition=edition)
+        hits = parse_search(page, base_code, self.base_url, edition=edition, part=part)
         fallback: SubtitleCatPick | None = None
         for hit in hits[: self.max_detail_pages]:
             links = parse_detail_zh_links(self._get(hit.detail_url).text, self.base_url)
@@ -320,13 +331,19 @@ class SubtitleCatFetcher:
             local_state = chinese_subtitle_state(directory, stem)
             if local_state:
                 return SubtitleFetchResult(code=code, status=local_state, path=target)
-            edition = _release_edition(directory, stem)
+            remote_stem = _remote_stem(directory, stem)
+            edition = _edition(remote_stem or "") or _edition(stem)
+            base_code = strip_remaster_marker(code)
+            media_part = detect_media_part(directory / f"{strip_remaster_marker(stem)}.strm", base_code)
+            if media_part is None and remote_stem:
+                media_part = detect_media_part(Path(f"{strip_remaster_marker(remote_stem)}.strm"), base_code)
+            part = media_part.index if media_part else None
             if parse_remaster_identity(code):
                 edition = edition | {"remastered"}
-            cache_key = f"v2:{_compact(code)}:{','.join(sorted(edition))}"
+            cache_key = f"v3:{_compact(code)}:{','.join(sorted(edition))}:{part or 0}"
             if not dry_run and self._miss_cached(cache_key):
                 return SubtitleFetchResult(code=code, status="cached-miss")
-            pick = self.lookup(code, edition=edition)
+            pick = self.lookup(code, edition=edition, part=part)
             if pick is None:
                 if not dry_run:
                     self._remember_miss(cache_key)

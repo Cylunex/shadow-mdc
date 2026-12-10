@@ -1,9 +1,9 @@
 """Resumable, rate-limited subtitle backfill over an existing STRM library.
 
 The job walks every directory under a STRM root that contains ``.strm`` files,
-checks the primary STRM for a Chinese or language-unspecified sidecar, and asks
-SubtitleCat for the rest. Progress is stored in a :class:`JobCheckpoint` row after each directory so
-a restart (or a manual stop) continues from the last finished directory.
+checks every STRM for a Chinese or language-unspecified sidecar, and asks
+SubtitleCat for the rest. Progress is stored after each asset so a restart
+can resume inside a partially processed directory.
 
 Rate limiting is enforced by :class:`SubtitleCatFetcher` itself (a minimum gap
 between HTTP requests); the job adds a per-run ``limit`` on remote lookups and
@@ -47,6 +47,7 @@ class SubtitleFetcherLike(Protocol):
 class BackfillStats(BaseModel):
     total_dirs: int = 0
     processed: int = 0
+    processed_files: int = 0
     written: int = 0
     exists: int = 0
     ambiguous: int = 0
@@ -61,6 +62,8 @@ class BackfillStats(BaseModel):
 class BackfillCursor(BaseModel):
     root: str
     last_dir: str | None = None
+    active_dir: str | None = None
+    last_file: str | None = None
     dry_run: bool = False
     limit: int | None = None
 
@@ -70,6 +73,8 @@ class BackfillStatus(BaseModel):
     running: bool
     root: str | None = None
     last_dir: str | None = None
+    active_dir: str | None = None
+    last_file: str | None = None
     task_id: str | None = None
     dry_run: bool = False
     limit: int | None = None
@@ -83,23 +88,17 @@ def iter_strm_dirs(root: Path) -> Iterator[Path]:
 
     seen: set[Path] = set()
     for strm in root.rglob("*.strm", case_sensitive=False):
-        if strm.is_file():
+        if not strm.name.startswith("._") and strm.is_file():
             seen.add(strm.parent)
     yield from sorted(seen, key=lambda item: str(item))
 
 
-def primary_strm(directory: Path) -> Path | None:
-    """The main-part ``.strm`` of a directory (shortest name, then alphabetical)."""
-
-    try:
-        files = [
-            entry for entry in directory.iterdir() if entry.suffix.casefold() == ".strm" and entry.is_file()
-        ]
-    except OSError:
-        return None
-    if not files:
-        return None
-    return sorted(files, key=lambda item: (len(item.stem), item.stem))[0]
+def _streams(directory: Path) -> list[Path]:
+    return sorted(
+        (entry for entry in directory.iterdir()
+         if not entry.name.startswith("._") and entry.suffix.casefold() == ".strm" and entry.is_file()),
+        key=lambda entry: entry.name,
+    )
 
 
 def directory_code(directory: Path, strm: Path) -> str | None:
@@ -138,6 +137,8 @@ class SubtitleBackfillJob:
                 running=self.running,
                 root=cursor.root,
                 last_dir=cursor.last_dir,
+                active_dir=cursor.active_dir,
+                last_file=cursor.last_file,
                 task_id=checkpoint.task_id,
                 dry_run=cursor.dry_run,
                 limit=cursor.limit,
@@ -159,8 +160,11 @@ class SubtitleBackfillJob:
             stats = BackfillStats()
             if existing is not None and not restart and existing.status != "done":
                 previous = BackfillCursor.model_validate(existing.cursor)
-                if previous.root == str(root) and previous.dry_run == dry_run:
+                if (previous.root == str(root) and previous.dry_run == dry_run
+                        and "last_file" in previous.model_fields_set):
                     cursor.last_dir = previous.last_dir
+                    cursor.active_dir = previous.active_dir
+                    cursor.last_file = previous.last_file
                     stats = BackfillStats.model_validate(
                         {k: v for k, v in (existing.stats or {}).items() if k != "reason"}
                     )
@@ -216,7 +220,7 @@ class SubtitleBackfillJob:
 
     # -- worker ----------------------------------------------------------------
     def run_sync(self, task_id: str) -> str:
-        """Process directories until done, stopped, or limited. Returns final status."""
+        """Process STRM assets until done, stopped, or limited. Returns final status."""
 
         with self.database.session() as session:
             checkpoint = Repository(session).get_checkpoint(CHECKPOINT_KEY)
@@ -226,6 +230,10 @@ class SubtitleBackfillJob:
             stats = BackfillStats.model_validate(
                 {k: v for k, v in (checkpoint.stats or {}).items() if k != "reason"}
             )
+        if "last_file" not in cursor.model_fields_set:
+            # A directory-only checkpoint did not visit the other versions/parts.
+            cursor.last_dir = None
+            stats = BackfillStats()
         fetcher = self.fetcher_factory()
         final_status = "done"
         reason: str | None = None
@@ -235,33 +243,44 @@ class SubtitleBackfillJob:
             directories = list(self.dir_lister(Path(cursor.root)))
             stats.total_dirs = len(directories)
             for directory in directories:
-                if cursor.last_dir is not None and str(directory) <= cursor.last_dir:
+                name = str(directory)
+                if cursor.last_dir is not None and name <= cursor.last_dir:
                     continue
-                if self._stop.is_set():
-                    if self._shutting_down:
-                        final_status, reason = "running", None
-                    else:
-                        final_status, reason = "paused", "stopped by user"
+                last_file = cursor.last_file if cursor.active_dir == name else None
+                for strm in _streams(directory):
+                    if last_file is not None and strm.name <= last_file:
+                        continue
+                    if self._stop.is_set():
+                        final_status, reason = (
+                            ("running", None) if self._shutting_down else ("paused", "stopped by user")
+                        )
+                        break
+                    if self._cancelled(task_id):
+                        final_status, reason = "paused", "task cancelled"
+                        break
+                    if cursor.limit is not None and lookups_this_run >= cursor.limit:
+                        final_status, reason = "paused", f"run limit {cursor.limit} reached"
+                        break
+                    outcome = self._process(fetcher, strm, dry_run=cursor.dry_run)
+                    _count(stats, outcome)
+                    if outcome in _REMOTE_STATUSES:
+                        lookups_this_run += 1
+                        stats.remote_lookups += 1
+                    consecutive_errors = consecutive_errors + 1 if outcome == "error" else 0
+                    # Leave the failing asset pending if the source is unhealthy.
+                    if consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
+                        final_status = "paused"
+                        reason = f"{MAX_CONSECUTIVE_ERRORS} consecutive errors; upstream unhealthy"
+                        break
+                    cursor.active_dir, cursor.last_file = name, strm.name
+                    stats.processed_files += 1
+                    self._save(task_id, "running", cursor, stats)
+                if final_status != "done":
                     break
-                if self._cancelled(task_id):
-                    final_status, reason = "paused", "task cancelled"
-                    break
-                if cursor.limit is not None and lookups_this_run >= cursor.limit:
-                    final_status, reason = "paused", f"run limit {cursor.limit} reached"
-                    break
-                outcome = self._process(fetcher, directory, dry_run=cursor.dry_run)
-                _count(stats, outcome)
-                if outcome in _REMOTE_STATUSES:
-                    lookups_this_run += 1
-                    stats.remote_lookups += 1
-                consecutive_errors = consecutive_errors + 1 if outcome == "error" else 0
-                cursor.last_dir = str(directory)
+                cursor.last_dir = name
+                cursor.active_dir = cursor.last_file = None
                 stats.processed += 1
                 self._save(task_id, "running", cursor, stats)
-                if consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
-                    final_status = "paused"
-                    reason = f"{MAX_CONSECUTIVE_ERRORS} consecutive errors; upstream unhealthy"
-                    break
         except Exception as exc:  # job must record failure, never crash the app
             log.exception("subtitle backfill failed")
             final_status, reason = "failed", str(exc)
@@ -273,10 +292,8 @@ class SubtitleBackfillJob:
         self._finish(task_id, final_status, cursor, stats, reason)
         return final_status
 
-    def _process(self, fetcher: SubtitleFetcherLike, directory: Path, *, dry_run: bool) -> str:
-        strm = primary_strm(directory)
-        if strm is None:
-            return "no-code"
+    def _process(self, fetcher: SubtitleFetcherLike, strm: Path, *, dry_run: bool) -> str:
+        directory = strm.parent
         try:
             local_state = chinese_subtitle_state(directory, strm.stem)
         except OSError:

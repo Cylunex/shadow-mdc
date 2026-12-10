@@ -16,7 +16,6 @@ from shadow_mdc.services.subtitle_backfill import (
     SubtitleBackfillJob,
     directory_code,
     iter_strm_dirs,
-    primary_strm,
 )
 from shadow_mdc.services.subtitlecat import SubtitleFetchResult
 
@@ -56,8 +55,7 @@ def test_strm_dir_helpers(tmp_path: Path) -> None:
     dirs = list(iter_strm_dirs(tmp_path))
     assert len(dirs) == 4
     multi = tmp_path / "JAV" / "[ABP-002] title"
-    strm = primary_strm(multi)
-    assert strm is not None and strm.stem == "ABP-002"
+    strm = multi / "ABP-002_1.strm"
     assert directory_code(multi, strm) == "ABP-002"
 
 
@@ -93,20 +91,21 @@ def test_backfill_is_resumable_and_skips_existing(tmp_path: Path) -> None:
             CHECKPOINT_KEY,
             kind="subtitle-backfill",
             status="running",
-            cursor={"root": str(root), "last_dir": status.last_dir, "limit": None},
+            cursor={"root": str(root), "last_dir": status.last_dir, "last_file": None, "limit": None},
             task_id=task.id,
         )
         second_task = task.id
     assert job.run_sync(second_task) == "done"
-    assert fetcher.calls == ["ABP-001", "ABP-002", "ABP-004"]
+    assert fetcher.calls == ["ABP-001", "ABP-002", "ABP-002", "ABP-004"]
     final = job.status()
     assert final.status == "done"
-    assert final.stats.written == 2
+    assert final.stats.written == 3
     assert final.stats.exists == 1
     assert final.stats.miss == 1
     assert final.stats.processed == 4
     assert (root / "JAV" / "[ABP-002] title" / "ABP-002.zh.srt").is_file()
-    assert not (root / "JAV" / "[ABP-002] title" / "ABP-002_1.zh.srt").exists()
+    assert (root / "JAV" / "[ABP-002] title" / "ABP-002_1.zh.srt").is_file()
+    assert final.stats.processed_files == 5
     with database.session() as session:
         finished = Repository(session).get_task_run(second_task)
         assert finished is not None and finished.status == "succeeded"
@@ -327,7 +326,7 @@ def test_backfill_api_runs_with_fake_fetcher(tmp_path: Path, monkeypatch: pytest
                 break
             time.sleep(0.02)
         assert body["status"] == "done"
-        assert fetcher.calls == ["ABP-001", "ABP-002", "ABP-004"]
+        assert fetcher.calls == ["ABP-001", "ABP-002", "ABP-002", "ABP-004"]
 
 
 def test_resume_interrupted_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -383,5 +382,5 @@ def test_backfill_survives_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPat
                 break
             time.sleep(0.05)
         assert body["status"] == "done"
-        assert body["stats"]["written"] == 3
-        assert len(first.calls) + len(second.calls) == 3
+        assert body["stats"]["written"] == 4
+        assert len(first.calls) + len(second.calls) == 4

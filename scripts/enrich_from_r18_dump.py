@@ -20,6 +20,7 @@ import sys
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
+from uuid import UUID, uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
@@ -103,12 +104,18 @@ async def _enrich_from_service(settings: Settings, arguments: argparse.Namespace
     codes = frozenset(code for code, _ in requested if code is not None)
     provider = build_r18_provider(settings)
     assert isinstance(provider, R18ServiceProvider)
+    run_id = str(arguments.resume) if arguments.resume else (None if arguments.dry_run else str(uuid4()))
+    if run_id:
+        print(f"R18 run ID: {run_id}", file=sys.stderr, flush=True)
     try:
         outcome = await enrich_existing_jav_from_service(
             Database(settings.database_url), provider, codes=codes, year=arguments.year,
             limit=arguments.limit, offset=arguments.offset, dry_run=arguments.dry_run,
-            commit_every=arguments.commit_every,
+            commit_every=arguments.commit_every, run_id=run_id, resume=arguments.resume is not None,
         )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     finally:
         await provider.aclose()
     print(json.dumps(asdict(outcome), ensure_ascii=False, indent=2))
@@ -127,6 +134,7 @@ def main() -> int:
     parser.add_argument("--only-gaps", action="store_true", default=True)
     parser.add_argument("--include-complete", action="store_true", help="Also touch works with no gaps")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--resume", type=UUID, help="Resume the original selection by R18 service run ID")
     parser.add_argument("--commit-every", type=int, default=50)
     parser.add_argument("--update-actress-aliases", action="store_true")
     arguments = parser.parse_args()
@@ -145,6 +153,8 @@ def main() -> int:
         if arguments.include_complete or arguments.update_actress_aliases:
             parser.error("--include-complete and --update-actress-aliases require --sqlite in service mode")
         return asyncio.run(_enrich_from_service(settings, arguments))
+    if arguments.resume:
+        parser.error("--resume requires R18 service mode")
     settings.ensure_directories()
 
     sqlite_path = arguments.sqlite or settings.resolved_r18_dump_db()

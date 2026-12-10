@@ -380,6 +380,8 @@ from .services.resumable_jobs import is_resumable_kind, mark_interrupted_task_ru
 from .services.scanner import Scanner
 from .services.strm_export import StrmConfigError, read_sidecar
 from .services.strm_relay import RelayError, StrmRelay, token_ok
+from .services.tvbox_http import TvBoxError
+from .services.tvbox_stream import HLS
 from .services.studio_guard import reject_non_jav_studio_label
 from .services.subscription_watch import (
     SubscriptionWatchPoller,
@@ -1230,13 +1232,16 @@ async def pan_strm_reconcile(request: Request) -> dict[str, object]:
     return {"started": True}
 
 
-@app.api_route("/api/strm/play/{file_id}", methods=["GET", "HEAD"])
+_STRM_PLAY_PREFIX = "/api/strm/play"
+
+
+@app.api_route(_STRM_PLAY_PREFIX + "/{file_id}", methods=["GET", "HEAD"])
 async def strm_play(
     file_id: str,
     request: Request,
     token: str | None = Query(None, max_length=256),
 ) -> Response:
-    """302 relay for exported .strm files → 115 direct link (play URL fallback)."""
+    """Redirect with the player's UA, or stream with the UA used to issue the link."""
 
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", file_id):
         raise HTTPException(status_code=400, detail="invalid file id")
@@ -1244,18 +1249,56 @@ async def strm_play(
     cfg = app_runtime.pan_service.config_store.load()
     if not token_ok(cfg.strm_token, token):
         raise HTTPException(status_code=403, detail="invalid strm token")
+    relay = app_runtime.strm_relay
+    user_agent = request.headers.get("user-agent", "").strip()
     try:
-        target = await app_runtime.strm_relay.resolve(file_id, request.headers.get("user-agent"))
+        # Pin the same effective UA for both issuing and consuming a signed link.
+        effective_ua = relay.effective_user_agent(user_agent)
+        target = await relay.resolve(file_id, effective_ua)
     except RelayError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
-    return Response(
-        status_code=302,
-        headers={
-            "Location": target.url,
-            "Cache-Control": "no-store",
-            "X-Shadow-Strm-Source": target.source,
-        },
+    if user_agent:
+        return Response(
+            status_code=302,
+            headers={"Location": target.url, "Cache-Control": "no-store", "X-Shadow-Strm-Source": target.source},
+        )
+    issued = relay.streams.issue(
+        file_id, target.url, "", {"User-Agent": effective_ua},
+        allow_http=True, prefix=_STRM_PLAY_PREFIX,
     )
+    key, resource = issued.rsplit("/", 2)[-2:]
+    try:
+        response = await _strm_stream_response(request, key, resource, manifest_prefix=f"{key}/")
+        if response.media_type != HLS:
+            relay.streams.sessions.pop(key, None)
+        response.headers["X-Shadow-Strm-Source"] = target.source
+        return response
+    except BaseException:
+        relay.streams.sessions.pop(key, None)
+        raise
+
+
+@app.api_route(_STRM_PLAY_PREFIX + "/{key}/{resource}", methods=["GET", "HEAD"])
+async def strm_play_resource(key: str, resource: str, request: Request) -> Response:
+    return await _strm_stream_response(request, key, resource)
+
+
+async def _strm_stream_response(
+    request: Request, key: str, resource: str, *, manifest_prefix: str = "",
+) -> Response:
+    streams = runtime(request).strm_relay.streams
+    try:
+        session = streams.lookup(key, _STRM_PLAY_PREFIX)
+        return await streams.response(
+            session, resource, request.headers.get("range"), method=request.method,
+            manifest_prefix=manifest_prefix, timeout=20,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="playback resource unavailable") from exc
+    except (httpx.TimeoutException, TimeoutError) as exc:
+        raise HTTPException(status_code=504, detail="115 playback timed out") from exc
+    except (httpx.HTTPStatusError, httpx.RequestError, TvBoxError, OSError) as exc:
+        raise HTTPException(status_code=502, detail="115 playback unavailable") from exc
 
 
 @app.post("/api/pan/openlist/credentials", response_model=OpenListCredentialsOut)

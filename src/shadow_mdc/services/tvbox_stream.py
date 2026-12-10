@@ -56,12 +56,12 @@ class PlaybackSession:
         self.by_url[url] = key
         return key
 
-    def rewrite_manifest(self, source_url: str, text: str) -> str:
+    def rewrite_manifest(self, source_url: str, text: str, *, relative_prefix: str = "") -> str:
         def rewrite(value: str) -> str:
             if "{$" in value:
                 raise TvBoxError("此播放清单需要变量替换")
             url = str(http_url(urljoin(source_url, value), allow_http=self.allow_http))
-            return self.register(url)
+            return relative_prefix + self.register(url)
 
         lines = []
         for line in text.splitlines():
@@ -75,9 +75,9 @@ class PlaybackSession:
 
 
 class BrowserStreams:
-    def __init__(self) -> None:
+    def __init__(self, max_connections: int = 24) -> None:
         self.sessions: OrderedDict[str, PlaybackSession] = OrderedDict()
-        self.connections = asyncio.Semaphore(24)
+        self.connections = asyncio.Semaphore(max_connections)
 
     def issue(
         self, site_id: str, url: str, mime: str, headers: dict[str, str], *, allow_http: bool, prefix: str,
@@ -99,7 +99,10 @@ class BrowserStreams:
             raise LookupError("播放地址已过期")
         return session
 
-    async def response(self, session: PlaybackSession, resource: str, range_value: str | None) -> Response:
+    async def response(
+        self, session: PlaybackSession, resource: str, range_value: str | None, *,
+        method: str = "GET", manifest_prefix: str = "", timeout: float = 4,
+    ) -> Response:
         target = session.resources.get(resource)
         if target is None:
             raise LookupError("播放资源不存在")
@@ -115,6 +118,7 @@ class BrowserStreams:
                 url, upstream = await stack.enter_async_context(
                     open_remote(
                         target.url, allow_http=session.allow_http, headers=headers, proxy=session.proxy,
+                        method=method, timeout=timeout,
                     ),
                 )
                 if upstream.status_code == 416:
@@ -124,6 +128,21 @@ class BrowserStreams:
                     await stack.aclose()
                     return Response(status_code=416, headers=response_headers)
                 upstream.raise_for_status()
+                response_headers = _SAFE_RESPONSE_HEADERS | {
+                    name: upstream.headers[name]
+                    for name in ("content-length", "content-range", "accept-ranges")
+                    if name in upstream.headers
+                }
+                upstream_type = upstream.headers.get("content-type", "").split(";", 1)[0].lower()
+                media_type = target.mime or (
+                    upstream_type if upstream_type.startswith(("audio/", "video/"))
+                    else "application/octet-stream"
+                )
+                if method == "HEAD":
+                    await stack.aclose()
+                    return Response(
+                        status_code=upstream.status_code, media_type=media_type, headers=response_headers,
+                    )
                 chunks = upstream.aiter_raw(chunk_size=65536)
                 first = await anext(chunks, b"")
                 if target.mime == HLS or first.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"#EXTM3U"):
@@ -137,18 +156,10 @@ class BrowserStreams:
                     text = manifest.decode("utf-8-sig", errors="replace").lstrip()
                     if not text.startswith("#EXTM3U"):
                         raise TvBoxError("上游未返回 HLS 清单")
-                    body = session.rewrite_manifest(str(url), text)
+                    body = session.rewrite_manifest(str(url), text, relative_prefix=manifest_prefix)
                     await stack.aclose()
                     return Response(body, media_type=HLS, headers=_SAFE_RESPONSE_HEADERS)
-                response_headers = (
-                    _SAFE_RESPONSE_HEADERS
-                    | {"Content-Encoding": "identity"}
-                    | {
-                        name: upstream.headers[name]
-                        for name in ("content-length", "content-range", "accept-ranges")
-                        if name in upstream.headers
-                    }
-                )
+                response_headers["Content-Encoding"] = "identity"
         except BaseException:
             await stack.aclose()
             raise
@@ -164,7 +175,7 @@ class BrowserStreams:
         return StreamingResponse(
             body_chunks(),
             status_code=upstream.status_code,
-            media_type=target.mime or "application/octet-stream",
+            media_type=media_type,
             headers=response_headers,
             background=BackgroundTask(stack.aclose),
         )

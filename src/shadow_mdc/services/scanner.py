@@ -64,6 +64,7 @@ VIDEO_EXTENSIONS = frozenset(
 MEDIA_EXTENSIONS = VIDEO_EXTENSIONS | {".strm"}
 IGNORED_DIRECTORY_NAMES = frozenset(
     {
+        "__macosx",
         "#recycle",
         "#不要扫描",
         "#整理完成",
@@ -163,7 +164,8 @@ class Scanner:
                 release_writes()
                 self._probes.clear()
                 for candidate in paths[index - 1:index + 24]:
-                    if (candidate.suffix.casefold() not in MEDIA_EXTENSIONS or self._path_filter.match(candidate, root)
+                    if (candidate.suffix.casefold() not in MEDIA_EXTENSIONS or candidate.name.startswith("._")
+                            or self._path_filter.match(candidate, root)
                             or (completed is not None and completed(candidate))):
                         continue
                     if cancelled is not None and cancelled():
@@ -179,6 +181,10 @@ class Scanner:
                 continue
             if path.suffix.casefold() not in MEDIA_EXTENSIONS:
                 skipped += 1
+                continue
+            if path.name.startswith("._"):
+                self._repository.ignore_asset_by_path(str(path), "AppleDouble metadata")
+                filtered += 1
                 continue
             filter_match = self._path_filter.match(path, root)
             if filter_match is not None:
@@ -483,6 +489,10 @@ def _discover_files(
             try:
                 path = Path(entry.path)
                 suffix = path.suffix.casefold()
+                if entry.name.startswith("._"):
+                    if suffix in MEDIA_EXTENSIONS and entry.is_file(follow_symlinks=False):
+                        paths.append(path)
+                    continue
                 if suffix in {".nfo", ".txt"} and entry.is_file():
                     sidecars.append(entry.name)
                 is_file = entry.is_file(follow_symlinks=False)

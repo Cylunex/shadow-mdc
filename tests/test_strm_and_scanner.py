@@ -61,6 +61,11 @@ def test_scanner_indexes_strm_without_opening_remote_media(tmp_path: Path) -> No
     strm = folder / "001.strm"
     locator = "https://media.example/真实标题.mp4?token=private"
     strm.write_text(locator, encoding="utf-8")
+    apple_double = folder / "._001.mp4"
+    apple_double.write_bytes(b"\x00\x05\x16\x07")
+    wrapper = root / "__MACOSX"
+    wrapper.mkdir()
+    (wrapper / "ignored.strm").write_text(locator, encoding="utf-8")
 
     database = Database(f"sqlite:///{tmp_path / 'test.db'}")
     database.initialize()
@@ -73,12 +78,18 @@ def test_scanner_indexes_strm_without_opening_remote_media(tmp_path: Path) -> No
             organize_template="{series}/{code_or_title}.{ext}",
         )
 
+        historical, _ = repository.upsert_asset(
+            library_id=library.id, path=str(apple_double), size=4,
+            duration_seconds=None, oshash=None, hints=IdentityHints(term="001", mode=QueryMode.TEXT),
+        )
         result = Scanner(repository, default_alias_rules()).scan(library)
         assets = repository.list_assets()
+        assert historical.state == "ignored"
 
     assert result.discovered == 1
     assert result.errors == ()
     assert len(assets) == 1
+    assert apple_double.is_file()
     hints = IdentityHints.model_validate(assets[0].hints)
     assert hints.mode is QueryMode.TEXT
     assert hints.title == "真实标题"

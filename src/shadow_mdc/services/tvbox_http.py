@@ -61,10 +61,12 @@ async def open_remote(
     allow_http: bool,
     headers: dict[str, str] | None = None,
     proxy: httpx.URL | None = None,
+    method: str = "GET",
+    timeout: float = 4,
 ) -> AsyncIterator[tuple[httpx.URL, httpx.Response]]:
     async with httpx.AsyncClient(
         trust_env=False,
-        timeout=4,
+        timeout=timeout,
         limits=httpx.Limits(max_keepalive_connections=0),
     ) as client:
         url = http_url(value, allow_http=allow_http)
@@ -76,7 +78,7 @@ async def open_remote(
                         "Accept-Encoding": "identity", **(headers or {}), "Host": url.netloc.decode(),
                     }
                     request = client.build_request(
-                        "GET",
+                        method,
                         url.copy_with(host=ip),
                         headers=request_headers,
                         extensions={"sni_hostname": url.raw_host.decode()},
