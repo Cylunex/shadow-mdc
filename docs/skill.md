@@ -9,6 +9,7 @@
 | 场景 | 能力 |
 | --- | --- |
 | 作品、演员、标签、作品分类筛选 | `works.query/facets/detail`、`actors.query/detail`、`tags.list`、`classifications.list/work` |
+| 按清单核对库内番号 | `works.resolve_codes` 按原顺序返回每个番号的匹配状态和唯一命中的作品 |
 | 标签与展示名 | `works.tags` 增删标签，`works.update` 编辑作品明确字段并默认锁定；`tags.dictionary/create/update` 维护词条，`tags.rules` 读写规则 |
 | 单条入库 | `intake.code.*`、`intake.magnet.*`、`intake.link.submit`、`intake.item` |
 | 日榜、论坛和片单批量补库 | `discover.browse/search`、`rankings.seed`、CLI `prepare/batch` |

@@ -19,7 +19,9 @@ def test_skill_auth_catalog_reads_and_idempotent_domain_changes(
     monkeypatch.setenv("SHADOW_MDC_REDIS_URL", "")
     with TestClient(app) as client:
         with app.state.runtime.database.session() as session:
-            session.add(Work(id="work", title="Fixture", family="jav", tags=["Amateur"]))
+            session.add(Work(
+                id="work", title="Fixture", primary_code="ABC-123", family="jav", tags=["Amateur"],
+            ))
         path = "/api/skill/v1"
         assert client.get(path + "/catalog").status_code == 401
         assert client.get(path + "/catalog", headers={"Authorization": "Bearer wrong"}).status_code == 401
@@ -49,10 +51,20 @@ def test_skill_auth_catalog_reads_and_idempotent_domain_changes(
         page = call("works.query", {"tags": ["tag:amateur"], "limit": 1})
         assert page["ok"] and page["status"] == 200
         assert isinstance(page["result"], dict) and page["result"]["total"] == 1
+        assert capabilities["works.resolve_codes"]["effect"] == "read"
+        matched = call("works.resolve_codes", {"codes": ["abc123", "ABC-124"]})
+        assert matched["ok"] and matched["result"] == [
+            {"code": "abc123", "status": "matched", "work": {"id": "work", "title": "Fixture"}},
+            {"code": "ABC-124", "status": "missing", "work": None},
+        ]
         assert call("tags.list", {"only_with_works": True})["ok"]
         assert call("classifications.list", {})["ok"]
         assert call("actors.query", {"limit": 1})["ok"]
         assert call("playlists.list", {})["result"] == []
+        created = call("playlists.create", {"name": "Test", "filters": {"q": "abc123"}})["result"]
+        assert isinstance(created, dict) and created["work_ids"] == ["work"]
+        compact = call("playlists.list", {"compact": True})["result"]
+        assert isinstance(compact, list) and compact[0]["work_ids"] == [] and compact[0]["work_count"] == 1
         assert call("tasks.list", {"limit": 2})["ok"]
         assert call("works.facets", {})["ok"]
         assert capabilities["works.metadata_gaps"]["effect"] == "read"

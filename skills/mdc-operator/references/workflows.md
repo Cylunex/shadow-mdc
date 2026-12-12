@@ -36,7 +36,13 @@ scripts/mdc call works.query input.json
 `works.want` 返回的是偏好结果；执行后读取 `works.detail` 检查目标作品的 `want_list`。
 这不会提交下载任务，也不证明影片已经在本地或 Emby 中。
 
-片单查询：`playlists.list` 使用 `{}`，`playlists.works` 使用
+核对一批库内番号时，用 `works.resolve_codes` 传入 `{"codes":["ABC-012","XYZ123"]}`。
+每批最多 500 个，结果与输入逐项对应。只将 `matched` 的 `work.id` 用作片单成员。
+`missing` 表示库内缺失，`ambiguous` 表示有多部作品，`invalid` 表示格式不支持。
+仅要求核对时到此结束。需要追加到手选片单时，保留原成员和顺序，追加尚未出现的 ID，用该片单的最新 revision 保存。
+
+`playlists.list` 可传 `{"compact":true}` 查看动态片单的 `work_count` 和规则，此时动态片单的 `work_ids` 留空。
+要读取全部成员时，`playlists.list` 使用 `{}`，`playlists.works` 使用
 `{"playlist_id":"REPLACE_PLAYLIST_ID"}`。动态片单由保存条件生成，查询时的成员不代表手工固定成员。
 
 任务查询：`tasks.list` 使用 `{"limit":20}`；`tasks.get` 使用

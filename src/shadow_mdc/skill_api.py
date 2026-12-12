@@ -37,6 +37,7 @@ from .api_models import (
 from .catalog_api import ClassificationTermCreate, ClassificationTermEdit, TaxonomyEdit
 from .catalog_management import (
     CatalogFilter,
+    CodeLookup,
     OrganizationCreate,
     OrganizationEdit,
     OrganizationLink,
@@ -93,6 +94,10 @@ class TaskInput(EmptyInput):
     @classmethod
     def safe_identifier(cls, value: str) -> str:
         return safe_id(value)
+
+
+class PlaylistListInput(EmptyInput):
+    compact: bool = False
 
 
 class PlaylistInput(EmptyInput):
@@ -465,6 +470,14 @@ CAPABILITIES: tuple[Capability, ...] = (
         "/api/catalog/works/query",
     ),
     Capability(
+        "works.resolve_codes",
+        "按输入顺序核对最多 500 个库内番号。返回唯一匹配的作品或重号、缺失、无效输入等状态。",
+        "read",
+        CodeLookup,
+        "POST",
+        "/api/catalog/works/resolve-codes",
+    ),
+    Capability(
         "works.facets",
         "分别读取制作机构、厂牌、发布平台、作品系列及标签、分类和年份计数。",
         "read",
@@ -556,9 +569,9 @@ CAPABILITIES: tuple[Capability, ...] = (
     ),
     Capability(
         "playlists.list",
-        "列出当前偏好空间的人工与动态片单。",
+        "列出当前偏好空间的片单。compact 为真时动态片单只返回数量和规则。",
         "read",
-        EmptyInput,
+        PlaylistListInput,
         "GET",
         "/api/catalog/playlists",
     ),

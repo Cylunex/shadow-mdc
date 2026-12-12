@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Literal, cast
 
-from fastapi import APIRouter, Header, HTTPException, Request
-from pydantic import BaseModel, Field, field_validator, model_validator
+from fastapi import APIRouter, Header, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import Select, delete, func, select, union, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import CursorResult
@@ -18,6 +18,7 @@ from .catalog_gaps import MetadataGap
 from .catalog_series import ORGANIZATION_KINDS, ensure_series, find_series, link_series, series_relationships
 from .classifications import ClassificationSelection
 from .collection_names import normalize_collection_name
+from .db.catalog_index import refresh_work_codes, work_codes
 from .db.models import (
     CatalogOrganization,
     CatalogPlaylist,
@@ -29,6 +30,7 @@ from .db.models import (
     WorkCollection,
 )
 from .enums import MediaAvailability, MediaCategory, OrganizationKind, OrganizationRole
+from .normalize_code import catalog_code_key
 
 if TYPE_CHECKING:
     from .api import Runtime
@@ -173,11 +175,48 @@ class PlaylistEdit(BaseModel):
 class PlaylistOut(PlaylistEdit):
     id: str
     work_ids: list[str] = Field(default_factory=list)
+    work_count: int
 
 
 class PlaylistMember(BaseModel):
     id: str
     title: str
+
+
+class CodeLookup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    codes: list[Annotated[str, Field(max_length=100)]] = Field(min_length=1, max_length=500)
+
+
+class CodeMatch(BaseModel):
+    code: str
+    status: Literal["matched", "missing", "ambiguous", "invalid"]
+    work: PlaylistMember | None = None
+
+
+def resolve_catalog_codes(session: Session, codes: list[str]) -> list[CodeMatch]:
+    """Resolve a pasted list in one indexed lookup, preserving order and uncertainty."""
+    keys = [catalog_code_key(code) for code in codes]
+    unique = set(keys) - {""}
+    matches: dict[str, PlaylistMember | None] = {}
+    if unique:
+        refresh_work_codes(session)
+        statement = select(work_codes.c.code_key, Work.id, Work.title).join(
+            Work, Work.id == work_codes.c.work_id,
+        ).where(work_codes.c.code_key.in_(unique))
+        for key, work_id, title in session.execute(statement):
+            matches[key] = None if key in matches else PlaylistMember(id=work_id, title=title)
+    result = []
+    for code, key in zip(codes, keys, strict=True):
+        if not key:
+            result.append(CodeMatch(code=code, status="invalid"))
+        elif key not in matches:
+            result.append(CodeMatch(code=code, status="missing"))
+        elif matches[key] is None:
+            result.append(CodeMatch(code=code, status="ambiguous"))
+        else:
+            result.append(CodeMatch(code=code, status="matched", work=matches[key]))
+    return result
 
 
 
@@ -412,6 +451,11 @@ def build_management_router(
                 link_series(session, payload.work_id, series_id)
             return {"work_id": payload.work_id, "series_id": series_id}
 
+    @router.post("/works/resolve-codes")
+    def resolve_codes(payload: CodeLookup, request: Request) -> list[CodeMatch]:
+        with runtime(request).database.session() as session:
+            return resolve_catalog_codes(session, payload.codes)
+
     def playlist_members(
         row: CatalogPlaylist, rule: CatalogPlaylistRule | None, request: Request, session: Session,
     ) -> list[PlaylistMember]:
@@ -425,18 +469,28 @@ def build_management_router(
 
     def playlist_out(
         row: CatalogPlaylist, rule: CatalogPlaylistRule | None, request: Request, session: Session,
+        *, compact: bool,
     ) -> PlaylistOut:
-        work_ids = (
-            [work.id for work in playlist_members(row, rule, request, session)] if rule else row.work_ids
-        )
+        filters = CatalogFilter.model_validate(rule.filters) if rule else None
+        work_ids = row.work_ids
+        count = len(work_ids)
+        if filters is not None:
+            statement = ordered_works(filters, request, session).with_only_columns(Work.id)
+            if compact:
+                work_ids = []
+                matching = statement.order_by(None).subquery()
+                count = session.scalar(select(func.count()).select_from(matching)) or 0
+            else:
+                work_ids = list(session.scalars(statement))
+                count = len(work_ids)
         return PlaylistOut(
             id=row.id, name=row.name, revision=row.revision, work_ids=work_ids,
-            filters=CatalogFilter.model_validate(rule.filters) if rule else None,
+            filters=filters, work_count=count,
         )
 
     @router.get("/playlists")
     def playlists(
-        request: Request, x_catalog_owner: str | None = Header(default=None),
+        request: Request, x_catalog_owner: str | None = Header(default=None), compact: bool = False,
     ) -> list[PlaylistOut]:
         namespace = owner(x_catalog_owner)
         with runtime(request).database.session() as session:
@@ -446,7 +500,8 @@ def build_management_router(
                 CatalogPlaylist.created_at, CatalogPlaylist.id,
             )
             return [
-                playlist_out(row, rule, request, session) for row, rule in session.execute(statement).all()
+                playlist_out(row, rule, request, session, compact=compact)
+                for row, rule in session.execute(statement).all()
             ]
 
     @router.get("/playlists/{playlist_id}/works")
@@ -463,7 +518,7 @@ def build_management_router(
     @router.post("/playlists", status_code=201)
     def create_playlist(
         payload: PlaylistEdit, request: Request,
-        x_catalog_owner: str | None = Header(default=None),
+        x_catalog_owner: str | None = Header(default=None), compact: bool = False,
     ) -> PlaylistOut:
         namespace = owner(x_catalog_owner)
         with runtime(request).database.session() as session:
@@ -480,12 +535,12 @@ def build_management_router(
                     playlist_id=row.id, filters=payload.filters.model_dump(exclude={"cursor", "limit"}),
                 )
                 session.add(rule)
-            return playlist_out(row, rule, request, session)
+            return playlist_out(row, rule, request, session, compact=compact)
 
     @router.put("/playlists/{playlist_id}")
     def edit_playlist(
         playlist_id: str, payload: PlaylistEdit, request: Request,
-        x_catalog_owner: str | None = Header(default=None),
+        x_catalog_owner: str | None = Header(default=None), compact: bool = False,
     ) -> PlaylistOut:
         namespace = owner(x_catalog_owner)
         with runtime(request).database.session() as session:
@@ -513,18 +568,23 @@ def build_management_router(
                 session.delete(rule)
                 rule = None
             session.refresh(row)
-            return playlist_out(row, rule, request, session)
+            return playlist_out(row, rule, request, session, compact=compact)
 
     @router.delete("/playlists/{playlist_id}", status_code=204)
     def remove_playlist(
         playlist_id: str, request: Request, x_catalog_owner: str | None = Header(default=None),
+        revision: int | None = Query(default=None, ge=0),
     ) -> None:
         namespace = owner(x_catalog_owner)
         with runtime(request).database.session() as session:
-            owned = select(CatalogPlaylist.id).where(
+            scoped = select(CatalogPlaylist.id).where(
                 CatalogPlaylist.id == playlist_id, CatalogPlaylist.owner == namespace,
             )
+            owned = scoped if revision is None else scoped.where(CatalogPlaylist.revision == revision)
             session.execute(delete(CatalogPlaylistRule).where(CatalogPlaylistRule.playlist_id.in_(owned)))
-            session.execute(delete(CatalogPlaylist).where(CatalogPlaylist.id.in_(owned)))
+            removed = session.execute(delete(CatalogPlaylist).where(CatalogPlaylist.id.in_(owned)))
+            count = cast(CursorResult[tuple[object, ...]], removed).rowcount
+            if revision is not None and not count and session.scalar(scoped):
+                raise HTTPException(409, "playlist changed; reload before deleting")
 
     return router

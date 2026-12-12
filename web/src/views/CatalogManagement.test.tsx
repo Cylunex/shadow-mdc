@@ -102,7 +102,7 @@ it("saves the user chosen playlist order within a stable preference namespace", 
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
     if (init.method === "PUT") {
       puts.push({ body: JSON.parse(String(init.body)), owner: (init.headers as Record<string, string>)["X-Catalog-Owner"] });
-      return new Response(String(init.body), { status: 200 });
+      return Response.json({ ...JSON.parse(String(init.body)), id: list.id, revision: 2 });
     }
     return new Response(JSON.stringify(url.endsWith("/works")
       ? [{ id: "b", title: "B" }, { id: "a", title: "A" }] : [list]), { status: 200 });
@@ -121,4 +121,118 @@ it("saves the user chosen playlist order within a stable preference namespace", 
   await act(async () => save.click());
   expect(puts[0]?.body).toMatchObject({ work_ids: ["a", "b"], revision: 1 });
   expect(puts[0]?.owner).toBeTruthy();
+});
+
+async function choosePlaylist(id: string) {
+  const select = container.querySelector<HTMLSelectElement>('select[aria-label="选择片单"]')!;
+  await act(async () => {
+    select.value = id;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+async function openPlaylists(id: string) {
+  await act(async () => root.render(<CatalogPlaylists works={[]} onOpenWork={vi.fn()} />));
+  const details = container.querySelector("details")!;
+  await act(async () => { details.open = true; details.dispatchEvent(new Event("toggle")); });
+  await choosePlaylist(id);
+}
+
+async function editInput(node: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), "value")!.set!.call(node, value);
+    node.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+async function press(label: string) {
+  const button = [...container.querySelectorAll("button")].find(item => item.textContent === label)!;
+  await act(async () => button.click());
+}
+
+it("adds only unique library matches to the draft in paste order and saves once", async () => {
+  const list = { id: "list", name: "Selected", work_ids: ["b"], revision: 4 };
+  const puts: unknown[] = [];
+  const urls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+    urls.push(url);
+    if (url.endsWith("/resolve-codes")) {
+      const { codes } = JSON.parse(String(init.body));
+      expect(codes).toEqual(["ABC-1", "ABC-2", "ABC-3", "ABC1", "XYZ-5", "XYZ-6", "bad"]);
+      return Response.json(["a", "b", "c", "a", null, null, null].map((id, index) => ({
+        code: codes[index], status: id ? "matched" : ["ambiguous", "missing", "invalid"][index - 4],
+        work: id ? { id, title: "Film " + id } : null,
+      })));
+    }
+    if (init.method === "PUT") {
+      const body = JSON.parse(String(init.body));
+      puts.push(body);
+      return Response.json({ ...body, id: list.id, revision: 5 });
+    }
+    return Response.json(url.endsWith("/works") ? [{ id: "b", title: "Film b" }] : [list]);
+  }));
+  await openPlaylists("list");
+  const input = container.querySelector("textarea")!;
+  await editInput(input, "ABC-1，ABC-2\nABC-3, ABC1\tXYZ-5；XYZ-6、bad");
+  await press("匹配并加入片单");
+  expect(puts).toHaveLength(0);
+  expect(container.textContent).toContain("加入 2 部，跳过重复 2 条，未匹配 3 条");
+  expect(container.textContent).toContain("XYZ-5 · 对应多部作品");
+  expect(container.textContent).toContain("XYZ-6 · 库内缺失");
+  expect(input.value).toBe("XYZ-5\nXYZ-6\nbad");
+  expect([...container.querySelectorAll("ol li button:first-child")].map(el => el.textContent))
+    .toEqual(["Film b", "Film a", "Film c"]);
+  await press("保存片单及顺序");
+  expect(puts).toEqual([{ name: list.name, revision: 4, work_ids: ["b", "a", "c"] }]);
+  expect(urls.filter(url => url.endsWith("/playlists?compact=true"))).toHaveLength(1);
+});
+
+it("discards title responses from the previous playlist and pages long lists without losing order", async () => {
+  const ids = Array.from({ length: 101 }, (_, i) => String(i));
+  const lists = ["old", "new"].map(id => ({ id, name: id, work_ids: ids, revision: 1 }));
+  let oldSignal: AbortSignal | null | undefined;
+  let release!: (response: Response) => void;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith("/old/works")) {
+      oldSignal = init.signal;
+      return new Promise<Response>(resolve => { release = resolve; });
+    }
+    return Response.json(url.endsWith("/works") ? ids.map(id => ({ id, title: "New " + id })) : lists);
+  }));
+  await openPlaylists("old");
+  await choosePlaylist("new");
+  expect(oldSignal?.aborted).toBe(true);
+  await act(async () => release(Response.json([{ id: "0", title: "Old title" }])));
+  expect(container.querySelectorAll("ol li")).toHaveLength(50);
+  expect(container.querySelector("ol li button")?.textContent).toBe("New 0");
+  await press("下一页");
+  const up = container.querySelector<HTMLButtonElement>('button[aria-label="上移"]')!;
+  await act(async () => up.click());
+  expect(container.querySelector("ol li:last-child button")?.textContent).toBe("New 50");
+  const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+  await editInput(search, "new 100");
+  expect(container.querySelectorAll("ol li")).toHaveLength(1);
+  expect(container.querySelector<HTMLLIElement>("ol li")?.value).toBe(101);
+  await press("移出片单");
+  await editInput(search, "");
+  expect(container.textContent).toContain("共 100 部");
+});
+
+it("uses compact dynamic counts and keeps the editor when another client changes the playlist", async () => {
+  const list = { id: "auto", name: "Dynamic", filters: { q: "abc" }, work_count: 10000, work_ids: [], revision: 9 };
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  const urls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+    urls.push(url);
+    if (init.method === "DELETE") return Response.json({ detail: "changed" }, { status: 409 });
+    return Response.json([list]);
+  }));
+  await openPlaylists("auto");
+  expect(container.querySelector("textarea")).toBeNull();
+  expect(container.textContent).toContain("动态 · 10000 部");
+  await press("删除片单");
+  expect(confirm.mock.calls[0]?.[0]).toContain("10000 个条目");
+  expect(urls).toEqual(["/api/catalog/playlists?compact=true", "/api/catalog/playlists/auto?revision=9"]);
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("片单已在其他客户端修改");
+  expect(container.querySelector<HTMLInputElement>('[aria-label="片单名称"]')?.value).toBe("Dynamic");
 });

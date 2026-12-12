@@ -369,6 +369,14 @@ def test_dynamic_playlist_reuses_mobile_contract_and_tracks_new_works(
         assert client.get(path, headers={**mobile, "X-Catalog-Owner": "other"}).status_code == 404
         mobile_playlists = client.get("/api/media/v1/catalog/playlists", headers=mobile).json()
         assert mobile_playlists[0]["work_ids"] == ["added", "first"]
+        compact = client.get("/api/catalog/playlists?compact=true", headers=owner).json()[0]
+        assert compact["work_ids"] == [] and compact["work_count"] == 2
+        assert compact["filters"] == playlist["filters"]
+        stale = client.delete(
+            "/api/catalog/playlists/" + playlist["id"], params={"revision": 0}, headers=owner,
+        )
+        assert stale.status_code == 409
+        assert [row["id"] for row in client.get(path, headers=mobile).json()] == ["added", "first"]
         assert client.delete("/api/catalog/playlists/" + playlist["id"], headers=owner).status_code == 204
         assert client.get(path, headers=mobile).status_code == 404
 

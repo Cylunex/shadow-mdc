@@ -212,8 +212,8 @@ def test_public_search_matches_the_catalog_on_all_clients(
         client.headers["Authorization"] = "Bearer REPLACE_MOBILE_TOKEN"
         with runtime.database.session() as session:
             session.add_all([
-                Work(id="film", title="Display title", original_title="原版片名",
-                     actors=["旧署名", "客串_甲%"]),
+                Work(id="film", title="Display title", original_title='原版片名 "a_b%"',
+                     primary_code="ABC-0123", actors=["旧署名", "客串_甲%"]),
                 Work(id="second", title="Different", actors=["客串乙"]),
                 Actor(id="actor", name="旧署名", normalized_name="旧署名"),
                 Collection(id="company", name="Studio", normalized_name="studio", kind="studio",
@@ -232,9 +232,10 @@ def test_public_search_matches_the_catalog_on_all_clients(
             "notes": "私有标记", "match_names": ["目录提示"], "revision": 1,
         })
         assert changed.status_code == 200, changed.text
-        for query in ("display", "原版片", "新艺名", "旧署名", "aki", "客串_", "甲%", "制作旧称", "早期系列"):
+        for query in ("display", "原版片", '"a_b%"', "新艺名", "旧署名", "aki", "客串_", "甲%", "制作旧称",
+                      "早期系列", "abc0123", "ABC 0123", "\uff21\uff22\uff23\uff3f\uff10\uff11\uff12\uff13"):
             expect(client, query, ["film"])
-        for query in ("目录提示", "私有标记", "客串%"):
+        for query in ("目录提示", "私有标记", "客串%", "abc123", "abc0124", "aZb%"):
             expect(client, query, [])
         by_credit = client.post("/api/catalog/works/query", json={"q": "制作旧称", "actor_name": "新艺名"})
         assert by_credit.json()["total"] == 1
@@ -242,6 +243,8 @@ def test_public_search_matches_the_catalog_on_all_clients(
         assert mismatched.json()["total"] == 0
         facets = client.post("/api/catalog/facets", json={"q": "aki"}).json()
         assert [(group["id"], group["count"]) for group in facets["organizations"]] == [("company", 1)]
+        by_code = client.post("/api/catalog/facets", json={"q": "abc0123"}).json()
+        assert by_code["organizations"] == facets["organizations"]
 
         detach = client.put("/api/catalog/people/actor/works", json={
             "work_id": "film", "included": False, "revision": changed.json()["revision"],

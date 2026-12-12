@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { appUrl } from "../api";
 import { invalidateCatalogEntity, queryClient, queryKeys } from "../query/client";
+import { PlaylistMembers, mergeCodeMatches, type CodeMatch } from "./PlaylistMembers";
 import type { Filters } from "./UnifiedCatalogView";
 import { organizationKindSchema, organizationRoleSchema, type OrganizationKind, type OrganizationRole } from "../lib/catalogTypes";
 
@@ -26,7 +27,7 @@ function organizationLabel(item: Organization, items: Organization[]): string {
   const parent = items.find(value => value.id === item.parent_id);
   return `${parent ? parent.name + " › " : ""}${item.name} · ${ORGANIZATION_NAMES[item.kind] ?? "机构"}`;
 }
-type Playlist = { id: string; name: string; work_ids: string[]; revision: number; filters?: Filters | null };
+type Playlist = { id: string; name: string; work_ids: string[]; work_count?: number; revision: number; filters?: Filters | null };
 type Merge = { id: string; target_id: string; members: string[]; undone: boolean };
 let fallbackOwner: string | undefined;
 function createCatalogOwner(): string {
@@ -55,10 +56,13 @@ export async function catalogRequest<T>(path: string, method = "GET", body?: unk
   });
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
+    if (response.status === 409 && path.startsWith("playlists/")) {
+      throw new Error("片单已在其他客户端修改，当前操作未生效。");
+    }
     throw new Error(error.detail ?? "操作失败（" + response.status + "）");
   }
   const result = response.status === 204 ? undefined as T : await (response.json() as Promise<T>);
-  if (method !== "GET" && invalidateCatalogEntity) void invalidateCatalogEntity();
+  if (method !== "GET" && path !== "works/resolve-codes" && invalidateCatalogEntity) void invalidateCatalogEntity();
   return result;
 }
 
@@ -395,80 +399,169 @@ export function CatalogPlaylists({ works, onOpenWork, filters, onApplyFilters }:
 }) {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Playlist[]>([]);
-  const [selected, setSelected] = useState<Playlist | null>(null);
+  const [selectedId, setSelectedId] = useState("");
+  const [draft, setDraft] = useState<Playlist | null>(null);
+  const persisted = items.find(item => item.id === selectedId);
+  const selected = draft ?? persisted;
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [workTitles, setWorkTitles] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState(false);
+  const [reload, setReload] = useState(0);
+  const [titles, setTitles] = useState(() => new Map<string, string>());
+  const [input, setInput] = useState("");
+  const [report, setReport] = useState<ReturnType<typeof mergeCodeMatches> | null>(null);
+  const manualId = selected && !selected.filters ? selected.id : undefined;
+  const codes = input.split(/[\r\n\t,，、;；]+/).map(value => value.trim()).filter(Boolean);
+
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
-    catalogRequest<Playlist[]>("playlists", "GET", undefined, controller.signal)
+    setLoading(true);
+    catalogRequest<Playlist[]>("playlists?compact=true", "GET", undefined, controller.signal)
       .then(rows => { if (!controller.signal.aborted) setItems(rows); })
+      .catch(e => { if (!controller.signal.aborted) setError(String(e)); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [open, reload]);
+
+  useEffect(() => {
+    if (!open || !manualId) return;
+    const controller = new AbortController();
+    catalogRequest<{ id: string; title: string }[]>("playlists/" + manualId + "/works", "GET", undefined, controller.signal)
+      .then(rows => {
+        if (!controller.signal.aborted) setTitles(previous => {
+          const next = new Map(previous);
+          for (const row of rows) next.set(row.id, row.title);
+          return next;
+        });
+      })
       .catch(e => { if (!controller.signal.aborted) setError(String(e)); });
     return () => controller.abort();
-  }, [open]);
-  useEffect(() => {
-    if (!selected?.id || selected.filters) return;
-    catalogRequest<{ id: string; title: string }[]>("playlists/" + selected.id + "/works")
-      .then(rows => setWorkTitles(Object.fromEntries(rows.map(row => [row.id, row.title]))))
-      .catch(e => setError(String(e)));
-  }, [selected?.id]);
+  }, [manualId, open]);
+
+  function selectPlaylist(playlist: Playlist | null) {
+    setSelectedId(playlist?.id ?? ""); setDraft(null);
+    setTitles(new Map()); setInput(""); setReport(null); setError("");
+  }
+
+  function changeMembers(ids: string[]) {
+    if (!selected) return false;
+    if (ids.length > 10000) {
+      setError("片单最多可保存 10000 部作品，本次未添加。");
+      return false;
+    }
+    // Keep the names of new picks even if the catalog filter changes before saving.
+    if (ids.length > selected.work_ids.length && works.length) {
+      const members = new Set(ids);
+      setTitles(previous => {
+        const next = new Map(previous);
+        for (const work of works) if (members.has(work.id)) next.set(work.id, work.title);
+        return next;
+      });
+    }
+    if (ids.length !== selected.work_ids.length || ids.some((id, i) => id !== selected.work_ids[i])) {
+      setDraft({ ...selected, work_ids: ids });
+    }
+    setError("");
+    return true;
+  }
+
+  async function addCodes() {
+    if (!selected || selected.filters || !codes.length) return;
+    if (codes.length > 500 || codes.some(code => code.length > 100)) {
+      setError("每次最多输入 500 个番号，每个不超过 100 个字符。");
+      return;
+    }
+    setBusy(true); setError(""); setReport(null);
+    try {
+      const matches = await catalogRequest<CodeMatch[]>("works/resolve-codes", "POST", { codes });
+      const result = mergeCodeMatches(selected.work_ids, matches);
+      if (!changeMembers(result.ids)) return;
+      setTitles(previous => {
+        const next = new Map(previous);
+        for (const work of result.added) next.set(work.id, work.title);
+        return next;
+      });
+      setReport(result);
+      setInput(matches.filter(row => !row.work).map(row => row.code).join("\n"));
+    } catch (e) { setError(String(e)); } finally { setBusy(false); }
+  }
+
   async function save(playlist: Playlist) {
     setBusy(true); setError("");
     try {
-      const result = await catalogRequest<Playlist>("playlists" + (playlist.id ? "/" + playlist.id : ""),
-        playlist.id ? "PUT" : "POST", { ...playlist, work_ids: playlist.filters ? [] : playlist.work_ids });
-      setItems(await catalogRequest<Playlist[]>("playlists")); setSelected(result); setName("");
+      const url = "playlists" + (playlist.id ? "/" + playlist.id : "") + "?compact=true";
+      const result = await catalogRequest<Playlist>(url, playlist.id ? "PUT" : "POST", {
+        name: playlist.name, revision: playlist.revision, filters: playlist.filters,
+        work_ids: playlist.filters ? [] : playlist.work_ids,
+      });
+      setItems(previous => playlist.id ? previous.map(item => item.id === playlist.id ? result : item) : [...previous, result]);
+      if (!playlist.id) { selectPlaylist(result); setName(""); }
+      else { setDraft(null); setReport(null); }
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   }
-  function move(index: number, delta: number) {
-    if (!selected || index + delta < 0 || index + delta >= selected.work_ids.length) return;
-    const ids = [...selected.work_ids];
-    [ids[index], ids[index + delta]] = [ids[index + delta]!, ids[index]!];
-    setSelected({ ...selected, work_ids: ids });
+
+  async function remove(playlist: Playlist) {
+    const saved = persisted ?? playlist;
+    const count = saved.work_count ?? saved.work_ids.length;
+    if (!window.confirm("确认删除片单“" + saved.name + "”？共 " + count + " 个条目。")) return;
+    setBusy(true);
+    try {
+      await catalogRequest("playlists/" + playlist.id + "?revision=" + playlist.revision, "DELETE");
+      setItems(previous => previous.filter(item => item.id !== playlist.id)); selectPlaylist(null);
+    } catch (e) { setError(String(e)); } finally { setBusy(false); }
   }
-  return <details onToggle={event => setOpen(event.currentTarget.open)}><summary>我的片单</summary>{error && <p role="alert">{error}</p>}
+
+  return <details onToggle={event => setOpen(event.currentTarget.open)}><summary>我的片单</summary>
+    {error && <p role="alert">{error}
+      <button type="button" disabled={busy || loading} onClick={() => {
+        selectPlaylist(null); setReload(value => value + 1);
+      }}>放弃编辑并重新加载</button>
+    </p>}
     <label>片单标识<input aria-label="片单标识" readOnly value={catalogOwner()} /></label>
     <p>在其他客户端填写同一片单标识，即可使用同一片单空间。</p>
-    <input aria-label="新片单名称" value={name} onChange={e => setName(e.target.value)} placeholder="新片单名称" />
-    <button disabled={busy || !name.trim()} onClick={() => void save({ id: "", name: name.trim(), work_ids: [], revision: 0 })}>创建片单</button>
-    {filters && <button disabled={busy || !name.trim()} onClick={() =>
-      void save({ id: "", name: name.trim(), work_ids: [], revision: 0, filters })}>用当前筛选创建动态片单</button>}
-    <select value={selected?.id ?? ""} onChange={e => setSelected(items.find(item => item.id === e.target.value) ?? null)}>
-      <option value="">选择片单</option>{items.map(item => <option key={item.id} value={item.id}>{item.name} {item.filters ? "· 动态" : ""} · {item.work_ids.length} 部 · {item.id.slice(-6)}</option>)}
-    </select>
-    {selected && <article>
-      <input aria-label="片单名称" value={selected.name} onChange={e => setSelected({ ...selected, name: e.target.value })} />
-      {selected.filters ? <>
-        <p>符合规则的新入库作品会自动加入。手机可在同一片单空间打开。</p>
-        <button onClick={() => { if (selected.filters) onApplyFilters?.(selected.filters); }}>应用片单筛选</button>
-        <button disabled={busy || !filters} onClick={() => setSelected({ ...selected, filters })}>替换为当前筛选</button>
-        <button disabled={busy} onClick={() => void save(selected)}>保存动态片单</button>
-      </> : <>
-      <select value="" onChange={e => { if (e.target.value) setSelected({ ...selected, work_ids: [...new Set([...selected.work_ids, e.target.value])] }); }}>
-        <option value="">添加当前结果中的作品</option>{works.map(work => <option key={work.id} value={work.id}>{work.title}</option>)}
+    <fieldset className="playlist-editor" disabled={busy || loading}>
+      <input aria-label="新片单名称" maxLength={300} value={name} onChange={e => setName(e.target.value)} placeholder="新片单名称" />
+      <button disabled={!name.trim()} onClick={() => void save({ id: "", name: name.trim(), work_ids: [], revision: 0 })}>创建片单</button>
+      {filters && <button disabled={!name.trim()} onClick={() =>
+        void save({ id: "", name: name.trim(), work_ids: [], revision: 0, filters })}>用当前筛选创建动态片单</button>}
+      <select aria-label="选择片单" value={selected?.id ?? ""} onChange={e => selectPlaylist(items.find(item => item.id === e.target.value) ?? null)}>
+        <option value="">{loading ? "正在读取片单…" : "选择片单"}</option>
+        {items.map(item => <option key={item.id} value={item.id}>
+          {item.name} {item.filters ? "· 动态" : ""} · {item.work_count ?? item.work_ids.length} 部 · {item.id.slice(-6)}
+        </option>)}
       </select>
-      <button onClick={() => setSelected({ ...selected, work_ids: [...new Set([...selected.work_ids, ...works.map(work => work.id)])] })}>加入当前已加载作品</button>
-      <ol>{selected.work_ids.map((id, index) => <li key={id}>
-        <button onClick={() => onOpenWork(id)}>{works.find(work => work.id === id)?.title ?? workTitles[id] ?? "作品详情"}</button>
-        <button aria-label="上移" onClick={() => move(index, -1)} disabled={index === 0}>↑</button>
-        <button aria-label="下移" onClick={() => move(index, 1)} disabled={index === selected.work_ids.length - 1}>↓</button>
-        <button onClick={() => setSelected({ ...selected, work_ids: selected.work_ids.filter(work => work !== id) })}>移出片单</button>
-      </li>)}</ol>
-      <button disabled={busy} onClick={() => void save(selected)}>保存片单及顺序</button>
-      </>}
-      <button disabled={busy} onClick={() => {
-        if (!window.confirm("确认删除片单“" + selected.name + "”？共 " + selected.work_ids.length + " 个条目。")) return;
-        setBusy(true);
-        catalogRequest("playlists/" + selected.id, "DELETE").then(() => {
-          setItems(previous => previous.filter(item => item.id !== selected.id)); setSelected(null);
-        }).catch(e => setError(String(e))).finally(() => setBusy(false));
-      }}>删除片单</button>
-    </article>}
+      {selected && <article key={selected.id}>
+        <input aria-label="片单名称" maxLength={300} value={selected.name} onChange={e => setDraft({ ...selected, name: e.target.value })} />
+        {draft && <small>有未保存的编辑</small>}
+        {selected.filters ? <>
+          <p>符合规则的新入库作品会自动加入。手机可在同一片单空间打开。</p>
+          <button onClick={() => { if (selected.filters) onApplyFilters?.(selected.filters); }}>应用片单筛选</button>
+          <button disabled={!filters} onClick={() => setDraft({ ...selected, filters })}>替换为当前筛选</button>
+          <button disabled={!selected.name.trim()} onClick={() => void save(selected)}>保存动态片单</button>
+        </> : <>
+          <label>按番号批量添加
+            <textarea rows={3} placeholder="每行一个，也可用逗号分隔，最多 500 个" value={input}
+              onChange={event => { setInput(event.target.value); setReport(null); }} />
+          </label>
+          <button type="button" disabled={!codes.length} onClick={() => void addCodes()}>匹配并加入片单</button>
+          <small>只添加库内唯一匹配的作品，点击「保存片单及顺序」后生效。</small>
+          {report && <div role="status">
+            加入 {report.added.length} 部，跳过重复 {report.duplicates} 条，未匹配 {report.issues.length} 条
+            {report.issues.length > 0 && <details><summary>查看未匹配原因</summary>
+              <ul>{report.issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul>
+            </details>}
+          </div>}
+          <PlaylistMembers ids={selected.work_ids} works={works} titles={titles}
+            onChange={changeMembers} onOpenWork={onOpenWork} />
+          <button disabled={!selected.name.trim()} onClick={() => void save(selected)}>保存片单及顺序</button>
+        </>}
+        <button onClick={() => void remove(selected)}>删除片单</button>
+      </article>}
+    </fieldset>
   </details>;
 }
-
 
 export function CatalogWorkCredits({ workId, fallback, onOpen }: {
   workId: string; fallback: string[]; onOpen?: (id: string) => void;

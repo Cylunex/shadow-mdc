@@ -439,7 +439,8 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
     <ClassificationManagement />
     <CatalogOrganizations works={rows} onFilter={(id, role) => patch({ organizations: [id], organization_role: role ?? "" })} />
     <CatalogSeriesEditor works={rows} onFilter={id => patch({ series: [id], collection: "", series_name: "" })} />
-    <CatalogPlaylists works={rows} onOpenWork={openWork} filters={filters} onApplyFilters={value => setFilters({ ...empty, ...value })} />
+    <CatalogPlaylists works={hasCurrentRows ? rows : []} onOpenWork={openWork} filters={filters}
+      onApplyFilters={value => setFilters(filtersSchema.parse(value))} />
     </div></details>
     <details><summary>保存的筛选</summary>{saved.map(item => <button type="button" key={item.name} disabled={migratingSaved} onClick={() => setFilters(filtersSchema.parse(item.filters))}>{item.name}</button>)}<input value={saveName} onChange={e => setSaveName(e.target.value)} placeholder="筛选名称" /><button type="button" disabled={migratingSaved} onClick={save}>保存到本机</button></details>
     </div>

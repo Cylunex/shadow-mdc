@@ -9,6 +9,7 @@ _FC2_PPV = re.compile(r"\bFC2[-_\s]*PPV[-_\s]*", re.IGNORECASE)
 # space, underscore, em dash, en dash, hyphen
 _SEPARATORS_TO_DASH = re.compile(r"[\s_\u2014\u2013-]+")
 _SEPARATORS_STRIP = re.compile(r"[\s_\u2014\u2013-]+")
+_CATALOG_CODE = re.compile(r"(FC2|[0-9]*[A-Z]+)-?([0-9]+[A-Z]?)")
 
 
 def normalize_code(raw: str | None) -> str:
@@ -23,6 +24,17 @@ def normalize_code(raw: str | None) -> str:
     text = _FC2_PPV.sub("FC2-", text)
     text = _SEPARATORS_TO_DASH.sub("-", text)
     return text
+
+
+def catalog_code_key(raw: str | None) -> str:
+    """Key for a complete catalogue number, never a fuzzy title or a substring.
+
+    Keep every digit (including padding), numeric prefix and edition letter.
+    Restrict separator removal to the boundary between prefix and serial.
+    """
+    code = normalize_code(raw)
+    match = _CATALOG_CODE.fullmatch(code)
+    return f"{match[1]}-{match[2]}" if match else ""
 
 
 def to_comparison_key(raw: str | None) -> str:

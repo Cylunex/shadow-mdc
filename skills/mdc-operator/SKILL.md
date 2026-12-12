@@ -27,6 +27,7 @@ description: 通过 Shadow MDC CLI 管理个人片库：单条和批量入库、
 查询与编辑规则：
 
 - `works.query/detail/facets` 查作品；沿 `next_cursor` 翻页，保持其它筛选不变。只用真实 `work_id`。
+- 核对外部片单用 `works.resolve_codes`，每批最多 500 个番号。仅使用唯一命中的 `work.id`，按首次出现顺序去重，分别报告重号、缺失和无效输入。
 - `actors.query/detail` 查演员，姓名不能冒充档案 ID；查询按 `offset/limit` 翻页。
 - `tags.list` 是原“分类”页的大标签。查询使用其固定 ID；`works.tags` 增删标签并保留其它标签。
   `works.update` 修改的是作品展示名和明确字段，默认锁定手改字段。

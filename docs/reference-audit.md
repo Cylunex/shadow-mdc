@@ -3,6 +3,34 @@
 本审计基于本地参考仓库中的 JavSP、JavSP-Web、MDCX、MDC-NG、Amane 与 Peach。
 Shadow MDC 只吸收行为、边界和使用流程，所有代码、模型、接口与测试均独立实现。
 
+## 2026-12-12 跨端找片与外部片单核对
+
+延续外部片单对照的调研，本轮查阅了书库、音乐库、检索引擎和前端项目的公开文档。实现、测试数据与索引结构由本项目独立设计。
+
+| 问题 | 参考行为 | 在 MDC 中的处理 |
+| --- | --- | --- |
+| 去掉连字符后搜不到番号 | [Typesense](https://typesense.org/docs/guide/tips-for-searching-common-types-of-data.html) 讨论型号分隔符的不同写法。[Meilisearch](https://www.meilisearch.com/blog/meilisearch-1-15) 可单独关闭数字的拼写容错。 | [主番号检索](../src/shadow_mdc/normalize_code.py) 统一全半角、大小写和常见分隔符，保留前导零和版本字母。 |
+| 原片名和含标点的短语搜索慢 | [calibre](https://manual.calibre-ebook.com/gui.html) 区分文字包含和精确匹配。[SQLite FTS5](https://www.sqlite.org/fts5.html#the_trigram_tokenizer) 支持按连续三个字符索引子串。 | 原片名进入全文索引。查询中的引号转义，百分号和下划线按原文处理。短词直接查原文。[跨端测试](../tests/test_media_api.py) |
+| 一张外部清单中有重复和重号 | [Zotero](https://www.zotero.org/support/adding_items_to_zotero/) 可按粘贴的标识符添加条目。[Kavita](https://wiki.kavitareader.com/guides/features/cbl-import/) 逐项匹配阅读清单并报告缺失。 | 按输入次序核对库内主番号。只把唯一命中的作品追加到手选片单，已有成员不换位。未匹配输入可留在编辑框修正。[接口回归](../tests/test_catalog_codes.py) |
+| 动态片单展开太多数据 | [Kodi](https://kodi.wiki/view/Smart_playlists) 和 [Koel](https://docs.koel.dev/usage/playlists) 按规则生成动态成员。 | 网页列表只需要规则和数量，使用数据库计数。保留完整成员接口及默认返回，供已有客户端使用。[片单接口](../src/shadow_mdc/catalog_management.py) |
+| 切换片单串名、跨页排序及多人编辑 | [Funkwhale](https://docs.funkwhale.audio/stable/user/playlists/content/reorder.html) 提供顺序调整，[Spotify](https://developer.spotify.com/business/documentation/web-api/concepts/playlists) 为片单修改分配版本，[React](https://react.dev/reference/react/useEffect) 给出忽略过时响应的方式。 | 取消旧请求，按原位置跨页移动，删除时校验版本。测试覆盖旧响应晚到、拒绝旧版本删除请求及重复添加。[编辑器回归](../web/src/views/CatalogManagement.test.tsx) |
+
+### 本机对照
+
+以 `0c77e0c` 为基线，两个版本依次使用独立临时 SQLite 库，均有 10,000 部作品，ID 固定为 13 个 ASCII 字符。
+在 FastAPI TestClient 中，每个请求预热一次，再跑五次取中位数。片单覆盖全库，按标题排序。响应大小按未压缩 JSON 字节数计算。
+
+| 操作 | 基线 | 本轮 |
+| --- | ---: | ---: |
+| 统一片库检索 `ABC-01234` | 6.17 ms | 3.63 ms |
+| 统一片库检索原片名 `原始标题01234` | 6.45 ms | 3.50 ms |
+| `abc01234`、`ＡＢＣ＿０１２３４`、`ABC 01234` | 各 0 部 | 各 1 部 |
+| 打开含一张动态片单的网页列表 | 13.24 ms，160,687 字节 | 1.04 ms，707 字节 |
+| 批量核对 500 个番号 | 无此入口 | 2.91 ms，全部命中 |
+
+动态片单的主要收益来自网页改用摘要。新版完整成员响应为 160,706 字节。测试不含首次建索引、真实 NAS 网络或浏览器绘制耗时。
+操作入口见[按番号找片和整理片单](user-guide.md#按番号找片和整理片单)，索引升级和 API 约定见[统一片库](unified-library.md#番号与片名检索)。
+
 ## 2026-12-12 增量扫描、补全预览与连续浏览
 
 本轮查阅以下项目的公开文档，将其中的行为转成 MDC 的独立实现和回归用例。

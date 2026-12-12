@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { applyCatalogFiltersToUrl, EMPTY_CATALOG_FILTERS, readCatalogFilters, type Filters } from "./catalogFilters";
+import { applyCatalogFiltersToUrl, EMPTY_CATALOG_FILTERS, filtersSchema, readCatalogFilters, type Filters } from "./catalogFilters";
 import { effectiveAvailability, effectiveWanted } from "./catalogTypes";
 import { readWorksFiltersFromSearch, sortWorkRows } from "./worksFilters";
 
@@ -44,6 +44,18 @@ it.each([true, false])("preserves wanted=%s independently of media availability"
   applyCatalogFiltersToUrl(url, filters);
   expect(readCatalogFilters(url.search)).toEqual(filters);
   expect(url.searchParams.get("wanted")).toBe(wanted ? "1" : "0");
+});
+
+it("keeps nullable dynamic playlist settings out of the URL and saved filters", () => {
+  const url = new URL("https://example.com/mdc/");
+  const loaded = filtersSchema.parse({
+    q: "ABC123", wanted: null, duration_min: null, duration_max: null, year_from: null, year_to: null,
+    missing_metadata: null, cursor: null, limit: 60,
+  });
+  applyCatalogFiltersToUrl(url, loaded);
+  expect(url.search).toBe("?q=ABC123");
+  expect(loaded).not.toHaveProperty("limit");
+  expect(loaded).not.toHaveProperty("cursor");
 });
 
 it("adapts old query presets without mixing their independent meanings", () => {

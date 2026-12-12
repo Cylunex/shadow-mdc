@@ -27,7 +27,7 @@ export const filtersSchema = z.object({
   unknown_duration: z.boolean().default(false),
   sort: catalogSortSchema.catch("added"),
   status: catalogStatusSchema.catch("all"),
-  availability: mediaAvailabilitySchema.catch("all"), wanted: z.boolean().optional(),
+  availability: mediaAvailabilitySchema.catch("all"), wanted: z.boolean().nullish().transform(value => value ?? undefined),
 });
 export type Filters = z.infer<typeof filtersSchema>;
 export const EMPTY_CATALOG_FILTERS: Filters = filtersSchema.parse({});

@@ -2558,6 +2558,14 @@ a.javranking-badge:hover { border-color: #6ec8b8; color: #fff; }
 .unified-catalog .catalog-tags .tag-capsules button { margin: 0; }
 .unified-catalog .catalog-tools { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 10px; }
 .unified-catalog .catalog-tools > details { border: 1px solid var(--line); border-radius: 12px; padding: 14px; min-width: 0; }
+.playlist-editor { min-width: 0; padding: 0; margin: 0; border: 0; overflow-wrap: anywhere; }
+.playlist-editor textarea { width: 100%; min-height: 78px; padding: 8px; resize: vertical; }
+.playlist-editor [role="status"] { margin-block: 10px; }
+.playlist-editor [role="status"] ul { max-height: 14rem; overflow-y: auto; }
+.playlist-pages { display: flex; align-items: center; flex-wrap: wrap; margin-top: 8px; gap: 4px; }
+.playlist-members { padding-inline-start: 3.25rem; }
+.playlist-members li { border-bottom: 1px solid var(--line); padding-block: 4px; }
+.playlist-members li button:first-child { text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .unified-catalog .catalog-tools > details[open] { grid-column: 1 / -1; }
 .unified-catalog summary { cursor: pointer; font-weight: 600; color: #dce5e8; }
 .unified-catalog details[open] > summary { margin-bottom: 14px; }

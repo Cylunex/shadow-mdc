@@ -11,7 +11,6 @@ from typing import Any
 
 from sqlalchemy import Engine, create_engine, delete, event, exists, func, literal, or_, select, text, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, load_only, sessionmaker
 
 from ..actress_aliases import merge_actor_names
@@ -41,8 +40,9 @@ from ..enums import (
 from ..filename_tags import filename_tags
 from ..identity import normalize_identity_value
 from ..matching import candidate_sort_key
-from ..normalize_code import is_format_equivalent
+from ..normalize_code import catalog_code_key, is_format_equivalent
 from ..tags import canonicalize_tag, tag_id, tag_matches, tag_tree_ids
+from .catalog_index import initialize_catalog_index
 from .classification_migration import migrate_classifications
 from .models import (
     Actor,
@@ -132,6 +132,7 @@ def _apply_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> Non
     on defaults.
     """
 
+    dbapi_connection.create_function("mdc_code_key", 1, catalog_code_key, deterministic=True)
     dbapi_connection.create_function("mdc_casefold", 1, str.casefold, deterministic=True)
     dbapi_connection.create_function("mdc_canonical_tag", 1, canonicalize_tag, deterministic=True)
     dbapi_connection.create_function("mdc_tag_id", 1, tag_id, deterministic=True)
@@ -205,6 +206,7 @@ class Database:
                 )
         with self.engine.begin() as connection:
             initialize_tag_index(connection)
+            initialize_catalog_index(connection)
         with self.engine.begin() as connection:
             init_people_index(connection)
             for prefix, tables in (
@@ -221,31 +223,6 @@ class Database:
             connection.exec_driver_sql(
                 "CREATE INDEX IF NOT EXISTS ix_works_mobile_created_at_id ON works (created_at, id)"
             )
-            if not connection.exec_driver_sql(
-                "SELECT 1 FROM sqlite_master WHERE name = 'mdc_works_fts'"
-            ).first():
-                fts_columns = "title, primary_code, actors, studio, label, series"
-                try:
-                    connection.exec_driver_sql(
-                        f"CREATE VIRTUAL TABLE mdc_works_fts USING fts5({fts_columns}, content='', tokenize='trigram')"
-                    )
-                except OperationalError:
-                    pass  # SQLite without the trigram tokenizer keeps the normal containment query.
-                else:
-                    connection.exec_driver_sql(
-                        f"INSERT INTO mdc_works_fts(rowid,{fts_columns}) SELECT rowid,{fts_columns} FROM works"
-                    )
-                    new = ", ".join("new." + column for column in fts_columns.split(", "))
-                    old = ", ".join("old." + column for column in fts_columns.split(", "))
-                    add = f"INSERT INTO mdc_works_fts(rowid,{fts_columns}) VALUES(new.rowid,{new});"
-                    drop = f"INSERT INTO mdc_works_fts(mdc_works_fts,rowid,{fts_columns}) VALUES('delete',old.rowid,{old});"
-                    for suffix, operation, statements in (
-                        ("insert", "INSERT", add), ("delete", "DELETE", drop),
-                        ("update", f"UPDATE OF {fts_columns}", drop + add),
-                    ):
-                        connection.exec_driver_sql(
-                            f"CREATE TRIGGER mdc_works_fts_{suffix} AFTER {operation} ON works BEGIN {statements} END"
-                        )
         with self.engine.connect() as connection:
             connection.exec_driver_sql("PRAGMA journal_mode=WAL")
             connection.exec_driver_sql("PRAGMA busy_timeout=30000")

@@ -36,6 +36,7 @@ from sqlalchemy import (
     select,
     text,
     true,
+    union_all,
     update,
 )
 from sqlalchemy.dialects.sqlite import insert
@@ -49,6 +50,7 @@ from .catalog_gaps import GAP_NAMES, MetadataGap, catalog_year, gap_conditions
 from .catalog_management import CatalogFilter, build_management_router, organization_relationships
 from .catalog_series import find_series, series_relationships
 from .classifications import DURATION_FORM_IDS, ClassificationSelection, classification_dimensions
+from .db.catalog_index import refresh_work_codes, work_codes
 from .db.models import (
     Actor,
     CatalogClassificationTerm,
@@ -68,6 +70,7 @@ from .db.models import (
 )
 from .db.tag_index import work_tags
 from .media.artwork import resolve_work_display_images
+from .normalize_code import catalog_code_key
 from .services.actor_images import actor_images, valid_key
 from .services.catalog_classifications import classification_rows, validate_selection, work_classifications
 from .services.catalog_people import (
@@ -498,22 +501,30 @@ def catalog_text_match(
     ).where(or_(CatalogSeries.name.icontains(query, autoescape=True),
                 _json_name_contains(CatalogSeries.aliases, query)))
     local_match = or_(
-        Work.title.icontains(query, autoescape=True), Work.primary_code.icontains(query, autoescape=True),
+        Work.title.icontains(query, autoescape=True), Work.original_title.icontains(query, autoescape=True),
+        Work.primary_code.icontains(query, autoescape=True),
         Work.studio.icontains(query, autoescape=True), Work.label.icontains(query, autoescape=True),
         Work.series.icontains(query, autoescape=True),
     )
-    if len(query) >= 3 and query.replace("-", "").isalnum() and session.scalar(text(
+    if len(query) >= 3 and "\x00" not in query and session.scalar(text(
         "SELECT 1 FROM sqlite_master WHERE name = 'mdc_works_fts'"
     )):
+        phrase = '"' + query.replace('"', '""') + '"'
         candidates = select(literal_column("rowid", Integer)).select_from(text("mdc_works_fts")).where(
-            text("mdc_works_fts MATCH :catalog_query").bindparams(catalog_query=f'"{query}"')
+            text("mdc_works_fts MATCH :catalog_query").bindparams(catalog_query=phrase)
         )
         local_match = and_(literal_column("works.rowid").in_(candidates), local_match)
-    # Original titles are outside the existing trigram index.
-    original_titles = select(Work.id).where(Work.original_title.icontains(query, autoescape=True))
+    # Resolve indexed branches separately so an alias match cannot force a full
+    # scan of the works table. Keep literal text matching even for code-like input.
+    local = select(Work.id).where(local_match)
+    if key := catalog_code_key(query):
+        refresh_work_codes(session)
+        matches = union_all(local, select(work_codes.c.work_id).where(work_codes.c.code_key == key))
+        local_ids = Work.id.in_(matches)
+    else:
+        local_ids = Work.id.in_(local)
     return and_(actor_filter, or_(
-        local_match, Work.id.in_(original_titles), _actor_text_match(query),
-        Work.id.in_(organizations), Work.id.in_(series),
+        local_ids, _actor_text_match(query), Work.id.in_(organizations), Work.id.in_(series),
     ))
 
 
