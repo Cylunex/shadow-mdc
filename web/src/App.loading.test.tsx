@@ -17,10 +17,14 @@ vi.mock("./api", () => ({ appUrl: (path: string) => path, api: {
 vi.mock("./panels", () => ({ Inbox: () => null }));
 vi.mock("./components/TaskCenter", () => ({ TaskCenter: () => null }));
 vi.mock("./views/WorkDetailView", () => ({ WorkDetailView: (
-  { workId, onOpenWork }: { workId: string; onOpenWork: (id: string) => void }
+  { workId, onOpenWork, onOpenActor, onBack }: {
+    workId: string; onOpenWork: (id: string) => void; onOpenActor: (id: string) => void; onBack: () => void;
+  }
 ) => {
   const [draft] = useState(workId);
   return <div>detail-ready <input aria-label="draft" value={draft} readOnly />
+    <button onClick={onBack}>close-detail</button>
+    <button onClick={() => onOpenActor("person")}>open-actor</button>
     <button onClick={() => onOpenWork("another-work")}>related-work</button></div>;
 } }));
 vi.mock("./components/DiscoverPanel", () => ({ DiscoverPanel: ({ onToggleWant }: { onToggleWant: (id: string, wanted: boolean) => void }) => (
@@ -143,6 +147,24 @@ describe("page load request budget", () => {
     expect(api.works).not.toHaveBeenCalled();
   });
 
+  it("returns to the source tab after reloading a detail link or navigating through history", async () => {
+    window.history.replaceState({}, "", "/?view=rankings&work=fixture");
+    await act(async () => root.render(<App />));
+    await act(async () => { await import("./views/WorkDetailView"); });
+    const close = async () => act(async () => [...container.querySelectorAll("button")]
+      .find(button => button.textContent === "close-detail")!.click());
+    await close();
+    expect(window.location.search).toBe("?view=rankings");
+    expect(container.textContent).toContain("want-from-ranking");
+    await act(async () => {
+      window.history.pushState({}, "", "/?work=fixture");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await close();
+    expect(window.location.search).toBe("");
+    expect(container.querySelector(".work-grid")).not.toBeNull();
+  });
+
   it("mounts a fresh detail editor when opening a related work", async () => {
     window.history.replaceState({}, "", "/?work=fixture");
     await act(async () => root.render(<App />));
@@ -224,6 +246,50 @@ describe("page load request budget", () => {
     await act(async () => [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "待确认")!.click());
     expect(api.nonJavActors).toHaveBeenCalledOnce();
     expect(api.actors).not.toHaveBeenCalled();
+  });
+
+  it("separates the actor's search and pagination from the original library on a nested return", async () => {
+    window.history.replaceState({}, "", "/?q=original");
+    const queries: { q: string; cursor?: string }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/people/person")) {
+        return Response.json({ id: "person", name: "Example", ref: "person:person", aliases: [], work_ids: [] });
+      }
+      if (!url.endsWith("/works/query")) return Response.json([]);
+      const query = JSON.parse(String(init?.body));
+      queries.push(query);
+      const id = query.cursor ? "second" : "first";
+      return Response.json({ items: [{ ...work, id, title: id, poster: "" }], total: 2,
+        next_cursor: query.cursor ? null : "next" });
+    }));
+    async function press(label: string) {
+      const button = [...container.querySelectorAll("button")].find(item => item.textContent === label)!;
+      await act(async () => button.click());
+    }
+    const search = () => container.querySelector<HTMLInputElement>('[aria-label="检索作品"]')!;
+    await act(async () => root.render(<App />));
+    await press("加载下一页");
+    await press("second");
+    await press("open-actor");
+    expect(search().value).toBe("");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search(), "actor query");
+      search().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 220)); });
+    await press("加载下一页");
+    expect(queries.at(-1)).toMatchObject({ q: "actor query", actors: ["person"], cursor: "next" });
+    await press("second");
+    const count = queries.length;
+    await press("close-detail");
+    expect(search().value).toBe("actor query");
+    expect(container.querySelectorAll(".work-tile")).toHaveLength(2);
+    expect(queries).toHaveLength(count);
+    await press("返回作品库");
+    expect(search().value).toBe("original");
+    expect(window.location.search).toBe("?q=original");
+    expect(container.querySelectorAll(".work-tile")).toHaveLength(2);
+    expect(queries).toHaveLength(count);
   });
 
   it("opens categories as a separate list and applies the chosen tag to works", async () => {

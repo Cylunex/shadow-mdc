@@ -63,7 +63,8 @@ export async function catalogRequest<T>(path: string, method = "GET", body?: unk
     throw new Error(error.detail ?? "操作失败（" + response.status + "）");
   }
   const result = response.status === 204 ? undefined as T : await (response.json() as Promise<T>);
-  if (method !== "GET") await invalidateCatalogEntity();
+  // Playlist membership is private to the owner and does not change work or actor metadata.
+  if (method !== "GET" && !path.startsWith("playlists")) await invalidateCatalogEntity();
   return result;
 }
 
@@ -419,6 +420,9 @@ export function CatalogPlaylists({ works, onOpenWork, filters, onApplyFilters }:
   const [titles, setTitles] = useState(() => new Map<string, string>());
   const [input, setInput] = useState("");
   const [report, setReport] = useState<ReturnType<typeof mergeCodeMatches> | null>(null);
+  const [pending, setPending] = useState(() => new Map<string, {
+    draft: Playlist | null; titles: Map<string, string>; input: string; report: typeof report;
+  }>());
   const manualId = selected && !selected.filters ? selected.id : undefined;
   const codes = input.split(/[\r\n\t,，、;；]+/).map(value => value.trim()).filter(Boolean);
 
@@ -448,9 +452,18 @@ export function CatalogPlaylists({ works, onOpenWork, filters, onApplyFilters }:
     return () => controller.abort();
   }, [manualId, open]);
 
-  function selectPlaylist(playlist: Playlist | null) {
-    setSelectedId(playlist?.id ?? ""); setDraft(null);
-    setTitles(new Map()); setInput(""); setReport(null); setError("");
+  function selectPlaylist(playlist: Playlist | null, discardCurrent = false) {
+    const edits = new Map(pending);
+    if (!discardCurrent && selectedId && (draft || input)) {
+      edits.set(selectedId, { draft, titles, input, report });
+    }
+    const id = playlist?.id ?? "";
+    const previous = edits.get(id);
+    edits.delete(id);
+    setPending(edits);
+    setSelectedId(id); setDraft(previous?.draft ?? null);
+    setTitles(previous?.titles ?? new Map()); setInput(previous?.input ?? "");
+    setReport(previous?.report ?? null); setError("");
   }
 
   function changeMembers(ids: string[]) {
@@ -517,14 +530,14 @@ export function CatalogPlaylists({ works, onOpenWork, filters, onApplyFilters }:
     setBusy(true);
     try {
       await catalogRequest("playlists/" + playlist.id + "?revision=" + playlist.revision, "DELETE");
-      setItems(previous => previous.filter(item => item.id !== playlist.id)); selectPlaylist(null);
+      setItems(previous => previous.filter(item => item.id !== playlist.id)); selectPlaylist(null, true);
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   }
 
   return <details onToggle={event => setOpen(event.currentTarget.open)}><summary>我的片单</summary>
     {error && <p role="alert">{error}
       <button type="button" disabled={busy || loading} onClick={() => {
-        selectPlaylist(null); setReload(value => value + 1);
+        selectPlaylist(null, true); setReload(value => value + 1);
       }}>放弃编辑并重新加载</button>
     </p>}
     <label>片单标识<input aria-label="片单标识" readOnly value={catalogOwner()} /></label>
@@ -538,11 +551,14 @@ export function CatalogPlaylists({ works, onOpenWork, filters, onApplyFilters }:
         <option value="">{loading ? "正在读取片单…" : "选择片单"}</option>
         {items.map(item => <option key={item.id} value={item.id}>
           {item.name} {item.filters ? "· 动态" : ""} · {item.work_count ?? item.work_ids.length} 部 · {item.id.slice(-6)}
+          {pending.has(item.id) && " · 未保存"}
         </option>)}
       </select>
       {selected && <article key={selected.id}>
         <input aria-label="片单名称" maxLength={300} value={selected.name} onChange={e => setDraft({ ...selected, name: e.target.value })} />
-        {draft && <small>有未保存的编辑</small>}
+        {(draft || input) && <small>有未保存的编辑 <button type="button" onClick={() => {
+          setDraft(null); setInput(""); setReport(null); setError("");
+        }}>放弃编辑</button></small>}
         {selected.filters ? <>
           <p>符合规则的新入库作品会自动加入。手机可在同一片单空间打开。</p>
           <button onClick={() => { if (selected.filters) onApplyFilters?.(selected.filters); }}>应用片单筛选</button>

@@ -7,7 +7,7 @@ import { api } from "../api";
 import { queryClient } from "../query/client";
 import { TaskCenter } from "./TaskCenter";
 
-vi.mock("../api", () => ({ api: { panOfflineTasks: vi.fn() } }));
+vi.mock("../api", () => ({ api: { panOfflineTasks: vi.fn(), cancelTask: vi.fn(), retryTask: vi.fn() } }));
 vi.mock("../hooks/useTaskUpdates", () => ({ useTaskUpdates: () => true }));
 let root: Root;
 let container: HTMLDivElement;
@@ -51,6 +51,33 @@ it("combines task type and status filters and clears empty results", async () =>
   expect(container.querySelectorAll(".task-list article")).toHaveLength(0);
   await act(async () => [...container.querySelectorAll("button")].find(node => node.textContent === "清除筛选")!.click());
   expect(container.querySelectorAll(".task-list article")).toHaveLength(3);
+});
+
+it("keeps each pending task action disabled until its own request settles", async () => {
+  const running = { id: "a", kind: "scan", scope: "one", status: "running", summary: {},
+    error: null, created_at: "", finished_at: null };
+  const failed = { ...running, id: "b", status: "failed", finished_at: "done" };
+  let cancel!: () => void;
+  let retry!: () => void;
+  vi.mocked(api.cancelTask).mockImplementation(() => new Promise(resolve => { cancel = () => resolve(running); }));
+  vi.mocked(api.retryTask).mockImplementation(() => new Promise(resolve => { retry = () => resolve(failed); }));
+  await act(async () => root.render(<TaskCenter tasks={[running, failed, { ...running, id: "c", status: "cancel_requested" }]}
+    busy={null} onChanged={vi.fn()} report={vi.fn()} />));
+  const rows = container.querySelectorAll(".task-list article");
+  const cancelButton = rows[0]!.querySelector("button")!;
+  const retryButton = rows[1]!.querySelector("button")!;
+  await act(async () => cancelButton.click());
+  await act(async () => retryButton.click());
+  expect(retryButton.disabled).toBe(true);
+  expect(cancelButton.disabled).toBe(true);
+  await act(async () => retry());
+  expect(retryButton.disabled).toBe(false);
+  expect(cancelButton.disabled).toBe(true);
+  await act(async () => cancelButton.click());
+  expect(api.cancelTask).toHaveBeenCalledOnce();
+  await act(async () => cancel());
+  expect(cancelButton.disabled).toBe(false);
+  expect(rows[2]!.querySelector("button:not(:disabled)")).toBeNull();
 });
 
 

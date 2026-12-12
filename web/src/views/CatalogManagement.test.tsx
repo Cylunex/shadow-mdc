@@ -252,3 +252,36 @@ it("uses compact dynamic counts and keeps the editor when another client changes
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("片单已在其他客户端修改");
   expect(container.querySelector<HTMLInputElement>('[aria-label="片单名称"]')?.value).toBe("Dynamic");
 });
+
+it("keeps separate unsaved edits across playlist switches without invalidating work details", async () => {
+  const playlists = ["one", "two"].map(id => ({ id, name: id, revision: 1, work_ids: ["a", "b"] }));
+  const detail = queryKeys.detail("a");
+  queryClient.setQueryData(detail, { title: "A" });
+  const saves: unknown[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+    if (init.method === "PUT") {
+      const body = JSON.parse(String(init.body));
+      saves.push(body);
+      return Response.json({ ...body, id: "one", revision: 2 });
+    }
+    return Response.json(url.endsWith("/works") ? [{ id: "a", title: "A" }, { id: "b", title: "B" }] : playlists);
+  }));
+  const name = () => container.querySelector<HTMLInputElement>('[aria-label="片单名称"]')!;
+  await openPlaylists("one");
+  await editInput(name(), "First draft");
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="下移"]')!.click());
+  await choosePlaylist("two");
+  await editInput(container.querySelector("textarea")!, "CAT-003");
+  await choosePlaylist("one");
+  expect(name().value).toBe("First draft");
+  expect(container.querySelector("textarea")!.value).toBe("");
+  expect(container.querySelector("ol li button")?.textContent).toBe("B");
+  expect(saves).toEqual([]);
+  await press("保存片单及顺序");
+  expect(saves).toEqual([{ name: "First draft", revision: 1, work_ids: ["b", "a"] }]);
+  expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(false);
+  await choosePlaylist("two");
+  expect(container.querySelector("textarea")!.value).toBe("CAT-003");
+  await choosePlaylist("one");
+  expect(container.textContent).not.toContain("有未保存的编辑");
+});

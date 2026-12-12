@@ -92,7 +92,7 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
   const [statusFilter, setStatusFilter] = useState("all");
   const [offlineFilter, setOfflineFilter] = useState("all");
   const [offlineAction, setOfflineAction] = useState<string | null>(null);
-  const [taskAction, setTaskAction] = useState<string | null>(null);
+  const [pendingTasks, setPendingTasks] = useState<ReadonlyMap<string, "cancel" | "retry">>(() => new Map());
   const offline = useQuery({ ...resources.offlineList(), refetchInterval: autoRefresh ? 5_000 : false }, queryClient);
   const offlineTasks = offline.data ?? [];
   const visibleOffline = offlineTasks.filter((task) => offlineFilter === "all" ||
@@ -101,6 +101,24 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
   const kinds = useMemo(() => ["all", ...Array.from(new Set(tasks.map((task) => task.kind))).sort()], [tasks]);
   const visible = tasks.filter(task => (kindFilter === "all" || task.kind === kindFilter)
     && (statusFilter === "all" || task.status === statusFilter));
+
+  async function controlTask(task: TaskRun, action: "cancel" | "retry") {
+    setPendingTasks(previous => new Map(previous).set(task.id, action));
+    try {
+      if (action === "cancel") await api.cancelTask(task.id);
+      else await api.retryTask(task.id);
+      report(`${action === "cancel" ? "已请求取消" : "已提交重试"} ${task.kind}`);
+      await onChanged();
+    } catch (error) {
+      report(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPendingTasks(previous => {
+        const next = new Map(previous);
+        next.delete(task.id);
+        return next;
+      });
+    }
+  }
 
   async function controlOffline(id: string, action: "cancel" | "next") {
     setOfflineAction(id);
@@ -215,8 +233,7 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
           const pct = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : null;
           const libraryTask = task.kind === "scan" || task.kind === "identify:library";
           const pills = formatSummaryPills(summary, libraryTask);
-          const cancelKey = `cancel-${task.id}`;
-          const retryKey = `retry-${task.id}`;
+          const pending = pendingTasks.get(task.id);
           return (
             <article key={task.id}>
               <div>
@@ -243,49 +260,23 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
                 <TaskErrors summary={summary} />
               </div>
               <div className="task-actions">
-                {!task.finished_at && (
+                {!task.finished_at && task.status !== "cancel_requested" && (
                   <button
                     type="button"
-                    disabled={busy === cancelKey || taskAction === cancelKey}
-                    onClick={() => {
-                      void (async () => {
-                        setTaskAction(cancelKey);
-                        try {
-                          await api.cancelTask(task.id);
-                          report(`已请求取消 ${task.kind}`);
-                          await onChanged();
-                        } catch (error) {
-                          report(error instanceof Error ? error.message : String(error));
-                        } finally {
-                          setTaskAction((prev) => prev === cancelKey ? null : prev);
-                        }
-                      })();
-                    }}
+                    disabled={busy === `cancel-${task.id}` || !!pending}
+                    onClick={() => void controlTask(task, "cancel")}
                   >
-                    {taskAction === cancelKey ? "取消中…" : "取消"}
+                    {pending === "cancel" ? "取消中…" : "取消"}
                   </button>
                 )}
                 {task.finished_at && libraryTask &&
                   ["failed", "partial", "cancelled", "interrupted"].includes(task.status) && (
                   <button
                     type="button"
-                    disabled={busy === retryKey || taskAction === retryKey}
-                    onClick={() => {
-                      void (async () => {
-                        setTaskAction(retryKey);
-                        try {
-                          await api.retryTask(task.id);
-                          report(`已提交重试 ${task.kind}`);
-                          await onChanged();
-                        } catch (error) {
-                          report(error instanceof Error ? error.message : String(error));
-                        } finally {
-                          setTaskAction((prev) => prev === retryKey ? null : prev);
-                        }
-                      })();
-                    }}
+                    disabled={busy === `retry-${task.id}` || !!pending}
+                    onClick={() => void controlTask(task, "retry")}
                   >
-                    {taskAction === retryKey ? "重试中…" : "重试"}
+                    {pending === "retry" ? "重试中…" : "重试"}
                   </button>
                 )}
                 <time>{task.created_at ? new Date(task.created_at).toLocaleString() : ""}</time>

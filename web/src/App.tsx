@@ -77,7 +77,7 @@ function writeViewToUrl(view: AppView, mode: "replace" | "push" = "replace"): vo
 }
 
 function writeDetailToUrl(
-  opts: { workId?: string | null; actorRef?: string | null },
+  opts: { workId?: string | null; actorRef?: string | null; actorFrom?: "works" | "actors" },
   mode: "push" | "replace" = "push"
 ): void {
   const url = new URL(window.location.href);
@@ -97,7 +97,9 @@ function writeDetailToUrl(
   const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   if (next === current) return;
   const source = window.history.state?.categoryReturn;
-  const state = { workId, actorRef, ...(source && {
+  const actorCatalog = opts.actorFrom ? { ref: actorRef, from: opts.actorFrom, filters: {} }
+    : workId || actorRef ? window.history.state?.actorCatalog : undefined;
+  const state = { workId, actorRef, actorCatalog, ...(source && {
     categoryReturn: { ...source, steps: source.steps + (mode === "push" ? 1 : 0) }
   }) };
   if (mode === "replace") window.history.replaceState(state, "", next);
@@ -127,6 +129,13 @@ const EMPTY_PREFS: LibraryPrefs = { want_list: [], actor_tags: {}, subscriptions
 
 type DetailReturnView = "works" | "actors" | "actor-detail" | "swipe" | "rankings" | "categories" | "subscriptions";
 
+function workReturnView(view: AppView | null, actorRef?: string | null): DetailReturnView {
+  if (actorRef || view === "actor-detail") return "actor-detail";
+  if (view === "actors" || view === "swipe" || view === "rankings"
+    || view === "categories" || view === "subscriptions") return view;
+  return "works";
+}
+
 const RETURN_LABELS: Record<DetailReturnView, string> = {
   works: "← 返回影片列表",
   actors: "← 返回演员库",
@@ -149,11 +158,15 @@ export function App() {
     initialWorkId ? "work-detail" : initialActorRef ? "actor-detail" : initialView ?? "works"
   );
   const [selectedWorkId, setSelectedWorkId] = useState<string | null>(initialWorkId);
-  const [selectedActorRef, setSelectedActorRef] = useState<string | null>(initialActorRef);
+  const actorCatalog = typeof window !== "undefined" ? window.history.state?.actorCatalog : undefined;
+  const actorReturnView = actorCatalog?.from === "works" ? "works" : "actors";
+  const [selectedActorRef, setSelectedActorRef] = useState<string | null>(
+    initialActorRef ?? (initialWorkId ? actorCatalog?.ref ?? null : null)
+  );
   const [worksListScroll, setWorksListScroll] = useState(0);
   const [actorsListScroll, setActorsListScroll] = useState(0);
   const [detailReturnView, setDetailReturnView] = useState<DetailReturnView>(
-    initialActorRef && !initialWorkId ? "actors" : "works"
+    workReturnView(initialView, actorCatalog?.ref)
   );
   const [taskTab, setTaskTab] = useState<"inbox" | "runs">("runs");
   const [catalogFeed, setCatalogFeed] = useState<CatalogFeedStart | null>(null);
@@ -346,13 +359,7 @@ export function App() {
 
   const openWorkDetail = useCallback((workId: string, swipeState?: SwipeLibrarySnapshot) => {
     if (view === "works") setWorksListScroll(window.scrollY);
-    if (view === "actor-detail") setDetailReturnView("actor-detail");
-    else if (
-      view === "actors" || view === "works" || view === "swipe"
-      || view === "rankings" || view === "categories" || view === "subscriptions"
-    ) {
-      setDetailReturnView(view);
-    }
+    if (view !== "work-detail") setDetailReturnView(workReturnView(view));
     if (view === "swipe") setSwipeLibrary(swipeState);
     setSelectedWorkId(workId);
     setView("work-detail");
@@ -361,13 +368,12 @@ export function App() {
 
   const openActorDetail = useCallback((actorRef: string) => {
     if (view === "actors") setActorsListScroll(window.scrollY);
-    if (view === "work-detail") setDetailReturnView("works");
-    else if (view === "actors" || view === "works") setDetailReturnView(view === "actors" ? "actors" : "works");
     setSelectedActorRef(actorRef);
     setSelectedWorkId(null);
     setView("actor-detail");
-    writeDetailToUrl({ actorRef }, "push");
-  }, [view]);
+    const actorFrom = view === "actor-detail" ? actorReturnView : view === "actors" ? "actors" : "works";
+    writeDetailToUrl({ actorRef, actorFrom }, "push");
+  }, [view, actorReturnView]);
 
   const navigateToFilteredWorks = useCallback((
     patch: Partial<WorksFilterState>,
@@ -404,24 +410,20 @@ export function App() {
 
   const closeActorDetail = useCallback(() => {
     setSelectedActorRef(null);
-    if (detailReturnView === "works") {
-      setView("works");
-      writeDetailToUrl({}, "replace");
-      writeViewToUrl("works", "replace");
-      requestAnimationFrame(() => window.scrollTo(0, worksListScroll));
-      return;
-    }
-    setView("actors");
+    setView(actorReturnView);
     writeDetailToUrl({}, "replace");
-    writeViewToUrl("actors", "replace");
-    requestAnimationFrame(() => window.scrollTo(0, actorsListScroll));
-  }, [actorsListScroll, worksListScroll, detailReturnView]);
+    writeViewToUrl(actorReturnView, "replace");
+    requestAnimationFrame(() => window.scrollTo(0, actorReturnView === "works" ? worksListScroll : actorsListScroll));
+  }, [actorsListScroll, worksListScroll, actorReturnView]);
 
   useEffect(() => {
     function onPopState() {
       const workId = readWorkIdFromUrl();
       const actorRef = readActorRefFromUrl();
       if (workId) {
+        const parent = window.history.state?.actorCatalog?.ref;
+        setSelectedActorRef(parent ?? null);
+        setDetailReturnView(workReturnView(readViewFromUrl(), parent));
         setSelectedWorkId(workId);
         setView("work-detail");
       } else if (actorRef) {
@@ -432,9 +434,7 @@ export function App() {
         setSelectedWorkId(null);
         setSelectedActorRef(null);
         setCatalogFeed(null);
-        const fallback = view === "work-detail" || view === "actor-detail"
-          ? detailReturnView === "actor-detail" ? "actors" : detailReturnView : "works";
-        const resolved = readViewFromUrl() ?? fallback;
+        const resolved = readViewFromUrl() ?? "works";
         setView(resolved);
         if (resolved === "works") {
           requestAnimationFrame(() => window.scrollTo(0, worksListScroll));
@@ -445,7 +445,7 @@ export function App() {
     }
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [view, detailReturnView, worksListScroll, actorsListScroll]);
+  }, [worksListScroll, actorsListScroll]);
 
   const badges = {
     tasks: inbox.length || undefined,
@@ -508,7 +508,7 @@ export function App() {
             requestAnimationFrame(() => window.scrollTo(0, 0));
           }} />}
         {view === "actor-detail" && selectedActorRef && <>
-          <button type="button" className="ghost actor-back" onClick={closeActorDetail}><Icon name="prev" size={16} />{detailReturnView === "works" ? "返回作品库" : "返回演员库"}</button>
+          <button type="button" className="ghost actor-back" onClick={closeActorDetail}><Icon name="prev" size={16} />{actorReturnView === "works" ? "返回作品库" : "返回演员库"}</button>
           <UnifiedCatalogView key={selectedActorRef} mode="actors" initialPersonRef={selectedActorRef}
             refresh={catalogRefresh} onStartFeed={startCatalogFeed}
             onOpenWork={openWorkDetail} onOpenActor={openActorDetail} />

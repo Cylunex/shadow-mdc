@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { api, appUrl } from "../api";
 import { appendCatalogItems, InvalidCatalogCursor, queryCatalog, type CatalogCard as Card, type CatalogPage } from "../lib/catalogQuery";
-import { applyCatalogFiltersToUrl, EMPTY_CATALOG_FILTERS, filtersSchema, invalidateCatalogReturn, metadataGapNames, readCatalogFilters, type Filters } from "../lib/catalogFilters";
+import { applyCatalogFiltersToUrl, catalogReturnKeys, EMPTY_CATALOG_FILTERS, filtersSchema, invalidateCatalogReturn, metadataGapNames, readCatalogFilters, type Filters } from "../lib/catalogFilters";
 import {
   CatalogPeopleEditor, PersonPicker, catalogRequest,
   usePeopleCards, usePersonLabels, type ManagedPerson
@@ -53,7 +53,15 @@ const actorBrowsingSchema = z.object({
 const actorDefaults: z.infer<typeof actorBrowsingSchema> = { search: "", sort: "works", followed: false, page: 1, pageSize: 48 };
 
 export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPersonRef, onStartFeed, refresh = 0 }: { mode: "works" | "actors"; initialPersonRef?: string; refresh?: number; onStartFeed?: (state: CatalogFeedStart) => void; onOpenWork: (id: string) => void; onOpenActor: (id: string) => void }) {
-  const [filters, setFilters] = useState<Filters>(() => readCatalogFilters(window.location.search));
+  const [filters, setFilters] = useState<Filters>(() => {
+    const actorCatalog = window.history.state?.actorCatalog;
+    if (initialPersonRef && actorCatalog?.ref === initialPersonRef) {
+      const stored = filtersSchema.safeParse(actorCatalog.filters);
+      if (stored.success) return stored.data;
+    }
+    return readCatalogFilters(window.location.search);
+  });
+  const returnKey = initialPersonRef ? catalogReturnKeys.actor : catalogReturnKeys.library;
   const workFilters = useMemo(() => workQueryFilters(filters), [filters]);
   const workRequest = useRef<AbortController | null>(null);
   const initialFilters = useRef(filters);
@@ -182,11 +190,22 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
       }).catch(e => { if (!controller.signal.aborted) setPersonError(String(e)); });
     return () => controller.abort();
   }, [activePersonRef, revision, refresh, personRetry]);
-  useEffect(() => { if (!showingWorks || Boolean(initialPersonRef)) return; try {
+  useEffect(() => {
+    if (!showingWorks || waitingForPerson) return;
+    try {
       const url = new URL(window.location.href);
+      if (initialPersonRef) {
+        // Keep the library URL intact. Actor searches belong to this history entry.
+        if (url.searchParams.get("actor") === initialPersonRef) {
+          const actorCatalog = { from: history.state?.actorCatalog?.from, ref: initialPersonRef, filters };
+          history.replaceState({ ...history.state, actorCatalog }, "");
+        }
+        return;
+      }
       applyCatalogFiltersToUrl(url, filters);
       if (url.href !== window.location.href) history.replaceState(history.state, "", url);
-    } catch { /* Navigation can remain usable if history updates are blocked. */ } }, [filters, showingWorks, initialPersonRef]);
+    } catch { /* Navigation can remain usable if history updates are blocked. */ }
+  }, [filters, showingWorks, initialPersonRef, waitingForPerson]);
   useEffect(() => {
     if (initialPersonRef) return;
     const restore = () => setFilters(readCatalogFilters(window.location.search));
@@ -203,7 +222,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
       scope: string; rows: Card[]; cursor: string | null; total: number; scroll: number; at: number;
     } | null = null;
     if (!workRetry && (filters === initialFilters.current || !loadedFilters.current) && !filters.missing_metadata) {
-      try { snapshot = JSON.parse(sessionStorage.getItem("mdc:catalog-return") ?? "null"); } catch { /* Optional cache. */ }
+      try { snapshot = JSON.parse(sessionStorage.getItem(returnKey) ?? "null"); } catch { /* Optional cache. */ }
     }
     if (snapshot && Array.isArray(snapshot.rows) && Date.now() - snapshot.at < 300000 && snapshot.scope === JSON.stringify(workFilters)) {
       loadedFilters.current = filters;
@@ -231,7 +250,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
     }
     const timer = setTimeout(loadWorks, 180);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [filters, workFilters, revision, refresh, waitingForPerson, showingWorks, workRetry]);
+  }, [filters, workFilters, revision, refresh, waitingForPerson, showingWorks, workRetry, returnKey]);
   const needFacets = showFilters || showTags || ([...CLASSIFICATION_KEYS, "organizations", "series",
     "labels", "platforms", "genres", "subtitle_languages"] as const).some(field => filters[field].length > 0);
   useEffect(() => {
@@ -283,7 +302,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
   function rememberList() {
     if (!hasCurrentRows) return;
     try {
-      sessionStorage.setItem("mdc:catalog-return", JSON.stringify({
+      sessionStorage.setItem(returnKey, JSON.stringify({
         scope: JSON.stringify(workFilters), filterByWant: wanted !== undefined,
         rows, cursor, total, scroll: window.scrollY, at: Date.now(),
       }));

@@ -109,14 +109,21 @@ export function applyCatalogFiltersToUrl(url: URL, filters: Filters): void {
   if (filters.unknown_duration) url.searchParams.set("duration_unknown", "1");
 }
 
+// One actor list can be nested inside the library. Keep both resumable, with a bounded footprint.
+export const catalogReturnKeys = { library: "mdc:catalog-return", actor: "mdc:actor-catalog-return" } as const;
+
 export function invalidateCatalogReturn(): void {
-  try { sessionStorage.removeItem("mdc:catalog-return"); } catch { /* Storage is optional. */ }
+  for (const key of Object.values(catalogReturnKeys)) {
+    try { sessionStorage.removeItem(key); } catch { /* Storage is optional. */ }
+  }
 }
 
 /** Other views can change watchlist membership while a filtered catalog is cached. */
 export function invalidateWantedReturn(): void {
-  try {
-    const stored = sessionStorage.getItem("mdc:catalog-return");
-    if (stored && JSON.parse(stored)?.filterByWant) invalidateCatalogReturn();
-  } catch { /* A blocked or malformed cache must never fail a preference change. */ }
+  for (const key of Object.values(catalogReturnKeys)) {
+    try {
+      const stored = sessionStorage.getItem(key);
+      if (stored && JSON.parse(stored)?.filterByWant) sessionStorage.removeItem(key);
+    } catch { /* A blocked or malformed cache must never fail a preference change. */ }
+  }
 }
