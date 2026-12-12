@@ -1,3 +1,4 @@
+import { playSourceSchema } from "./lib/playbackSources";
 import { invalidateMutation, queryClient, queryKeys } from "./query/client";
 import type { MediaCategory } from "./lib/catalogTypes";
 import {
@@ -701,60 +702,9 @@ export const api = {
       z.object({
         work_id: z.string(),
         code: z.string().nullable().optional(),
-        preferred: z.object({
-            kind: z.string(),
-            label: z.string(),
-            url: z.string(),
-            playable_in_app: z.boolean().optional(),
-            app_scheme: z.string().nullable().optional(),
-            item_id: z.string().nullable().optional(),
-            provider: z.string().nullable().optional(),
-            note: z.string().nullable().optional(),
-            probe_ok: z.boolean().nullable().optional(),
-            probe_reason: z.string().nullable().optional(),
-            mime_type: z.string().nullable().optional(),
-            subtitle_url: z.string().nullable().optional(),
-            version_id: z.string().nullable().optional(),
-            source_id: z.string().nullable().optional(),
-          })
-          .nullable()
-          .optional(),
-        chosen: z.object({
-            kind: z.string(),
-            label: z.string(),
-            url: z.string(),
-            playable_in_app: z.boolean().optional(),
-            app_scheme: z.string().nullable().optional(),
-            item_id: z.string().nullable().optional(),
-            provider: z.string().nullable().optional(),
-            note: z.string().nullable().optional(),
-            probe_ok: z.boolean().nullable().optional(),
-            probe_reason: z.string().nullable().optional(),
-            mime_type: z.string().nullable().optional(),
-            subtitle_url: z.string().nullable().optional(),
-            version_id: z.string().nullable().optional(),
-            source_id: z.string().nullable().optional(),
-          })
-          .nullable()
-          .optional(),
-        sources: z.array(
-          z.object({
-            kind: z.string(),
-            label: z.string(),
-            url: z.string(),
-            playable_in_app: z.boolean().optional(),
-            app_scheme: z.string().nullable().optional(),
-            item_id: z.string().nullable().optional(),
-            provider: z.string().nullable().optional(),
-            note: z.string().nullable().optional(),
-            probe_ok: z.boolean().nullable().optional(),
-            probe_reason: z.string().nullable().optional(),
-            mime_type: z.string().nullable().optional(),
-            subtitle_url: z.string().nullable().optional(),
-            version_id: z.string().nullable().optional(),
-            source_id: z.string().nullable().optional(),
-          }),
-        ),
+        preferred: playSourceSchema.nullish(),
+        chosen: playSourceSchema.nullish(),
+        sources: z.array(playSourceSchema),
         failures: z
           .array(
             z.object({

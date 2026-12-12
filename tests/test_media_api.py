@@ -185,6 +185,12 @@ def test_mobile_work_filters_and_authenticated_sidecar(
         response = client.get(url, headers=headers)
         assert response.text.startswith("WEBVTT") and "Hello" in response.text
         assert response.headers["content-type"].startswith("text/vtt")
+        (root / "Movie.jpn.default.vtt").write_text("WEBVTT\n\n00:00.000 --> 00:01.123\nSecond\n")
+        tracks = client.post(f"{prefix}/a/plan?online=true", headers=headers).json()["subtitles"]
+        assert [item["language"] for item in tracks] == ["ja", "zh"]
+        assert tracks[0]["default"] and tracks[1]["url"] == url
+        assert "Second" in client.get(tracks[0]["url"], headers=headers).text
+        assert client.get(tracks[0]["url"]).status_code == 401
         (root / "Movie.zh.srt").unlink()
         assert client.get(url, headers=headers).status_code == 404
 

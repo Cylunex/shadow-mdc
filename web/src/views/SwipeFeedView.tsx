@@ -1,3 +1,4 @@
+import { orderedSources } from "../lib/playbackSources";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, appUrl } from "../api";
@@ -487,28 +488,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
     try {
       const resolved = await api.workPlayResolve(work.id, controller.signal);
       if (controller.signal.aborted) return;
-      const preferred = resolved.chosen || resolved.preferred;
-      const list = (resolved.sources ?? []).map((s) => ({
-        mime_type: s.mime_type, subtitle_url: s.subtitle_url, source_id: s.source_id, version_id: s.version_id,
-        kind: s.kind,
-        label: s.label,
-        url: s.url,
-        playable_in_app: s.playable_in_app,
-        app_scheme: s.app_scheme,
-        provider: s.provider,
-        note: s.note,
-        probe_ok: s.probe_ok,
-        probe_reason: s.probe_reason,
-      })) as PlayerSource[];
-
-      if (preferred?.url) {
-        const idx = list.findIndex((s) => s.url === preferred.url);
-        if (idx > 0) {
-          const [hit] = list.splice(idx, 1);
-          if (hit) list.unshift(hit);
-        }
-      }
-
+      const list = orderedSources(resolved);
       if (list.length) {
         setLibSources(list);
         const fails = resolved.failures ?? [];
@@ -680,8 +660,8 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
                         title={title}
                         playbackKey={`work:${work.id}`}
                         sources={libSources}
-                        onRefreshSource={async source => {
-                          const result = await api.workPlayResolve(work.id);
+                        onRefreshSource={async (source, signal) => {
+                          const result = await api.workPlayResolve(work.id, signal);
                           return result.sources.find(candidate => candidate.source_id === source.source_id
                             && candidate.version_id === source.version_id) ?? null;
                         }}

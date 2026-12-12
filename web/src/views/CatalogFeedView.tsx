@@ -1,3 +1,4 @@
+import { orderedSources } from "../lib/playbackSources";
 import { useEffect, useRef, useState } from "react";
 import { api, appUrl } from "../api";
 import { InAppPlayer, type PlayerSource } from "../components/InAppPlayer";
@@ -35,16 +36,7 @@ export function CatalogFeedView({ initial, onState, onClose, onOpenWork }: Props
     setLoading(true); setSources([]); setError(""); setSourceError("");
     api.workPlayResolve(current.id, controller.signal).then(result => {
       if (controller.signal.aborted) return;
-      const preferred = result.chosen || result.preferred;
-      const list = [...result.sources];
-      if (preferred?.url) {
-        const idx = list.findIndex(item => item.url === preferred.url);
-        if (idx > 0) {
-          const [hit] = list.splice(idx, 1);
-          if (hit) list.unshift(hit);
-        }
-      }
-      setSources(list);
+      setSources(orderedSources(result));
     }).catch(e => { if (!controller.signal.aborted) setSourceError(String(e)); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
@@ -122,8 +114,8 @@ export function CatalogFeedView({ initial, onState, onClose, onOpenWork }: Props
       </div>
       {loading ? <p role="status">正在读取播放来源…</p> : sources.length > 0 ? <InAppPlayer
         key={current.id} title={current.title} playbackKey={"work:" + current.id} sources={sources}
-        onRefreshSource={async source => {
-          const result = await api.workPlayResolve(current.id);
+        onRefreshSource={async (source, signal) => {
+          const result = await api.workPlayResolve(current.id, signal);
           return result.sources.find(item => item.source_id === source.source_id &&
             item.version_id === source.version_id) ?? null;
         }}

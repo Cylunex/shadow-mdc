@@ -4,7 +4,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from shadow_mdc.media.subtitle_validation import srt_to_webvtt, validate_srt
+from shadow_mdc.media.subtitle_validation import read_webvtt, srt_to_webvtt, validate_srt
 from shadow_mdc.services.subtitlecat import SubtitleCatFetcher, SubtitleCatPick, has_existing_subtitle
 
 SRT = "1\n00:00:01,000 --> 00:00:02,000\n你好\n"
@@ -18,6 +18,25 @@ def test_valid_srt_encodings(encoding: str) -> None:
 def test_srt_export_has_webvtt_timings_and_escaped_text() -> None:
     converted = srt_to_webvtt(SRT.replace("你好", "一 < 二 & 三").encode("utf-16"))
     assert converted == "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n一 &lt; 二 &amp; 三\n"
+
+
+def test_native_webvtt_preserves_settings_and_cue_ids(tmp_path: Path) -> None:
+    path = tmp_path / "Film.zh.vtt"
+    text = ("WEBVTT - Example\n\nNOTE comment\n\npart 1\n00:00.100 --> 00:02.000 align:start\n"
+            "<i>Hello</i>\n\n00:00:01.000 --> 00:00:02.000\nSecond\n")
+    path.write_bytes(text.replace("\n", "\r\n").encode("utf-8-sig"))
+    assert read_webvtt(path) == text
+
+
+@pytest.mark.parametrize("body", [
+    "not a subtitle", "WEBVTT\n\nNOTE only\n", "WEBVTT\n\n00:02.000 --> 00:01.000\nBad",
+    "WEBVTT\n\n00:00.000 --> 00:02.000\n<script>bad</script>", "WEBVTT\n\n00:00.000 --> 00:02.000\n",
+])
+def test_invalid_native_webvtt_is_unavailable(tmp_path: Path, body: str) -> None:
+    path = tmp_path / "Bad.vtt"
+    path.write_text(body)
+    with pytest.raises(ValueError):
+        read_webvtt(path)
 
 
 @pytest.mark.parametrize(

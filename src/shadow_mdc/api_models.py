@@ -11,6 +11,7 @@ from .domain import (
     ProviderRecord,
 )
 from .enums import CollectionKind, LibraryPresence, MediaCategory, NfoPolicy, OutputMode, RecognitionScope
+from .media.local_playback import WorkSubtitle
 from .media.organize_journal import JournalEntry
 from .providers.base import ProviderFailure, ProviderSelection
 from .tag_models import TagReference
@@ -748,6 +749,7 @@ class MediaServerSettingsPayload(BaseModel):
 
 class PlaySourceOut(BaseModel):
     subtitle_url: str | None = None
+    subtitles: list[WorkSubtitle] = Field(default_factory=list)
     mime_type: str | None = None
     version_id: str | None = None
     source_id: str | None = None

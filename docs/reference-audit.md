@@ -3,6 +3,33 @@
 本审计基于本地参考仓库中的 JavSP、JavSP-Web、MDCX、MDC-NG、Amane 与 Peach。
 Shadow MDC 只吸收行为、边界和使用流程，所有代码、模型、接口与测试均独立实现。
 
+## 2026-12-12 本地播放、多轨字幕与续播
+
+本轮对照播放器、字幕工具和媒体库的公开资料，复查从目录配对到浏览器换源的完整流程。
+
+| 场景 | 参考项目与资料 | MDC 的实现与验证 |
+| --- | --- | --- |
+| 同一影片有不同版本和多种字幕 | [Emby](https://emby.media/support/articles/Subtitles.html) 使用同名文件和默认、强制标记。[Bazarr](https://wiki.bazarr.media/Additional-Configuration/Settings/Languages/) 在语言配置中区分强制字幕和听障字幕。 | [配对规则](../src/shadow_mdc/media/parts.py) 优先最长的完整视频名，按番号回退时要求同一分片只有一个候选。Web 与 Media 共用[轨道排序](../src/shadow_mdc/media/local_playback.py)，先取显式默认，再优先非强制的中文轨。 |
+| 切换、隐藏、重试字幕 | [Video.js](https://videojs.org/docs/framework/html/guides/captions) 提供文本轨道和默认轨，[Shaka Player](https://shaka-project.github.io/shaka-player/docs/api/tutorial-upgrade.html) 区分语言和轨道用途，[Plyr](https://github.com/sampotts/plyr/blob/master/README.md) 提供字幕开关和当前轨道选择。 | [网页播放器](../web/src/components/useLocalSubtitles.tsx) 只挂载当前轨道。加载失败依次试下一条，全部失败时保留视频并提供重试。同语言同用途的选项附带文件名。 |
+| 兼容 SRT 和 WebVTT 文件 | [Subtitle Edit](https://github.com/SubtitleEdit/subtitleedit/blob/main/docs/faq.md) 支持不同字幕格式。以 [MDN WebVTT](https://developer.mozilla.org/en-US/docs/Web/API/WebVTT_API/Web_Video_Text_Tracks_Format) 核对文本头、时间行和定位设置。 | [格式校验](../src/shadow_mdc/media/subtitle_validation.py) 在解析 SRT 时直接生成转义后的文本，WebVTT 保留提示标识、定位和行内标记。限制读取大小并拒绝空文件、错误页和倒序时间。 |
+| 手机仍能使用已有字幕地址 | [Android Media3](https://developer.android.com/reference/androidx/media3/common/C) 区分默认、强制和听障等选择标记与用途。 | [移动端接口](../tests/test_media_api.py) 保留相对地址、文件名及原有身份校验，新增语言和用途字段。文件移除后旧地址返回 404。 |
+| 多版本续播与延迟返回时长 | [mpv](https://mpv.io/manual/stable/) 支持按文件保存播放位置和字幕语言偏好。[MDN](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/duration) 说明媒体时长可能为 NaN 或 Infinity。 | [进度记录](../web/src/components/playbackProgress.ts) 按作品和版本区分，等待可用时长再定位。手动换源取消旧刷新，避免晚到响应覆盖选择。[场景测试](../web/src/components/mediaLifecycle.test.tsx) |
+| 同一目录分片较多 | [Python os.scandir](https://docs.python.org/3/library/os.html#os.scandir) 可复用文件枚举时取得的类型信息。 | 解析播放清单时按目录一次收集视频和字幕，建立文件名和分片索引。未入选的视频也参与归属判断。[回归测试](../tests/test_parts.py) |
+
+### 本机配对和转换实测
+
+以 `6aa71d0` 为基线，在本机临时目录创建 `Film-CD1.mp4` 至 `Film-CD40.mp4`，每个视频各配一份 `.en.srt` 和 `.zh-Hans.srt`。
+旧版逐文件调用 `find_subtitles`，本轮一次调用 `pair_subtitles`，两边都检查每个视频恰好配到两个文件。转换单独使用 3,000 条带中英文和特殊字符的 SRT。
+每项预热一次，随后三次取中位数。计时范围仅含配对或转换函数，未计入数据库、网络或播放器启动。
+
+| 操作 | 基线 | 本轮 |
+| --- | ---: | ---: |
+| 一次生成清单所需的目录枚举 | 40 次 | 1 次 |
+| 40 个分片匹配 80 条字幕 | 279.48 ms | 0.53 ms |
+| 3,000 条 SRT 转 WebVTT | 6.44 ms | 5.12 ms |
+
+在独立 Chrome 中用 120 秒测试视频模拟默认字幕返回 404。播放器自动切到简体中文，手动切到英语后隐藏再显示，时间仍在第 48 秒。刷新后恢复到第 48 秒。另检查了 375 和 1280 像素宽的控件布局。
+
 ## 2026-12-12 跨端找片与外部片单核对
 
 延续外部片单对照的调研，本轮查阅了书库、音乐库、检索引擎和前端项目的公开文档。实现、测试数据与索引结构由本项目独立设计。

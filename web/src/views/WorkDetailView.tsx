@@ -1,3 +1,4 @@
+import { orderedSources } from "../lib/playbackSources";
 import { ClassificationDetails } from "./ClassificationDetails";
 import { CatalogWorkCredits } from "./CatalogManagement";
 import { Lightbox } from "../components/Lightbox";
@@ -167,6 +168,7 @@ export function WorkDetailView(props: {
   const [playerOpen, setPlayerOpen] = useState(false);
   const [playerSources, setPlayerSources] = useState<PlayerSource[]>([]);
   const [playerTitle, setPlayerTitle] = useState("");
+  const playbackRequest = useRef<AbortController | null>(null);
   const [playerBusy, setPlayerBusy] = useState(false);
   const [samplesBusy, setSamplesBusy] = useState(false);
   const [titleMode, setTitleMode] = useState<LangMode>("translated");
@@ -183,9 +185,11 @@ export function WorkDetailView(props: {
   }, [playerOpen]);
 
   useEffect(() => {
+    setPlayerOpen(false); setPlayerBusy(false); setPlayerSources([]);
     setTitleMode("translated");
     setPlotMode("translated");
     window.scrollTo(0, 0);
+    return () => playbackRequest.current?.abort();
   }, [props.workId]);
 
   const work = detail;
@@ -277,57 +281,34 @@ export function WorkDetailView(props: {
     })[0]?.info_hash ?? null;
   }, [work?.magnets]);
 
-  function startOnlinePlayback() {
-    if (!work) return;
-
-                  void (async () => {
-                    setPlayerBusy(true);
-                    try {
-                      const resolved = await api.workPlayResolve(work.id);
-                      const preferred = resolved.chosen || resolved.preferred;
-                      const list = (resolved.sources ?? []).map((s) => ({
-                        mime_type: s.mime_type,
-                        subtitle_url: s.subtitle_url,
-                        version_id: s.version_id,
-                        source_id: s.source_id,
-                        kind: s.kind,
-                        label: s.label,
-                        url: s.url,
-                        playable_in_app: s.playable_in_app,
-                        app_scheme: s.app_scheme,
-                        provider: s.provider,
-                        note: s.note,
-                        probe_ok: s.probe_ok,
-                        probe_reason: s.probe_reason,
-                      })) as PlayerSource[];
-                      // Keep Emby + VOD + external_site deep links; InAppPlayer opens deep links in a new tab.
-                      if (preferred?.url) {
-                        const idx = list.findIndex((s) => s.url === preferred.url);
-                        if (idx > 0) {
-                          const [hit] = list.splice(idx, 1);
-                          if (hit) list.unshift(hit);
-                        }
-                      }
-                      if (list.length) {
-                        setPlayerTitle(work.title || work.primary_code || "在线播放");
-                        setPlayerSources(list);
-                        setPlayerOpen(true);
-                        const fails = resolved.failures ?? [];
-                        const ext = list.filter((s) => s.kind === "external_site").length;
-                        const vod = list.filter((s) => s.kind === "vod_m3u8" || s.kind === "vod" || s.kind === "m3u8").length;
-                        props.report?.(
-                          `片源 ${list.length}（外站 ${ext} / VOD ${vod}）`
-                          + (fails.length ? `；${fails.length} 路探测失败` : ""),
-                        );
-                        return;
-                      }
-                      props.report?.("暂无可用片源（无法找到已配置的 Emby 或本地 playback-sites 片源）");
-                    } catch (err) {
-                      props.report?.(`播放解析失败：${err instanceof Error ? err.message : String(err)}`);
-                    } finally {
-                      setPlayerBusy(false);
-                    }
-                  })();
+  async function startOnlinePlayback() {
+    if (!work || work.id !== props.workId) return;
+    playbackRequest.current?.abort();
+    const request = new AbortController();
+    playbackRequest.current = request;
+    setPlayerBusy(true);
+    try {
+      const resolved = await api.workPlayResolve(work.id, request.signal);
+      if (request.signal.aborted) return;
+      const list = orderedSources(resolved);
+      if (!list.length) {
+        props.report?.("暂无可用片源，请检查本地文件、Emby 或已配置的播放来源");
+        return;
+      }
+      setPlayerTitle(work.title || work.primary_code || "在线播放");
+      setPlayerSources(list);
+      setPlayerOpen(true);
+      const failures = resolved.failures?.length ?? 0;
+      const local = list.filter(item => item.kind === "local").length;
+      const external = list.filter(item => item.kind === "external_site").length;
+      const vod = list.filter(item => ["vod_m3u8", "vod", "m3u8"].includes(item.kind)).length;
+      props.report?.(`片源 ${list.length}（本地 ${local} / 外站 ${external} / VOD ${vod}）`
+        + (failures ? `，${failures} 路探测失败` : ""));
+    } catch (err) {
+      if (!request.signal.aborted) props.report?.(`播放解析失败，${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      if (!request.signal.aborted) setPlayerBusy(false);
+    }
   }
 
   const backText = props.backLabel ?? "← 返回影片列表";
@@ -1009,8 +990,8 @@ export function WorkDetailView(props: {
             playbackKey={`work:${props.workId}`}
             title={playerTitle}
             sources={playerSources}
-            onRefreshSource={async source => {
-              const result = await api.workPlayResolve(props.workId);
+            onRefreshSource={async (source, signal) => {
+              const result = await api.workPlayResolve(props.workId, signal);
               return result.sources.find(candidate => candidate.source_id === source.source_id
                 && candidate.version_id === source.version_id) ?? null;
             }}

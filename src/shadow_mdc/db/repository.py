@@ -19,6 +19,7 @@ from ..classification import category_for_family
 from ..collection_names import normalize_collection_name
 from ..domain import (
     IdentityHints,
+    LocalMediaFile,
     MatchEvidence,
     MediaTechnicalInfo,
     NfoDetails,
@@ -1242,6 +1243,15 @@ class Repository:
             select(MediaAsset.work_id).where(MediaAsset.work_id.is_not(None)).distinct()
         )
         return {str(item) for item in rows if item}
+
+    def playback_files(self, work_id: str) -> list[LocalMediaFile]:
+        """Detach the path snapshot before scanning directories in the playback worker."""
+        rows = self._session.execute(
+            select(MediaAsset.id, MediaAsset.path, Library.root_path)
+            .join(Library, Library.id == MediaAsset.library_id)
+            .where(MediaAsset.work_id == work_id).order_by(MediaAsset.path)
+        )
+        return [LocalMediaFile(identity, path, root) for identity, path, root in rows]
 
     def list_assets_for_work(self, work_id: str) -> list[MediaAsset]:
         return list(

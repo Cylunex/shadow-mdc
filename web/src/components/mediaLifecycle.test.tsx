@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { memoryStorage } from "../test/storage";
+import { orderedSources, playSourceSchema } from "../lib/playbackSources";
 import { CoverImage } from "./CoverImage";
 import { InAppPlayer, type PlayerSource } from "./InAppPlayer";
 import { Lightbox } from "./Lightbox";
@@ -190,6 +191,97 @@ describe("media component lifecycle", () => {
       ...source("/signed?id=one"), mime_type: "application/vnd.apple.mpegurl"
     }]} />));
     expect(FakeHls.instances[0]?.loadSource).toHaveBeenCalledWith("/signed?id=one");
+  });
+
+  it.each([true, false])("switches local tracks without restarting the video (embedded=%s)", async embedded => {
+    const local = playSourceSchema.parse({
+      ...source("/local.mp4"), kind: "local", subtitle_url: "/legacy",
+      subtitles: [
+        { url: "/broken", label: "missing.srt", language: "ja", default: true },
+        { url: "/zh", label: "film.zh.srt", language: "zh-Hans" },
+        { url: "/zh2", label: "film.zh.vtt", language: "zh-Hans" },
+        { url: "/en", label: "film.eng.sdh.vtt", language: "en", hearing_impaired: true },
+      ],
+    });
+    const sources = orderedSources({ sources: [source("/other.mp4"), local], chosen: local });
+    const report = vi.fn();
+    await act(async () => root.render(<InAppPlayer embedded={embedded} sources={sources} onReport={report} />));
+    const video = container.querySelector("video")!;
+    video.currentTime = 48;
+    const track = () => video.querySelector("track")!;
+    expect(track().getAttribute("src")).toBe("/broken");
+    await act(async () => track().dispatchEvent(new Event("error", { bubbles: false })));
+    expect(track().getAttribute("src")).toBe("/zh");
+    expect(track().getAttribute("srclang")).toBe("zh-Hans");
+    expect(report).toHaveBeenCalledWith(expect.stringContaining("简体中文"));
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="选择字幕"]')!;
+    expect(select.options[1]?.textContent).toBe("简体中文 · film.zh.srt");
+    expect(select.options[2]?.textContent).toBe("简体中文 · film.zh.vtt");
+    await act(async () => {
+      select.value = "/en";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(track().getAttribute("src")).toBe("/en");
+    expect(track().getAttribute("kind")).toBe("captions");
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="隐藏字幕"]')!.click());
+    expect(track()).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="显示字幕"]')!.click());
+    expect(track().getAttribute("src")).toBe("/en");
+    expect(video.currentTime).toBe(48);
+    expect(video.getAttribute("src")).toBe("/local.mp4");
+    expect(video.play).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps playing after all sidecars fail and allows retry without fetching another source", async () => {
+    const local = { ...source("/film.mp4"), kind: "local", subtitle_url: "/sidecar" };
+    await act(async () => root.render(<InAppPlayer sources={[local, source("/other.mp4")]} />));
+    await act(async () => container.querySelector("track")!.dispatchEvent(new Event("error")));
+    expect(container.querySelector("track")).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="重试字幕"]')!.click());
+    expect(container.querySelector("track")?.getAttribute("src")).toBe("/sidecar");
+    expect(container.querySelector("video")?.getAttribute("src")).toBe("/film.mp4");
+  });
+
+  it("chooses the latest available cut unless explicitly overridden and isolates other works", async () => {
+    const sources = [
+      { ...source("/a.mp4"), version_id: "a" }, { ...source("/b.mp4"), version_id: "b" },
+      { ...source("/failed.mp4"), version_id: "failed", probe_ok: false },
+    ];
+    const entry = (key: string, seconds: number) => ({ key, seconds, updatedAt: Date.now() });
+    localStorage.setItem("shadow-mdc:playback:v1", JSON.stringify([
+      entry("work:one:version:a", 15), entry("work:one:version:b", 72),
+      entry("work:one:version:failed", 81),
+      entry("work:one:version:absent", 110), entry("work:other:version:a", 95),
+    ]));
+    await act(async () => root.render(<InAppPlayer playbackKey="work:one" sources={sources} />));
+    const video = container.querySelector("video")!;
+    expect(video.getAttribute("src")).toBe("/b.mp4");
+    Object.defineProperty(video, "duration", { value: 600 });
+    await act(async () => video.dispatchEvent(new Event("loadedmetadata")));
+    expect(video.currentTime).toBe(72);
+    await act(async () => root.render(null));
+    await act(async () => root.render(<InAppPlayer playbackKey="work:one" initialIndex={0} sources={sources} />));
+    expect(container.querySelector("video")?.getAttribute("src")).toBe("/a.mp4");
+  });
+
+  it("discards a late refresh when manually switching versions and allows the new source to recover", async () => {
+    const versions = ["a", "b", "c"].map(id => ({
+      ...source("/" + id + ".mp4"), version_id: id === "b" ? "b" : "a", source_id: id,
+    }));
+    let release!: (value: PlayerSource | null) => void;
+    const refresh = vi.fn((item: PlayerSource, _signal: AbortSignal) => item.source_id === "a"
+      ? new Promise<PlayerSource | null>(resolve => { release = resolve; })
+      : Promise.resolve({ ...item, url: "/new-b.mp4" }));
+    await act(async () => root.render(<InAppPlayer sources={versions} onRefreshSource={refresh} />));
+    const video = container.querySelector("video")!;
+    await act(async () => video.dispatchEvent(new Event("error")));
+    await act(async () => container.querySelectorAll<HTMLButtonElement>(".in-app-player-sources button")[1]!.click());
+    expect(refresh.mock.calls[0]?.[1].aborted).toBe(true);
+    await act(async () => video.dispatchEvent(new Event("error")));
+    expect(video.getAttribute("src")).toBe("/new-b.mp4");
+    await act(async () => release(null));
+    expect(video.getAttribute("src")).toBe("/new-b.mp4");
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
 
 });

@@ -1,22 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, appUrl } from "../api";
-import { trackPlaybackProgress } from "./playbackProgress";
+import type { PlaySource } from "../lib/playbackSources";
+import { mostRecentVersion, trackPlaybackProgress } from "./playbackProgress";
+import { useLocalSubtitles } from "./useLocalSubtitles";
 
-export type PlayerSource = {
-  mime_type?: string | null;
-  version_id?: string | null;
-  source_id?: string | null;
-  subtitle_url?: string | null;
-  kind: string;
-  label: string;
-  url: string;
-  playable_in_app?: boolean;
-  app_scheme?: string | null;
-  provider?: string | null;
-  note?: string | null;
-  probe_ok?: boolean | null;
-  probe_reason?: string | null;
+export type PlayerSource = PlaySource & {
   /** When set, skip auto-proxy (already same-origin). */
   skip_proxy?: boolean;
   referer?: string | null;
@@ -33,7 +22,7 @@ type Props = {
   onReport?: (message: string) => void;
   onEnded?: () => void;
   onPlaybackStarted?: () => void;
-  onRefreshSource?: (source: PlayerSource) => Promise<PlayerSource | null>;
+  onRefreshSource?: (source: PlayerSource, signal: AbortSignal) => Promise<PlayerSource | null>;
   className?: string;
   /** Compact mode for swipe cards (no chrome chrome bar). */
   embedded?: boolean;
@@ -179,11 +168,10 @@ function PlayerSession({
   const [refreshed, setRefreshed] = useState<Record<string, PlayerSource>>({});
   const [recoveryEpoch, setRecoveryEpoch] = useState(0);
   const refreshAttempts = useRef(new Set<string>());
-  const refreshing = useRef(false);
-  const active = useRef(true);
+  const refreshing = useRef<AbortController | null>(null);
   const allSources = useMemo(() => sources.filter(s => Boolean(s.url)).map(source =>
     refreshed[source.source_id ?? source.url] ?? source), [sources, refreshed]);
-  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+  useEffect(() => () => refreshing.current?.abort(), []);
   const playable = useMemo(() => allSources.filter(isInAppMediaSource), [allSources]);
   const [index, setIndex] = useState(() => {
     const preferred = initialIndex === undefined ? undefined : sources[initialIndex];
@@ -191,16 +179,18 @@ function PlayerSession({
       const idx = playable.indexOf(preferred);
       if (idx >= 0) return idx;
     }
-    return pickInitialIndex(playable, undefined);
+    const recent = mostRecentVersion(playbackKey, playable.filter(item => item.probe_ok !== false).map(item => item.version_id));
+    const remembered = recent ? playable.findIndex(item => item.version_id === recent && item.probe_ok !== false) : -1;
+    return pickInitialIndex(playable, remembered);
   });
   const [status, setStatus] = useState<"idle" | "loading" | "playing" | "error">("idle");
   const [errorText, setErrorText] = useState<string | null>(null);
   const [muted, setMuted] = useState(() => Boolean(embedded));
-  const [subtitlesShown, setSubtitlesShown] = useState(true);
   const triedRef = useRef<Set<number>>(new Set(playable.length ? [index] : []));
   const resumeAtRef = useRef(0);
 
   const current = playable[index] ?? playable[0] ?? null;
+  const subtitles = useLocalSubtitles(current, embedded, onReport);
 
   const destroyHls = useCallback(() => {
     if (hlsRef.current) {
@@ -219,7 +209,7 @@ function PlayerSession({
       triedRef.current.add(index);
       const currentVersion = playable[index]?.version_id;
       const next = playable.findIndex((candidate, i) =>
-        !triedRef.current.has(i) && (currentVersion
+        candidate.probe_ok !== false && !triedRef.current.has(i) && (currentVersion
           ? candidate.version_id === currentVersion : !candidate.version_id));
       if (next < 0) {
         setStatus("error");
@@ -244,20 +234,21 @@ function PlayerSession({
       return;
     }
     refreshAttempts.current.add(key);
-    refreshing.current = true;
+    const request = new AbortController();
+    refreshing.current = request;
     resumeAtRef.current = videoRef.current?.currentTime || 0;
     setStatus("loading");
-    void onRefreshSource(source).then(replacement => {
-      if (!active.current) return;
-      if (!replacement || replacement.version_id !== source.version_id) {
+    void onRefreshSource(source, request.signal).then(replacement => {
+      if (request.signal.aborted) return;
+      if (!replacement || replacement.version_id !== source.version_id || !isInAppMediaSource(replacement)) {
         switchAfterFailure(reason);
         return;
       }
       setRefreshed(previous => ({ ...previous, [key]: replacement }));
       setRecoveryEpoch(epoch => epoch + 1);
       onReport?.("已刷新当前版本播放地址");
-    }).catch(() => { if (active.current) switchAfterFailure(reason); })
-      .finally(() => { refreshing.current = false; });
+    }).catch(() => { if (!request.signal.aborted) switchAfterFailure(reason); })
+      .finally(() => { if (refreshing.current === request) refreshing.current = null; });
   }, [index, onRefreshSource, onReport, playable, switchAfterFailure]);
 
   const attachSource = useCallback(
@@ -401,6 +392,8 @@ function PlayerSession({
 
   const switchSource = (next: number) => {
     if (next === index || next < 0 || next >= playable.length) return;
+    refreshing.current?.abort();
+    refreshing.current = null;
     const sameVersion = playable[next]?.version_id === playable[index]?.version_id;
     resumeAtRef.current = sameVersion ? videoRef.current?.currentTime || 0 : 0;
     triedRef.current.add(next);
@@ -432,16 +425,7 @@ function PlayerSession({
         <div className="in-app-player-chrome">
           <div className="in-app-player-title">{title || current?.label || "在线播放"}</div>
           <div className="in-app-player-actions">
-            {current?.kind === "local" && current.subtitle_url ? (
-              <button
-                type="button"
-                className={subtitlesShown ? "secondary" : "ghost"}
-                aria-pressed={subtitlesShown}
-                onClick={() => setSubtitlesShown((value) => !value)}
-              >
-                {subtitlesShown ? "隐藏字幕" : "显示字幕"}
-              </button>
-            ) : null}
+            {subtitles.controls}
             <button type="button" className="ghost" onClick={() => setMuted((m) => !m)}>
               {muted ? "取消静音" : "静音"}
             </button>
@@ -465,10 +449,7 @@ function PlayerSession({
             onEnded={onEnded}
             onPlaying={onPlaybackStarted}
           >
-            {current?.subtitle_url && current.kind === "local" && subtitlesShown ? (
-              <track key={current.subtitle_url} kind="captions" src={appUrl(current.subtitle_url) ?? current.subtitle_url}
-                label="外挂字幕" default />
-            ) : null}
+            {subtitles.track}
           </video>
         ) : (
           <div className="in-app-player-status">无应用内片源 — 下方选择外站 / Emby 打开</div>
@@ -494,14 +475,7 @@ function PlayerSession({
             {muted ? "🔇" : "🔊"}
           </button>
         ) : null}
-        {embedded && current?.kind === "local" && current.subtitle_url ? (
-          <button
-            type="button" className="in-app-player-mute in-app-player-captions" aria-pressed={subtitlesShown}
-            onClick={() => setSubtitlesShown(value => !value)}
-          >
-            字幕
-          </button>
-        ) : null}
+        {embedded && subtitles.controls}
       </div>
       {allSources.length ? (
         <div className="in-app-player-sources" role="group" aria-label="片源">

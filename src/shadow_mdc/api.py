@@ -174,6 +174,7 @@ from .db.repository import LOCKABLE_WORK_FIELDS, TRUSTED_JAV_ACTOR_SOURCES, Data
 from .domain import (
     FileOperation,
     IdentityHints,
+    LocalMediaFile,
     MatchEvidence,
     MediaTechnicalInfo,
     OperationPlan,
@@ -202,6 +203,7 @@ from .media.artwork import (
     resolve_work_display_image,
     resolve_work_display_images,
 )
+from .media.local_playback import local_media_path, local_playback, local_subtitles
 from .media.magnets import MagnetLink
 from .media.nfo import build_nfo
 from .media.nfo_import import apply_nfo_locked_fields, nfo_provider_record, parse_movie_nfo
@@ -209,7 +211,7 @@ from .media.organize_journal import JournalEntry, OrganizeJournal, UndoReport, u
 from .media.organizer import Organizer, plan_move_cleanup
 from .media.parts import find_subtitles, part_group_key
 from .media.screenshots import capture_screenshot
-from .media.subtitle_validation import srt_to_webvtt
+from .media.subtitle_validation import read_webvtt
 from .media_api import build_media_router
 from .normalize_code import is_format_equivalent
 from .providers import (
@@ -1750,14 +1752,23 @@ def _local_play_path(repo: Repository, asset: MediaAsset) -> Path | None:
     library = repo.get_library(asset.library_id)
     if library is None:
         return None
-    try:
-        root = Path(library.root_path).resolve()
-        target = Path(asset.path).resolve()
-        if target.is_relative_to(root) and target.suffix.casefold() in _LOCAL_WEB_VIDEO and target.is_file():
-            return target
-    except OSError:
-        return None
-    return None
+    return local_media_path(library.root_path, asset.path, _LOCAL_WEB_VIDEO)
+
+
+def _local_play_sources(files: list[LocalMediaFile], work_id: str, code: str | None) -> list[PlaySourceOut]:
+    assets = local_playback(files, code, _LOCAL_WEB_VIDEO)
+    sources = []
+    for asset in assets:
+        url = f"/api/works/{work_id}/local/{asset.asset_id}"
+        subtitle_url = f"{url}/subtitle.vtt"
+        sources.append(PlaySourceOut(
+            kind="local", label=asset.path.name, url=url, playable_in_app=True,
+            version_id=asset.asset_id, source_id=asset.asset_id,
+            mime_type=_LOCAL_WEB_VIDEO[asset.path.suffix.casefold()],
+            subtitle_url=subtitle_url if asset.subtitles else None,
+            subtitles=[track.public(f"{subtitle_url}?track={track.key}") for track in asset.subtitles],
+        ))
+    return sources
 
 
 @app.api_route("/api/works/{work_id}/local/{asset_id}", methods=["GET", "HEAD"])
@@ -1770,22 +1781,23 @@ def work_local_video(work_id: str, asset_id: str, repo: Repo) -> FileResponse:
 
 
 @app.get("/api/works/{work_id}/local/{asset_id}/subtitle.vtt")
-def work_local_subtitle(work_id: str, asset_id: str, repo: Repo) -> Response:
+def work_local_subtitle(
+    work_id: str, asset_id: str, repo: Repo, track: str | None = None,
+) -> Response:
     asset = repo.get_asset(asset_id)
     work = repo.get_work(work_id)
     path = _local_play_path(repo, asset) if asset is not None and asset.work_id == work_id else None
     if path is None or work is None:
         raise HTTPException(404, "local media is not available")
-    for subtitle in find_subtitles(path, work.primary_code):
-        if subtitle.suffix.casefold() != ".srt":
+    for item in local_subtitles(asset_id, path, find_subtitles(path, work.primary_code)):
+        if track is not None and item.key != track:
             continue
         try:
-            with subtitle.open("rb") as stream:
-                content = srt_to_webvtt(stream.read(8 * 1024 * 1024 + 1))
+            content = read_webvtt(item.path)
         except (OSError, ValueError):
             continue
         return Response(content, media_type="text/vtt", headers={"Cache-Control": "private, no-store"})
-    raise HTTPException(404, "paired SRT subtitle is not available")
+    raise HTTPException(404, "paired subtitle is not available")
 
 
 @app.get("/api/works/{work_id}/play", response_model=PlayResolveOut)
@@ -1798,25 +1810,14 @@ async def work_play_resolve(work_id: str, request: Request, repo: Repo) -> PlayR
     app_runtime = runtime(request)
     media = app_runtime.media_server_store.load()
     sites = _playback_sites(app_runtime)
-    result = await resolve_play(
-        work_id=work.id,
-        code=work.primary_code,
-        title=work.title,
-        media=media,
-        sites=sites,
-        client=app_runtime.http,
+    result, local = await asyncio.gather(
+        resolve_play(
+            work_id=work.id, code=work.primary_code, title=work.title,
+            media=media, sites=sites, client=app_runtime.http,
+        ),
+        asyncio.to_thread(_local_play_sources, repo.playback_files(work.id), work.id, work.primary_code),
     )
     chosen = result.chosen or result.preferred
-    local = []
-    for asset in repo.list_assets_for_work(work_id):
-        path = _local_play_path(repo, asset)
-        if path is None:
-            continue
-        url = f"/api/works/{work_id}/local/{asset.id}"
-        subtitle = any(p.suffix.casefold() == ".srt" for p in find_subtitles(path, work.primary_code))
-        local.append(PlaySourceOut(kind="local", label=path.name, url=url, playable_in_app=True,
-                                   version_id=asset.id, source_id=asset.id, mime_type=_LOCAL_WEB_VIDEO[path.suffix.casefold()],
-                                   subtitle_url=f"{url}/subtitle.vtt" if subtitle else None))
     return PlayResolveOut(
         work_id=result.work_id,
         code=result.code,

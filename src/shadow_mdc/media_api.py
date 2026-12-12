@@ -22,10 +22,11 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from .catalog_api import build_catalog_router, catalog_credit_names, catalog_text_match
-from .db.models import Library, MediaAsset, MediaEmbyBinding, Work
+from .db.models import MediaEmbyBinding, Work
+from .db.repository import Repository
 from .media.artwork import package_portrait
-from .media.parts import find_subtitles
-from .media.subtitle_validation import srt_to_webvtt
+from .media.local_playback import LocalSubtitle, WorkSubtitle, local_playback
+from .media.subtitle_validation import read_webvtt
 from .services.playback import (
     PlaybackSettings,
     PlaySource,
@@ -61,32 +62,13 @@ class EmbyTarget(BaseModel):
 
 
 
-class WorkSubtitle(BaseModel):
-    url: str
-    label: str
-
-
-def _work_sidecars(session: Session, work_id: str) -> dict[str, Path]:
+def _work_sidecars(session: Session, work_id: str) -> dict[str, LocalSubtitle]:
     work = session.get(Work, work_id)
     if work is None:
         return {}
-    assets = session.execute(select(MediaAsset, Library.root_path)
-                             .join(Library, Library.id == MediaAsset.library_id)
-                             .where(MediaAsset.work_id == work_id)).all()
-    paths: dict[str, Path] = {}
-    for asset, root in assets:
-        try:
-            path = Path(asset.path).resolve()
-            if (path.suffix.casefold() not in MEDIA_EXTENSIONS
-                    or not path.is_relative_to(Path(root).resolve()) or not path.is_file()):
-                continue
-            for subtitle in find_subtitles(path, work.primary_code):
-                if subtitle.suffix.casefold() == ".srt":
-                    key = hashlib.sha256(f"{asset.id}\0{subtitle.name}".encode()).hexdigest()[:32]
-                    paths[key] = subtitle
-        except OSError:
-            continue
-    return paths
+    files = Repository(session).playback_files(work_id)
+    assets = local_playback(files, work.primary_code, MEDIA_EXTENSIONS)
+    return {track.key: track for media in assets for track in media.subtitles}
 
 
 class OnlinePlan(BaseModel):
@@ -351,17 +333,16 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
 
     def subtitles(app: Runtime, work_id: str) -> list[WorkSubtitle]:
         with app.database.session() as session:
-            return [WorkSubtitle(url=f"/api/media/v1/works/{work_id}/subtitles/{key}", label=path.name)
-                    for key, path in _work_sidecars(session, work_id).items()]
+            return [track.public(f"/api/media/v1/works/{work_id}/subtitles/{key}")
+                    for key, track in _work_sidecars(session, work_id).items()]
 
     @router.get("/works/{work_id}/subtitles/{key}")
     def subtitle(work_id: str, key: str, request: Request) -> Response:
         with runtime(request).database.session() as session:
-            path = _work_sidecars(session, work_id).get(key)
-        if path is not None and not path.is_symlink():
+            track = _work_sidecars(session, work_id).get(key)
+        if track is not None:
             try:
-                with path.open("rb") as stream:
-                    content = srt_to_webvtt(stream.read(8 * 1024 * 1024 + 1))
+                content = read_webvtt(track.path)
                 return Response(content, media_type="text/vtt",
                                 headers={"Cache-Control": "private, no-store"})
             except (OSError, ValueError):

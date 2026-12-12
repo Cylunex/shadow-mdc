@@ -59,4 +59,8 @@ MDC Web 中通过测试且启用的 type 0 和 type 1 站点由移动能力 `tvb
 
 ### 关联筛选与片库字幕
 
-支持 `work_filters` 的服务提供 `GET /api/media/v1/catalog/works/{id}/filters`。结果给出演员、系列、制作方和厂牌的目录 ID，客户端可直接按该 ID 检索。支持 `work_subtitles` 的在线播放计划附带同作品片库文件已匹配的 SRT 字幕。客户端用当前 MDC 身份请求各字幕的相对地址，响应采用 WebVTT。多版本的字幕由播放器列出供选择。
+支持 `work_filters` 的服务提供 `GET /api/media/v1/catalog/works/{id}/filters`。结果给出演员、系列、制作方和厂牌的目录 ID，客户端可直接按该 ID 检索。
+
+支持 `work_subtitles` 的在线播放计划附带同作品片库文件已匹配的 SRT 和 WebVTT 字幕。原有 `url` 和 `label` 字段不变，另提供 `language`、`default`、`forced` 和 `hearing_impaired`。未识别语言时返回 `null`。多版本的字幕由播放器列出供选择。
+
+客户端用当前 MDC 身份请求 `GET /api/media/v1/works/{id}/subtitles/{key}`，响应采用 WebVTT。服务端每次核对字幕与文件的归属，文件删除、变为软链接或内容无效时返回 404。详见[本地多轨字幕](playback.md#本地多轨字幕)。

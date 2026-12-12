@@ -123,4 +123,51 @@ describe("browser playback progress", () => {
     vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("quota"); });
     expect(() => remember()).not.toThrow();
   });
+
+  it.each([Infinity, NaN, 0])("waits for a real duration after metadata reported %s", initial => {
+    remember();
+    const video = media(initial);
+    bind(video, "work:a");
+    video.dispatchEvent(new Event("loadedmetadata"));
+    video.dispatchEvent(new Event("pause"));
+    Object.defineProperty(video, "duration", { value: 300 });
+    video.dispatchEvent(new Event("durationchange"));
+    expect(video.currentTime).toBe(80);
+    video.currentTime = 131;
+    video.dispatchEvent(new Event("durationchange"));
+    expect(video.currentTime).toBe(131);
+  });
+
+  it("preserves a point across a short replacement and allows a deliberate restart", () => {
+    remember();
+    const short = media(40);
+    const stop = bind(short, "work:a");
+    short.dispatchEvent(new Event("loadedmetadata"));
+    short.dispatchEvent(new Event("timeupdate"));
+    short.dispatchEvent(new Event("pause"));
+    stop();
+    const normal = media();
+    const finish = bind(normal, "work:a");
+    normal.dispatchEvent(new Event("loadedmetadata"));
+    expect(normal.currentTime).toBe(80);
+    normal.currentTime = 0;
+    normal.dispatchEvent(new Event("seeked"));
+    finish();
+    const fresh = media();
+    bind(fresh, "work:a");
+    fresh.dispatchEvent(new Event("loadedmetadata"));
+    expect(fresh.currentTime).toBe(0);
+  });
+
+  it("does not repeat storage writes for the same point across pause, pagehide and teardown", () => {
+    const write = vi.spyOn(window.localStorage, "setItem");
+    const video = media();
+    const stop = bind(video, "work:a");
+    video.dispatchEvent(new Event("loadedmetadata"));
+    video.currentTime = 38;
+    video.dispatchEvent(new Event("pause"));
+    window.dispatchEvent(new Event("pagehide"));
+    stop();
+    expect(write).toHaveBeenCalledTimes(1);
+  });
 });

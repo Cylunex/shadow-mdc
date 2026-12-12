@@ -1,8 +1,9 @@
-"""Conservative structural checks for downloaded SRT; no identity inference."""
+"""Structural checks for SRT downloads and local SRT/WebVTT playback."""
 
 import html
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 _MAX_BYTES = 8 * 1024 * 1024
 _TIME = r"([0-9]{1,3}):([0-5][0-9]):([0-5][0-9])[,.]([0-9]{3})"
@@ -23,6 +24,10 @@ def validate_srt(payload: bytes) -> str | None:
 
 def inspect_srt(payload: bytes) -> SrtTiming | str:
     """Read cue timing or return a diagnostic for structurally invalid SRT."""
+    return _parse_srt(payload, None)
+
+
+def _parse_srt(payload: bytes, rendered: list[str] | None) -> SrtTiming | str:
     if len(payload) > _MAX_BYTES:
         return "srt payload exceeds 8 MiB"
     text = _decode_srt(payload)
@@ -47,6 +52,11 @@ def inspect_srt(payload: bytes) -> SrtTiming | str:
         end = ((values[4] * 60 + values[5]) * 60 + values[6]) * 1000 + values[7]
         if end <= start or start < previous_start:
             return "srt cue has reversed or unordered timing"
+        if rendered is not None:
+            h1, m1, s1, ms1, h2, m2, s2, ms2 = match.groups()
+            timing = f"{h1.zfill(2)}:{m1}:{s1}.{ms1} --> {h2.zfill(2)}:{m2}:{s2}.{ms2}"
+            body = "\n".join(html.escape(line, quote=False) for line in lines[1:])
+            rendered.append(timing + "\n" + body)
         previous_start = start
         last_end = max(last_end, end)
         cues += 1
@@ -66,20 +76,51 @@ def _decode_srt(payload: bytes) -> str | None:
 
 
 def srt_to_webvtt(payload: bytes) -> str:
-    diagnostic = validate_srt(payload)
-    if diagnostic:
-        raise ValueError(diagnostic)
-    text = _decode_srt(payload)
-    assert text is not None
-    blocks = re.split(r"\n\s*\n", text.replace("\r\n", "\n").replace("\r", "\n").strip())
-    rendered = []
-    for block in blocks:
-        lines = block.strip().splitlines()
-        index = int(lines[0].strip().isdigit())
-        match = _TIMING.fullmatch(lines[index].strip())
-        assert match is not None
-        h1, m1, s1, ms1, h2, m2, s2, ms2 = match.groups()
-        timing = f"{h1.zfill(2)}:{m1}:{s1}.{ms1} --> {h2.zfill(2)}:{m2}:{s2}.{ms2}"
-        text_lines = (html.escape(line, quote=False) for line in lines[index + 1:])
-        rendered.append(timing + "\n" + "\n".join(text_lines))
+    rendered: list[str] = []
+    result = _parse_srt(payload, rendered)
+    if isinstance(result, str):
+        raise ValueError(result)
     return "WEBVTT\n\n" + "\n\n".join(rendered) + "\n"
+
+
+_VTT_TIME = r"(?:(\d{2,}):)?([0-5][0-9]):([0-5][0-9])\.([0-9]{3})"
+_VTT_TIMING = re.compile(rf"{_VTT_TIME}[ \t]+-->[ \t]+{_VTT_TIME}(?:[ \t]+.*)?")
+
+
+def _checked_webvtt(payload: bytes) -> str:
+    """Check cue boundaries while preserving valid identifiers, settings and inline markup."""
+    text = payload.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    blocks = re.split(r"\n[ \t]*\n", text.strip())
+    if (not re.fullmatch(r"WEBVTT(?:[ \t].*)?", blocks[0])
+            or "-->" in blocks[0] or "\x00" in text or _HTML.search(text)):
+        raise ValueError("invalid WebVTT header or content")
+    previous = -1
+    for block in blocks[1:]:
+        lines = block.strip().splitlines()
+        if not lines or re.match(r"NOTE(?:[ \t]|$)", lines[0]) or lines[0] in {"STYLE", "REGION"}:
+            continue
+        index = 0 if "-->" in lines[0] else 1
+        if len(lines) <= index + 1 or not (match := _VTT_TIMING.fullmatch(lines[index].strip())):
+            raise ValueError("invalid WebVTT cue")
+        h1, m1, s1, ms1, h2, m2, s2, ms2 = (int(value) for value in match.groups("0"))
+        start = ((h1 * 60 + m1) * 60 + s1) * 1000 + ms1
+        end = ((h2 * 60 + m2) * 60 + s2) * 1000 + ms2
+        if start < previous or start >= end:
+            raise ValueError("invalid WebVTT cue order")
+        previous = start
+    if previous < 0:
+        raise ValueError("no WebVTT cues")
+    return text
+
+
+def read_webvtt(path: Path) -> str:
+    """Bound local track reads independently of the file size at discovery."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("not a local subtitle file")
+    with path.open("rb") as stream:
+        payload = stream.read(_MAX_BYTES + 1)
+    if len(payload) > _MAX_BYTES:
+        raise ValueError("subtitle exceeds 8 MiB")
+    if path.suffix.casefold() == ".vtt":
+        return _checked_webvtt(payload)
+    return srt_to_webvtt(payload)

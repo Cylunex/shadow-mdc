@@ -2439,7 +2439,19 @@ a.javranking-badge:hover { border-color: #6ec8b8; color: #fff; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.in-app-player-actions { display: inline-flex; gap: 8px; }
+.in-app-player-actions, .player-subtitles { display: inline-flex; align-items: center; gap: 6px; }
+.in-app-player-actions { flex-shrink: 0; }
+.player-subtitles select { max-width: min(34vw, 18rem); color: white; background: #24242c; }
+.player-subtitles--embedded {
+  position: absolute; top: 14px; right: 62px; z-index: 5;
+  border-radius: 12px; background: rgba(0,0,0,.6);
+}
+.player-subtitles--embedded button { min-height: 40px; color: white; }
+@media (max-width: 540px) {
+  .in-app-player-chrome { flex-wrap: wrap; gap: 6px; padding: 8px; }
+  .in-app-player-actions { flex-wrap: wrap; max-width: 100%; }
+  .in-app-player-actions button, .player-subtitles select { padding: 7px 8px; font-size: 13px; }
+}
 .in-app-player-stage {
   position: relative;
   background: #000;
@@ -2513,11 +2525,6 @@ a.javranking-badge:hover { border-color: #6ec8b8; color: #fff; }
   background: rgba(0,0,0,.45);
   color: #fff;
   cursor: pointer;
-}
-.in-app-player-captions {
-  right: 62px;
-  width: auto;
-  padding: 0 10px;
 }
 .in-app-player--empty {
   display: flex;

@@ -142,6 +142,27 @@ def test_library_scan_api_smoke(
         assert subtitle.headers["content-type"].startswith("text/vtt")
         assert "00:00:01.000 --> 00:00:02.000\n测试字幕" in subtitle.text
         assert client.get(local["url"].replace("local-work", "other-work")).status_code == 404
+        english = media_dir / "SSIS-123.eng.sdh.vtt"
+        english.write_text("WEBVTT\n\n00:01.000 --> 00:02.000\nEnglish\n")
+        forced = media_dir / "SSIS-123.zh-TW.foreign.srt"
+        forced.write_text("1\n00:00:01,000 --> 00:00:02,000\nForced\n")
+        chinese = media_dir / "SSIS-123.zh-Hans.srt"
+        chinese.write_text("1\n00:00:01,000 --> 00:00:02,000\n简体中文\n")
+        broken = media_dir / "SSIS-123.ja.default.srt"
+        broken.write_text("invalid")
+        (media_dir / "SSIS-123-CD2.zh.srt").touch()
+        sources = client.get("/api/works/local-work/play").json()["sources"]
+        tracks = next(source for source in sources if source["kind"] == "local")["subtitles"]
+        assert [track["language"] for track in tracks] == ["ja", "zh-Hans", "en", None, "zh-Hant"]
+        assert tracks[0]["default"] and tracks[2]["hearing_impaired"] and tracks[-1]["forced"]
+        assert all("track=" in row["url"] and row["label"] not in row["url"] for row in tracks)
+        assert client.get(tracks[0]["url"]).status_code == 404
+        assert "简体中文" in client.get(local["subtitle_url"]).text
+        assert "English" in client.get(tracks[2]["url"]).text
+        assert client.get(local["subtitle_url"], params={"track": "unknown"}).status_code == 404
+        english.unlink()
+        english.symlink_to(chinese)
+        assert client.get(tracks[2]["url"]).status_code == 404
 
 
 def test_non_jav_local_video_requires_screenshot_but_strm_does_not(

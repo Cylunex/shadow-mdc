@@ -1,6 +1,9 @@
+import os
 from pathlib import Path
+from unittest.mock import patch
 
-from shadow_mdc.media.parts import detect_media_part, find_subtitles, subtitle_destination
+from shadow_mdc.media.local_playback import local_subtitles
+from shadow_mdc.media.parts import detect_media_part, find_subtitles, pair_subtitles, subtitle_destination
 
 
 def test_detects_explicit_and_numbered_jav_parts_without_splitting_no_code_series(
@@ -122,6 +125,8 @@ def test_language_like_media_suffix_is_part_of_exact_identity(tmp_path: Path) ->
     assert find_subtitles(media, None) == (plain, tagged)
     assert subtitle_destination(plain, media, tmp_path / "New.mp4").name == "New.srt"
     assert subtitle_destination(tagged, media, tmp_path / "New.mp4").name == "New.zh.srt"
+    tracks = local_subtitles("test", media, (plain, tagged))
+    assert [(t.path, t.language) for t in tracks] == [(tagged, "zh"), (plain, None)]
 
 
 def test_code_fallback_does_not_claim_unlabelled_sibling_version(tmp_path: Path) -> None:
@@ -131,3 +136,23 @@ def test_code_fallback_does_not_claim_unlabelled_sibling_version(tmp_path: Path)
     (tmp_path / "ABC-123.zh.srt").touch()
     assert find_subtitles(media, "ABC-123") == ()
     assert find_subtitles(tmp_path / "video.mp4", "ABC-123") == ()
+
+
+def test_pair_subtitles_indexes_each_directory_once_and_accounts_for_other_versions(tmp_path: Path) -> None:
+    videos = [tmp_path / f"Film-CD{i}.mp4" for i in range(1, 41)]
+    for video in videos:
+        video.touch()
+        video.with_suffix(".en.srt").touch()
+        video.with_suffix(".zh-Hans.vtt").touch()
+    (tmp_path / "ABC-123-CD1.zh.srt").touch()
+    (tmp_path / "OtherCut-CD1.mkv").touch()
+    (tmp_path / "ABC-123-CD2.zh.srt").touch()
+    with patch("shadow_mdc.media.parts.os.scandir", wraps=os.scandir) as listing:
+        matched = pair_subtitles(videos, "ABC-123")
+    listing.assert_called_once_with(tmp_path)
+    assert len(matched) == 40
+    assert len(matched[videos[1]]) == 3 and matched[videos[1]][0].name == "ABC-123-CD2.zh.srt"
+    assert len(matched[videos[0]]) == 2
+    for video in videos:
+        assert video.with_suffix(".en.srt") in matched[video]
+        assert video.with_suffix(".zh-Hans.vtt") in matched[video]

@@ -1,7 +1,7 @@
 import os
 import re
 import unicodedata
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,13 +45,13 @@ def detect_media_part(path: Path, code: str | None) -> MediaPart | None:
 
 
 # Strip only recognized language/accessibility tags, never release names or part numbers.
-_CHINESE_TAG = r"zh(?:[-_](?:cn|tw|hans|hant))?|chs|cht|chi|zho|简体|繁体|简中|繁中|中文|双语"
+_CHINESE_TAG = r"zh(?:[-_](?:cn|tw|hk|sg|hans|hant))?|chs|cht|chi|zho|简体|繁体|简中|繁中|中文|双语"
 _OTHER_LANGUAGE_TAG = (
     r"en|eng|ja|jpn|jp|ko|kor|fr|fra|fre|de|deu|ger|es|spa|it|ita|"
     r"pt(?:[-_]br)?|por|ru|rus|ar|ara|th|tha|vi|vie|id|ind"
 )
 _SUBTITLE_TAGS = re.compile(
-    rf"(?i)(?:[. _-](?:{_CHINESE_TAG}|{_OTHER_LANGUAGE_TAG}|forced|sdh|cc|default))+$"
+    rf"(?i)(?:[. _-](?:{_CHINESE_TAG}|{_OTHER_LANGUAGE_TAG}|forced|foreign|sdh|cc|default))+$"
 )
 _CHINESE_LANGUAGE = re.compile(rf"(?i)[. _-](?:{_CHINESE_TAG})(?=$|[. _-])")
 _OTHER_LANGUAGE = re.compile(rf"(?i)[. _-](?:{_OTHER_LANGUAGE_TAG})(?=$|[. _-])")
@@ -135,61 +135,88 @@ def _code_part(base: str, code: str) -> int | None:
     return 0
 
 
-def find_subtitles(media: Path, code: str | None) -> tuple[Path, ...]:
-    """Pair sidecars with one local asset; ambiguous versions stay untouched.
+def _exact_owner(subtitle: Path, stems: dict[str, list[Path]]) -> list[Path]:
+    """Prefer the longest matching filename, even if it ends in a language tag."""
+    name = subtitle.stem
+    exact = stems.get(_fold_name(name))
+    if exact:
+        return exact
+    for separator in reversed(list(re.finditer(r"[. _-]", name))):
+        start = separator.start()
+        owners = stems.get(_fold_name(name[:start]))
+        if owners and _SUBTITLE_TAGS.fullmatch(name[start:]):
+            return owners
+    return []
 
-    Exact media basenames take precedence. Code-only fallback requires the same
-    explicit part and one eligible sibling. STRM is treated as a local filename;
-    its locator is never opened here. Subtitle symlinks are not followed.
-    """
-    try:
-        siblings = sorted(media.parent.iterdir(), key=lambda item: item.name.casefold())
-        videos = [
-            item for item in siblings
-            if item.suffix.casefold() in _VIDEO_NAME_SUFFIXES and item.is_file()
-        ]
-        # Also supports callers checking a target before the media exists.
-        if media not in videos:
-            videos.append(media)
-        part = detect_media_part(media, code)
-        matches: list[Path] = []
-        for candidate in siblings:
-            if (
-                candidate.suffix.casefold() not in SUBTITLE_EXTENSIONS
-                or candidate.is_symlink()
-                or not candidate.is_file()
-            ):
-                continue
-            base, _tail = _subtitle_name(candidate)
-            exact = [item for item in videos if subtitle_matches_stem(candidate, item.stem)]
-            if exact:
-                longest = max(len(_fold_name(item.stem)) for item in exact)
-                exact = [item for item in exact if len(_fold_name(item.stem)) == longest]
-                if exact == [media]:
-                    matches.append(candidate)
-                continue
-            if code is None:
-                continue
-            subtitle_part = _code_part(base, code)
-            if subtitle_part is None or subtitle_part != (part.index if part else 0):
-                continue
-            peers = []
-            for video in videos:
-                peer_part = detect_media_part(video, code)
-                if (peer_part.index if peer_part else 0) == subtitle_part:
-                    peers.append(video)
-            if peers == [media]:
-                matches.append(candidate)
-        return tuple(matches)
-    except OSError:
-        return ()
+
+def pair_subtitles(media: Sequence[Path], code: str | None) -> dict[Path, tuple[Path, ...]]:
+    """Read each directory once per work. Non-selected videos still reserve their names."""
+    by_folder: dict[Path, set[Path]] = defaultdict(set)
+    for path in media:
+        by_folder[path.parent].add(path)
+    result: dict[Path, list[Path]] = {path: [] for path in media}
+    for folder, selected in by_folder.items():
+        videos = set(selected)  # Also allow checking a destination before a move.
+        candidates: list[Path] = []
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    path = folder / entry.name
+                    ext = path.suffix.casefold()
+                    if ext in _VIDEO_NAME_SUFFIXES and (entry.is_symlink() or entry.is_file()):
+                        videos.add(path)
+                    elif ext in SUBTITLE_EXTENSIONS and entry.is_file(follow_symlinks=False):
+                        candidates.append(path)
+        except OSError:
+            continue
+        if not candidates:
+            continue
+        stems: dict[str, list[Path]] = defaultdict(list)
+        parts: dict[int, list[Path]] = defaultdict(list)
+        for video in videos:
+            stems[_fold_name(video.stem)].append(video)
+            if code:
+                part = detect_media_part(video, code)
+                parts[part.index if part else 0].append(video)
+        for subtitle in sorted(candidates, key=lambda item: (item.name.casefold(), item.name)):
+            owners = _exact_owner(subtitle, stems)
+            if not owners and code:
+                number = _code_part(subtitle_media_stem(subtitle), code)
+                if number is not None:
+                    owners = parts.get(number, [])
+            if len(owners) == 1 and owners[0] in selected:
+                result[owners[0]].append(subtitle)
+    return {video: tuple(files) for video, files in result.items()}
+
+
+def find_subtitles(media: Path, code: str | None) -> tuple[Path, ...]:
+    """Pair an asset with exact or unambiguous same-part subtitles, without following subtitle links."""
+    return pair_subtitles([media], code)[media]
+
+
+def subtitle_language(tags: str) -> str | None:
+    """Return a language tag from the suffix belonging to the actual media stem."""
+    if match := _CHINESE_LANGUAGE.search(tags):
+        value = match[0][1:].casefold().replace("_", "-")
+        if value in {"zh-hans", "zh-cn", "zh-sg", "chs", "简中", "简体"}:
+            return "zh-Hans"
+        if value in {"zh-hant", "zh-tw", "zh-hk", "cht", "繁中", "繁体"}:
+            return "zh-Hant"
+        return "zh"
+    if match := _OTHER_LANGUAGE.search(tags):
+        value = match[0][1:].casefold().replace("_", "-")
+        return {"eng": "en", "jp": "ja", "jpn": "ja", "kor": "ko", "pt-br": "pt-BR"}.get(value, value)
+    return None
+
+
+def subtitle_tags(subtitle: Path, media: Path) -> str:
+    tail = _exact_subtitle_tail(subtitle, media.stem)
+    return _subtitle_name(subtitle)[1] if tail is None else tail
 
 
 def subtitle_destination(subtitle: Path, media: Path, destination: Path) -> Path:
     """Preserve language/forced/SDH tags even when paired by code or part."""
-    tail = _exact_subtitle_tail(subtitle, media.stem)
-    if tail is None:
-        _base, tail = _subtitle_name(subtitle)
+    tail = subtitle_tags(subtitle, media)
     if tail and tail[0] not in ".-_":
         tail = f".{tail.lstrip()}"
     return destination.with_name(f"{destination.stem}{tail}{subtitle.suffix.casefold()}")

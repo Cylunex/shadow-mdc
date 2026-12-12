@@ -116,7 +116,7 @@ function TvBoxWatch({ card, history, favorite, onFavorite, onBack, onPlay }: {
           <InAppPlayer title={`${card.title} · ${playing.episode.title}`}
             playbackKey={`tvbox:${tvboxCardKey(card)}`} sources={[playing.source]}
             onClose={() => { controller.current?.abort(); setPending(undefined); setPlaying(undefined); }}
-            onRefreshSource={() => resolve(playing.episode)}
+            onRefreshSource={(_, signal) => resolve(playing.episode, signal)}
             onPlaybackStarted={() => onPlay(playing.episode)}
             onEnded={() => { if (autoNext && queue[index + 1]) void play(queue[index + 1]); }} />
         </div> : <div className="tvbox-feature">

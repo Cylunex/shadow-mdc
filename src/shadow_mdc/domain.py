@@ -1,5 +1,6 @@
 import re
 import unicodedata
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
@@ -46,6 +47,13 @@ class IdentityHints(BaseModel):
         if self.mode is QueryMode.EXTERNAL_ID and not self.external_ids:
             raise ValueError("external_id mode requires external_ids")
         return self
+
+
+@dataclass(frozen=True, slots=True)
+class LocalMediaFile:
+    asset_id: str
+    path: str
+    root: str
 
 
 class MediaTechnicalInfo(BaseModel):

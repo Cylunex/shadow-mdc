@@ -33,41 +33,63 @@ function storePosition(key: string, seconds: number): void {
   }
 }
 
+/** Match only a version still available for this exact work, never a signed URL. */
+export function mostRecentVersion(key: string | undefined, versions: (string | null | undefined)[]): string | undefined {
+  if (!key || !versions.some(Boolean)) return;
+  const keys = new Map(versions.filter(Boolean).map(version => [key + ":version:" + version, version]));
+  let latest: Position | undefined;
+  for (const item of readPositions()) {
+    if (item.seconds >= 5 && keys.has(item.key) && (!latest || item.updatedAt >= latest.updatedAt)) latest = item;
+  }
+  return latest ? keys.get(latest.key) ?? undefined : undefined;
+}
+
 /** Bind before attaching a source; dispose before clearing it to avoid saving reset events. */
 export function trackPlaybackProgress(video: HTMLVideoElement, key?: string, sourcePosition = 0): () => void {
   const remembered = key ? readPositions().find((item) => item.key === key)?.seconds || 0 : 0;
-  const resumeAt = sourcePosition > 0 && Number.isFinite(sourcePosition) ? sourcePosition : remembered;
+  const transferring = sourcePosition > 0 && Number.isFinite(sourcePosition);
+  const resumeAt = transferring ? sourcePosition : remembered;
   let ready = false;
+  let pending = transferring || remembered >= 5;
   let completed = false;
   let lastWrite = 0;
+  let lastSaved = remembered;
 
-  const onMetadata = () => {
-    if (ready) return;
+  const restore = () => {
     const duration = video.duration;
-    const canResume = sourcePosition > 0 ? resumeAt > 0 && duration > resumeAt : resumeAt >= 5 && duration > resumeAt + 10;
-    if (canResume && Number.isFinite(duration)) {
-      try { video.currentTime = resumeAt; } catch { /* Source may reject seeking. */ }
-    }
-    ready = true;
+    // Some HLS manifests expose Infinity until a later durationchange event.
+    if (!ready || !pending || !Number.isFinite(duration) || duration <= 0) return;
+    pending = false;
+    if (video.currentTime >= 5 || duration <= resumeAt + (transferring ? 0 : 10)) return;
+    try { video.currentTime = resumeAt; } catch { /* Keep the previous point if the seek fails. */ }
   };
-  const save = (force: boolean) => {
-    if (!key || !ready || completed || video.seeking) return;
+  const onMetadata = () => { ready = true; restore(); };
+  const save = (force: boolean, seek = false) => {
+    if (!key || !ready || pending || completed || video.seeking) return;
     const seconds = video.currentTime;
     const duration = video.duration;
     if (!Number.isFinite(seconds) || seconds < 0 || !Number.isFinite(duration) || duration <= 0) return;
-    if (!force && Date.now() - lastWrite < WRITE_INTERVAL) return;
-    storePosition(key, duration - seconds <= 10 ? 0 : seconds);
+    // A short or failed replacement may emit pause/timeupdate at zero during teardown.
+    // A deliberate seek back to the start still clears the stored point.
+    if (seconds < 5 && !seek && lastSaved >= 5) return;
+    const value = seconds < 5 || duration - seconds <= 10 ? 0 : seconds;
+    if (value === lastSaved || (!force && Date.now() - lastWrite < WRITE_INTERVAL)) return;
+    storePosition(key, value);
+    lastSaved = value;
     lastWrite = Date.now();
   };
   const onTime = () => save(false);
   const onPause = () => save(true);
-  const onSeek = () => { completed = false; save(true); };
+  const onSeek = () => { completed = false; pending = false; save(true, true); };
   const onEnded = () => {
     completed = true;
+    pending = false;
     if (key && ready) storePosition(key, 0);
+    lastSaved = 0;
   };
   const onVisibility = () => { if (document.visibilityState === "hidden") save(true); };
   video.addEventListener("loadedmetadata", onMetadata);
+  video.addEventListener("durationchange", restore);
   video.addEventListener("timeupdate", onTime);
   video.addEventListener("pause", onPause);
   video.addEventListener("seeked", onSeek);
@@ -77,6 +99,7 @@ export function trackPlaybackProgress(video: HTMLVideoElement, key?: string, sou
   return () => {
     save(true);
     video.removeEventListener("loadedmetadata", onMetadata);
+    video.removeEventListener("durationchange", restore);
     video.removeEventListener("timeupdate", onTime);
     video.removeEventListener("pause", onPause);
     video.removeEventListener("seeked", onSeek);
