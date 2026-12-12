@@ -3,16 +3,19 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../api";
+import { InAppPlayer } from "../components/InAppPlayer";
 import { libraryPrefsSchema, workSchema } from "../model";
 import { queryClient } from "../query/client";
 import { memoryStorage } from "../test/storage";
 import { EMPTY_CATALOG_FILTERS, invalidateWantedReturn, readCatalogFilters } from "../lib/catalogFilters";
 import { CategoriesView } from "./CategoriesView";
-import { UnifiedCatalogView } from "./UnifiedCatalogView";
+import { CatalogFeedView } from "./CatalogFeedView";
+import { type CatalogFeedStart, UnifiedCatalogView } from "./UnifiedCatalogView";
 
 vi.mock("../api", () => ({ appUrl: (path: string | null) => path, api: {
-  categories: vi.fn(), classifications: vi.fn(), createClassification: vi.fn(), libraryPrefs: vi.fn(), setWantList: vi.fn(),
+  categories: vi.fn(), classifications: vi.fn(), createClassification: vi.fn(), libraryPrefs: vi.fn(), setWantList: vi.fn(), workPlayResolve: vi.fn(),
 } }));
+vi.mock("../components/InAppPlayer", () => ({ InAppPlayer: vi.fn(() => null) }));
 let root: Root;
 let container: HTMLDivElement;
 const categories = Array.from({ length: 60 }, (_, index) => ({
@@ -549,6 +552,71 @@ it("starts a feed at the selected card without opening details, including via th
   expect(feed).toHaveBeenLastCalledWith(expect.objectContaining({ index: 0 }));
   expect(button("管理 TEST-a").getAttribute("aria-expanded")).toBe("false");
   expect(open).not.toHaveBeenCalled();
+});
+
+async function openFeed() {
+  const fetch = mockTwoPages();
+  const start = vi.fn<(state: CatalogFeedStart) => void>();
+  const update = vi.fn();
+  await act(async () => root.render(<UnifiedCatalogView mode="works" onStartFeed={start}
+    onOpenWork={vi.fn()} onOpenActor={vi.fn()} />));
+  await act(async () => button("按当前筛选刷片").click());
+  await act(async () => root.render(<CatalogFeedView initial={start.mock.calls[0]![0]}
+    onState={update} onOpenWork={vi.fn()} onClose={renderLibrary} />));
+  return { fetch, update };
+}
+
+it("never mounts the previous feed source under another work's playback key", async () => {
+  const source = (id: string) => ({
+    work_id: id, emby_in_library: false, sources: [{ kind: "local", label: id, url: "/" + id + ".mp4" }],
+  });
+  let finish!: () => void;
+  vi.mocked(api.workPlayResolve).mockResolvedValueOnce(source("a")).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve(source("b"));
+  }));
+  await openFeed();
+  await act(async () => button("继续加载同一筛选").click());
+  expect(api.workPlayResolve).toHaveBeenCalledOnce();
+  vi.mocked(InAppPlayer).mockClear();
+  await act(async () => button("下一部").click());
+  expect(InAppPlayer).not.toHaveBeenCalled();
+  await act(async () => finish());
+  expect(vi.mocked(InAppPlayer).mock.calls.at(-1)?.[0]).toMatchObject({ playbackKey: "work:b", sources: source("b").sources });
+});
+
+it("retries transient feed errors but discards expired pagination before returning to the list", async () => {
+  vi.mocked(api.workPlayResolve).mockResolvedValueOnce({ work_id: "a", emby_in_library: false, sources: [] });
+  const { fetch, update } = await openFeed();
+  fetch.mockResolvedValueOnce(new Response(null, { status: 502 }))
+    .mockResolvedValueOnce(Response.json({ detail: "invalid catalog cursor" }, { status: 400 }));
+  await act(async () => button("继续加载同一筛选").click());
+  expect(sessionStorage.getItem("mdc:catalog-return")).toBeTruthy();
+  await act(async () => button("继续加载同一筛选").click());
+  expect(container.querySelector("[role=alert]")?.textContent).toContain("分页已失效");
+  expect(button("继续加载同一筛选")).toBeUndefined();
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ nextCursor: null }));
+  expect(sessionStorage.getItem("mdc:catalog-return")).toBeNull();
+  await act(async () => button("← 返回筛选结果").click());
+  const requests = fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+  const next = { ...requests[0], cursor: "next" };
+  expect(requests).toEqual([requests[0], next, next, requests[0]]);
+});
+
+it("shares one pending feed page and ignores late expiry after leaving the feed", async () => {
+  vi.mocked(api.workPlayResolve).mockResolvedValueOnce({ work_id: "a", emby_in_library: false, sources: [] });
+  const { fetch, update } = await openFeed();
+  let expire!: () => void;
+  fetch.mockImplementation(() => new Promise(resolve => {
+    expire = () => resolve(Response.json({ detail: "invalid catalog cursor" }, { status: 400 }));
+  }));
+  const more = button("继续加载同一筛选");
+  await act(async () => { more.click(); more.click(); });
+  expect(fetch).toHaveBeenCalledTimes(2); // first page, then one append
+  await act(async () => root.render(null));
+  expect(fetch.mock.calls[1]![1]?.signal?.aborted).toBe(true);
+  await act(async () => expire());
+  expect(update).not.toHaveBeenCalled();
+  expect(sessionStorage.getItem("mdc:catalog-return")).toBeTruthy();
 });
 
 it("updates only the preference after loading another page in an unfiltered list", async () => {

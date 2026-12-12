@@ -109,10 +109,14 @@ export function applyCatalogFiltersToUrl(url: URL, filters: Filters): void {
   if (filters.unknown_duration) url.searchParams.set("duration_unknown", "1");
 }
 
+export function invalidateCatalogReturn(): void {
+  try { sessionStorage.removeItem("mdc:catalog-return"); } catch { /* Storage is optional. */ }
+}
+
 /** Other views can change watchlist membership while a filtered catalog is cached. */
 export function invalidateWantedReturn(): void {
   try {
     const stored = sessionStorage.getItem("mdc:catalog-return");
-    if (stored && JSON.parse(stored)?.filterByWant) sessionStorage.removeItem("mdc:catalog-return");
+    if (stored && JSON.parse(stored)?.filterByWant) invalidateCatalogReturn();
   } catch { /* A blocked or malformed cache must never fail a preference change. */ }
 }

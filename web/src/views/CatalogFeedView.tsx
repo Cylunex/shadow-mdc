@@ -1,7 +1,8 @@
 import { orderedSources } from "../lib/playbackSources";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import { appendCatalogItems, queryCatalog, type CatalogPage } from "../lib/catalogQuery";
+import { invalidateCatalogReturn } from "../lib/catalogFilters";
+import { appendCatalogItems, InvalidCatalogCursor, queryCatalog, type CatalogCard, type CatalogPage } from "../lib/catalogQuery";
 import { InAppPlayer, type PlayerSource } from "../components/InAppPlayer";
 import type { CatalogFeedStart } from "./UnifiedCatalogView";
 
@@ -16,32 +17,13 @@ export function CatalogFeedView({ initial, onState, onClose, onOpenWork }: Props
   const [cursor, setCursor] = useState(initial.nextCursor);
   const [index, setIndex] = useState(initial.index ?? 0);
   const currentIndex = useRef(index);
-  const [sources, setSources] = useState<PlayerSource[]>([]);
   const [error, setError] = useState("");
-  const [sourceError, setSourceError] = useState("");
-  const [sourceRetry, setSourceRetry] = useState(0);
-  const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const active = useRef(true);
   const pageRequest = useRef<AbortController | null>(null);
-  useEffect(() => {
-    active.current = true;
-    return () => { active.current = false; pageRequest.current?.abort(); };
-  }, []);
+  useEffect(() => () => pageRequest.current?.abort(), []);
   const touchStart = useRef<number | null>(null);
   const lastGesture = useRef(0);
   const current = items[index];
-  useEffect(() => {
-    if (!current) return;
-    const controller = new AbortController();
-    setLoading(true); setSources([]); setError(""); setSourceError("");
-    api.workPlayResolve(current.id, controller.signal).then(result => {
-      if (controller.signal.aborted) return;
-      setSources(orderedSources(result));
-    }).catch(e => { if (!controller.signal.aborted) setSourceError(String(e)); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [current?.id, sourceRetry]);
   function move(delta: number) {
     const next = index + delta;
     if (next < 0 || next >= items.length) return;
@@ -70,7 +52,7 @@ export function CatalogFeedView({ initial, onState, onClose, onOpenWork }: Props
     return () => window.removeEventListener("keydown", onKey);
   });
   async function more() {
-    if (!cursor || loadingMore) return;
+    if (!cursor || pageRequest.current) return;
     setLoadingMore(true); setError("");
     const controller = new AbortController();
     pageRequest.current = controller;
@@ -78,12 +60,22 @@ export function CatalogFeedView({ initial, onState, onClose, onOpenWork }: Props
       const page = await queryCatalog<CatalogPage>(
         "works/query", { ...initial.filters, cursor }, controller.signal,
       );
-      if (!active.current || controller.signal.aborted) return;
+      if (controller.signal.aborted) return;
       const next = appendCatalogItems(items, page.items);
       setItems(next); setCursor(page.next_cursor);
       onState({ ...initial, items: next, nextCursor: page.next_cursor, index: currentIndex.current });
-    } catch (e) { if (active.current && !controller.signal.aborted) setError(String(e)); }
-    finally { if (active.current) setLoadingMore(false); }
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      if (e instanceof InvalidCatalogCursor) {
+        invalidateCatalogReturn();
+        setCursor(null);
+        onState({ ...initial, items, nextCursor: null, index: currentIndex.current });
+        setError(e.message + "请返回筛选结果重新加载。");
+      } else setError(String(e));
+    } finally {
+      pageRequest.current = null;
+      if (!controller.signal.aborted) setLoadingMore(false);
+    }
   }
   return <section className="panel-section catalog-feed"
     onTouchStart={e => { touchStart.current = e.touches[0]?.clientY ?? null; }}
@@ -110,16 +102,7 @@ export function CatalogFeedView({ initial, onState, onClose, onOpenWork }: Props
         </div>
         <button type="button" className="secondary" onClick={() => onOpenWork(current.id)}>作品详情</button>
       </div>
-      {loading ? <p role="status">正在读取播放来源…</p> : sources.length > 0 ? <InAppPlayer
-        key={current.id} title={current.title} playbackKey={"work:" + current.id} sources={sources}
-        onRefreshSource={async (source, signal) => {
-          const result = await api.workPlayResolve(current.id, signal);
-          return result.sources.find(item => item.source_id === source.source_id &&
-            item.version_id === source.version_id) ?? null;
-        }}
-        onClose={onClose} onReport={setError}
-      /> : sourceError ? <p role="alert">{sourceError} <button type="button" className="ghost"
-        onClick={() => setSourceRetry(value => value + 1)}>重试播放来源</button></p> : <p className="muted">暂无已配置的播放来源，可查看作品详情。</p>}
+      <FeedPlayer key={current.id} work={current} onClose={onClose} />
     </>}
     {error && <p role="alert">{error}</p>}
     <footer><button type="button" className="ghost" disabled={index === 0} onClick={() => move(-1)}>上一部</button>
@@ -127,4 +110,33 @@ export function CatalogFeedView({ initial, onState, onClose, onOpenWork }: Props
       {cursor && <button type="button" className="secondary" disabled={loadingMore} onClick={() => void more()}>{loadingMore ? "正在追加…" : "继续加载同一筛选"}</button>}
     </footer>
   </section>;
+}
+
+// Keep the resolved sources and playback key in the same per-work lifetime.
+function FeedPlayer({ work, onClose }: { work: CatalogCard; onClose: () => void }) {
+  const [sources, setSources] = useState<PlayerSource[] | null>(null);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    api.workPlayResolve(work.id, controller.signal).then(result => {
+      if (!controller.signal.aborted) setSources(orderedSources(result));
+    }).catch(e => { if (!controller.signal.aborted) setError(String(e)); });
+    return () => controller.abort();
+  }, [work.id, retry]);
+  if (error) return <p role="alert">{error} <button type="button" className="ghost"
+    onClick={() => { setError(""); setRetry(value => value + 1); }}>重试播放来源</button></p>;
+  if (!sources) return <p role="status">正在读取播放来源…</p>;
+  if (!sources.length) return <p className="muted">暂无已配置的播放来源，可查看作品详情。</p>;
+  return <>
+    <InAppPlayer title={work.title} playbackKey={"work:" + work.id} sources={sources}
+      onRefreshSource={async (source, signal) => {
+        const result = await api.workPlayResolve(work.id, signal);
+        return result.sources.find(item => item.source_id === source.source_id &&
+          item.version_id === source.version_id) ?? null;
+      }}
+      onClose={onClose} onReport={setMessage} />
+    {message && <p role="alert">{message}</p>}
+  </>;
 }

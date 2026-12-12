@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "./api";
-import { invalidateWantedReturn } from "./lib/catalogFilters";
+import { invalidateCatalogReturn, invalidateWantedReturn } from "./lib/catalogFilters";
 import { invalidateLibrary, queryClient, queryKeys } from "./query/client";
 import { resources } from "./query/resources";
 import { TaskCenter } from "./components/TaskCenter";
@@ -164,7 +164,7 @@ export function App() {
   const [swipeLibrary, setSwipeLibrary] = useState<SwipeLibrarySnapshot>();
   const [catalogRefresh, setCatalogRefresh] = useState(0);
   const refreshCatalog = useCallback(() => {
-    try { sessionStorage.removeItem("mdc:catalog-return"); } catch { /* Storage is optional. */ }
+    invalidateCatalogReturn();
     setCatalogRefresh(value => value + 1);
   }, []);
   const showingInbox = view === "tasks" && taskTab === "inbox";

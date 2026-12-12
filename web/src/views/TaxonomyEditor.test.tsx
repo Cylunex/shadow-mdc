@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../api";
 import { taxonomySchema } from "../lib/classifications";
-import { queryClient } from "../query/client";
+import { queryClient, queryKeys } from "../query/client";
+import { memoryStorage } from "../test/storage";
 import { ClassificationTermEditor } from "./ClassificationTermEditor";
 import { ClassificationManagement } from "./ClassificationManagement";
 import { TaxonomyEditor } from "./TaxonomyEditor";
@@ -16,6 +17,7 @@ const doc = taxonomySchema.parse({ languages: ["languages:ja"], regions: ["regio
 beforeEach(() => {
   vi.clearAllMocks(); queryClient.clear(); notifyManager.setScheduler(queueMicrotask);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("sessionStorage", memoryStorage());
   vi.mocked(api.workTaxonomy).mockResolvedValue(doc);
   vi.mocked(api.classifications).mockResolvedValue({ dimensions: [
     { id: "forms", name: "形式", description: "形式", values: [
@@ -47,6 +49,7 @@ async function input(label: string, value: string) {
 
 it("edits retained dimensions and excludes subtitle and genre fields", async () => {
   const saved = vi.fn();
+  sessionStorage.setItem("mdc:catalog-return", "previous");
   await act(async () => root.render(<TaxonomyEditor work={{ id: "a", title: "A" }} onClose={vi.fn()} onSaved={saved} />));
   await select("编辑表现形式", ["forms:drama", "forms:comedy"]);
   await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
@@ -55,9 +58,11 @@ it("edits retained dimensions and excludes subtitle and genre fields", async () 
   }));
   expect(vi.mocked(api.saveWorkTaxonomy).mock.calls[0]![1]).not.toHaveProperty("classification_refs");
   expect(saved).toHaveBeenCalledOnce();
+  expect(sessionStorage.getItem("mdc:catalog-return")).toBeNull();
 });
 
 it("keeps edited values and reports a failed save", async () => {
+  sessionStorage.setItem("mdc:catalog-return", "previous");
   vi.mocked(api.saveWorkTaxonomy).mockRejectedValueOnce(new Error("保存失败"));
   const saved = vi.fn();
   await act(async () => root.render(<TaxonomyEditor work={{ id: "a", title: "A" }} onClose={vi.fn()} onSaved={saved} />));
@@ -65,7 +70,24 @@ it("keeps edited values and reports a failed save", async () => {
   await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("保存失败");
   expect(saved).not.toHaveBeenCalled();
+  expect(sessionStorage.getItem("mdc:catalog-return")).toBe("previous");
   expect([...container.querySelector<HTMLSelectElement>('[aria-label="编辑表现形式"]')!.selectedOptions].map(option => option.value)).toEqual(["forms:comedy"]);
+});
+
+it("merges a late taxonomy refresh with edited fields, including explicit clears", async () => {
+  queryClient.setQueryData(queryKeys.taxonomy("a"), doc, { updatedAt: 1 });
+  let finish!: () => void;
+  vi.mocked(api.workTaxonomy).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ ...doc, languages: [], release_year: 2021 });
+  }));
+  await act(async () => root.render(<TaxonomyEditor work={{ id: "a", title: "A" }} onClose={vi.fn()} onSaved={vi.fn()} />));
+  await select("编辑表现形式", ["forms:comedy"]);
+  await input("编辑发行年", "");
+  await act(async () => finish());
+  await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  expect(api.saveWorkTaxonomy).toHaveBeenCalledWith("a", expect.objectContaining({
+    forms: ["forms:comedy"], release_year: null, languages: [], regions: ["regions:us"],
+  }));
 });
 
 it("renames a classification without changing its ID or revision guard", async () => {

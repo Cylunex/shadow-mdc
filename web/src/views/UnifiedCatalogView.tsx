@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { api, appUrl } from "../api";
 import { appendCatalogItems, InvalidCatalogCursor, queryCatalog, type CatalogCard as Card, type CatalogPage } from "../lib/catalogQuery";
-import { applyCatalogFiltersToUrl, EMPTY_CATALOG_FILTERS, filtersSchema, metadataGapNames, readCatalogFilters, type Filters } from "../lib/catalogFilters";
+import { applyCatalogFiltersToUrl, EMPTY_CATALOG_FILTERS, filtersSchema, invalidateCatalogReturn, metadataGapNames, readCatalogFilters, type Filters } from "../lib/catalogFilters";
 import {
   CatalogPeopleEditor, PersonPicker, catalogRequest,
   usePeopleCards, usePersonLabels, type ManagedPerson
@@ -270,7 +270,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
         // A changed ordering cannot resume here. Keep cards visible but never save this page again.
         loadedFilters.current = null;
         setCursor(null);
-        try { sessionStorage.removeItem("mdc:catalog-return"); } catch { /* Optional cache. */ }
+        invalidateCatalogReturn();
         setWorkError({ message: e.message, retry: "restart" });
       } else {
         setWorkError({ message: String(e), retry: "more" });
@@ -304,7 +304,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
     try { localStorage.setItem("mdc:saved-filters", JSON.stringify(next)); setSaved(next); setSaveName(""); } catch { setError("无法保存本机筛选"); }
   }
   const peopleEditor = <CatalogPeopleEditor key={selectedPerson?.id} person={selectedPerson} onSaved={() => {
-    try { sessionStorage.removeItem("mdc:catalog-return"); } catch { /* Storage is optional. */ }
+    invalidateCatalogReturn();
     setRevision(value => value + 1);
   }}>
     {selectedPerson && <CatalogPersonActions person={selectedPerson} actions={actions} />}
@@ -498,7 +498,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
       {toolsMounted && <Suspense fallback={<p role="status">正在读取资料工具…</p>}>
         <CatalogTools actions={actions} works={hasCurrentRows ? rows : []} onOpenWork={openWork}
           filters={filters} patch={patch} onApplyFilters={applySaved} onSaved={() => {
-            try { sessionStorage.removeItem("mdc:catalog-return"); } catch { /* Optional cache. */ }
+            invalidateCatalogReturn();
             setRevision(value => value + 1);
           }} />
       </Suspense>}
@@ -527,7 +527,6 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
         actions={<button type="button" className="ghost" onClick={() => setEditing(row)}>编辑分类</button>} />)}
     </div>
     {editing && <TaxonomyEditor key={editing.id} work={editing} onClose={() => setEditing(null)} onSaved={() => {
-      try { sessionStorage.removeItem("mdc:catalog-return"); } catch { /* Optional cache. */ }
       setEditing(null); setRevision(value => value + 1);
     }} />}
 

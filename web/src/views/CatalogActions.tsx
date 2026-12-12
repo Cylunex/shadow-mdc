@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
-import { invalidateWantedReturn } from "../lib/catalogFilters";
+import { invalidateCatalogReturn, invalidateWantedReturn } from "../lib/catalogFilters";
 import { queryClient, queryKeys } from "../query/client";
 import { resources } from "../query/resources";
 import type { Work } from "../model";
@@ -16,7 +16,7 @@ export function useCatalogActions(onChanged: () => void, filterByWant: boolean) 
     try {
       setMessage(await action());
       if (refresh) {
-        try { sessionStorage.removeItem("mdc:catalog-return"); } catch { /* Storage is optional. */ }
+        invalidateCatalogReturn();
         void queryClient.invalidateQueries({ queryKey: queryKeys.works, refetchType: "none" });
         onChanged();
       }
