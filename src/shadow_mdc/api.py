@@ -170,6 +170,7 @@ from .db.models import (
     OrganizeJournalRecord,
     TaskRun,
     Work,
+    new_id,
     utc_now,
 )
 from .db.repository import LOCKABLE_WORK_FIELDS, TRUSTED_JAV_ACTOR_SOURCES, Database, Repository
@@ -5318,6 +5319,28 @@ def organize_apply(
     repo: Repo,
 ) -> PlanOut:
     asset, work, library = _organize_entities(repo, asset_id)
+    app_runtime = runtime(request)
+    journal = OrganizeJournal(trash_dir=app_runtime.settings.data_dir / "organize-trash" / new_id())
+
+    def record_steps(error: str | None = None) -> None:
+        if not journal.entries:
+            return
+        task = repo.create_task_run(kind=f"organize:{payload.mode.value}", scope=asset.id)
+        saved = repo.add_organize_journal(
+            task_id=task.id, library_id=library.id, mode=payload.mode.value, entries=journal.dump(),
+        )
+        repo.finish_task_run(
+            task, status="partial" if error is not None else "succeeded", error=error,
+            summary={
+                "undo_journal_id": saved.id, "undo_entries": len(journal.entries),
+                "attempted": 1, "succeeded": int(error is None), "failed": int(error is not None),
+            },
+        )
+        # The filesystem cannot roll back when a later step fails. Persist the
+        # actual media path and undo record before reporting an HTTP conflict.
+        repo.commit()
+        _invalidate_library_caches(app_runtime.response_cache)
+
     try:
         request_payload = OrganizeRequest(
             mode=payload.mode,
@@ -5348,10 +5371,12 @@ def organize_apply(
             template=payload.template,
             nfo_policy=payload.nfo_policy,
             extra_operations=cleanup_operations,
+            journal=journal,
         )
     except (ValueError, FileExistsError, OSError) as exc:
+        record_steps(str(exc))
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    _invalidate_library_caches(runtime(request).response_cache)
+    record_steps()
     return PlanOut.model_validate(plan.model_dump())
 
 

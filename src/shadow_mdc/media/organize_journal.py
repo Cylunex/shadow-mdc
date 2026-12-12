@@ -9,13 +9,17 @@ never clobbered.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
+import stat
 import uuid
 from enum import StrEnum
 from pathlib import Path
 
 from pydantic import BaseModel, Field
+
+from .atomicfile import resolve_write_target, write_text
 
 # NFOs are small; anything bigger is not backed up inline.
 _MAX_INLINE_BACKUP_BYTES = 512 * 1024
@@ -36,6 +40,7 @@ class JournalEntry(BaseModel):
     previous_text: str | None = None
     size: int | None = None
     is_symlink: bool = False
+    fingerprint: str | None = None
     asset_id: str | None = None
     detail: str | None = None
 
@@ -57,15 +62,64 @@ class UndoReport(BaseModel):
     restored_assets: dict[str, str] = Field(default_factory=dict)
 
 
+def _file_fingerprint(path: Path, info: os.stat_result, *, full: bool = False) -> str:
+    if stat.S_ISLNK(info.st_mode):
+        return "link:" + hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError(f"not a regular file: {path}")
+    # Small sidecars can be edited in place without changing size or timestamp.
+    # Avoid streaming entire movies through the NAS for an undo guard.
+    if full or info.st_size <= _MAX_INLINE_BACKUP_BYTES:
+        with path.open("rb") as stream:
+            return "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+    return f"stat:{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"
+
+
+def prepare_nfo_write(path: Path, *, detail: str | None = "nfo") -> JournalEntry:
+    """Capture the actual atomic write target before any media move."""
+
+    target = resolve_write_target(path)
+    try:
+        info = target.lstat()
+    except FileNotFoundError:
+        return JournalEntry(action=ReverseAction.DELETE_CREATED, path=str(target), detail=detail)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_INLINE_BACKUP_BYTES:
+        raise ValueError(f"cannot backup NFO: {target}")
+    try:
+        with target.open("rb") as stream:
+            data = stream.read(_MAX_INLINE_BACKUP_BYTES + 1)
+        if len(data) > _MAX_INLINE_BACKUP_BYTES:
+            raise ValueError(f"cannot backup NFO: {target}")
+        text = data.decode("utf-8")  # Preserve BOM and CRLF for a byte-exact restore.
+    except UnicodeError as exc:
+        raise ValueError(f"cannot backup non-UTF-8 NFO: {target}") from exc
+    return JournalEntry(
+        action=ReverseAction.RESTORE_TEXT, path=str(target), previous_text=text, detail=detail,
+    )
+
+
 class OrganizeJournal:
     """Collects reverse operations while an organize run mutates the filesystem."""
 
     def __init__(self, trash_dir: Path | None = None) -> None:
         self.entries: list[JournalEntry] = []
         self.trash_dir = trash_dir
+        self._nfo_writes: dict[str, JournalEntry] = {}
+
+    def _record_file(self, entry: JournalEntry) -> None:
+        path = Path(entry.path)
+        try:
+            info = path.lstat()
+            entry.is_symlink = stat.S_ISLNK(info.st_mode)
+            entry.size = None if entry.is_symlink else info.st_size
+            entry.fingerprint = _file_fingerprint(path, info)
+        except OSError:
+            # The mutation already happened. Retain the audit trail but fail closed on undo.
+            entry.fingerprint = "unavailable"
+        self.entries.append(entry)
 
     def moved(self, source: Path, destination: Path, *, asset_id: str | None, detail: str | None) -> None:
-        self.entries.append(
+        self._record_file(
             JournalEntry(
                 action=ReverseAction.MOVE_BACK,
                 path=str(destination),
@@ -76,33 +130,35 @@ class OrganizeJournal:
         )
 
     def created(self, path: Path, *, detail: str | None) -> None:
-        is_link = path.is_symlink()
-        size = None if is_link or not path.is_file() else path.stat().st_size
-        self.entries.append(
-            JournalEntry(
-                action=ReverseAction.DELETE_CREATED,
-                path=str(path),
-                size=size,
-                is_symlink=is_link,
-                detail=detail,
-            )
-        )
+        self._record_file(JournalEntry(action=ReverseAction.DELETE_CREATED, path=str(path), detail=detail))
 
     def before_overwrite(self, path: Path, *, detail: str | None) -> bool:
         """Record prior text of ``path``; returns False when it cannot be backed up."""
 
-        if not path.exists():
-            return True
         try:
-            if path.stat().st_size > _MAX_INLINE_BACKUP_BYTES:
-                return False
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
+            entry = prepare_nfo_write(path, detail=detail)
+        except (OSError, ValueError):
             return False
-        self.entries.append(
-            JournalEntry(action=ReverseAction.RESTORE_TEXT, path=str(path), previous_text=text, detail=detail)
-        )
+        if entry.action is ReverseAction.RESTORE_TEXT:
+            self.entries.append(entry)
         return True
+
+    def nfo_written(self, entry: JournalEntry, content: str) -> None:
+        """Publish a pending backup only after the atomic write succeeded."""
+
+        # Several parts may share a movie.nfo. Keep the pre-run backup and guard
+        # it against the last successful write, including during a dry run.
+        previous = self._nfo_writes.get(entry.path)
+        if previous and entry.previous_text is not None and previous.fingerprint == (
+            "sha256:" + hashlib.sha256(entry.previous_text.encode("utf-8")).hexdigest()
+        ):
+            entry = previous
+        else:
+            self.entries.append(entry)
+            self._nfo_writes[entry.path] = entry
+        data = content.encode("utf-8")
+        entry.size = len(data)
+        entry.fingerprint = "sha256:" + hashlib.sha256(data).hexdigest()
 
     def trash(self, path: Path) -> bool:
         """Move a filtered file into the trash instead of deleting it."""
@@ -112,7 +168,7 @@ class OrganizeJournal:
         self.trash_dir.mkdir(parents=True, exist_ok=True)
         target = self.trash_dir / f"{uuid.uuid4().hex}-{path.name}"
         shutil.move(str(path), str(target))
-        self.entries.append(
+        self._record_file(
             JournalEntry(action=ReverseAction.RESTORE_TRASHED, path=str(target), original=str(path))
         )
         return True
@@ -125,7 +181,7 @@ class OrganizeJournal:
 
 
 def undo_entries(entries: list[JournalEntry], *, dry_run: bool) -> UndoReport:
-    """Replay ``entries`` in reverse. Never overwrites a file that already exists."""
+    """Replay in reverse, checking new fingerprints and any guards available in older journals."""
 
     report = UndoReport(dry_run=dry_run)
     for entry in reversed(entries):
@@ -158,12 +214,24 @@ def _undo_one(entry: JournalEntry, *, dry_run: bool) -> UndoStep:
             if not dry_run:
                 path.mkdir(parents=True, exist_ok=True)
             return step(ok)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return step("skipped", "file no longer at organized location")
+        if entry.is_symlink != stat.S_ISLNK(info.st_mode) or not (
+            stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
+        ):
+            return step("skipped", "file type changed since organize")
+        if entry.size is not None and entry.size != info.st_size:
+            return step("skipped", "file changed since organize")
+        if entry.fingerprint is not None and entry.fingerprint != _file_fingerprint(
+            path, info, full=entry.fingerprint.startswith("sha256:"),
+        ):
+            return step("skipped", "file changed since organize")
         if entry.action in {ReverseAction.MOVE_BACK, ReverseAction.RESTORE_TRASHED}:
             original = Path(entry.original or "")
             if not entry.original:
                 return step("error", "journal entry has no original path")
-            if not (path.exists() or path.is_symlink()):
-                return step("skipped", "file no longer at organized location")
             if original.exists() or original.is_symlink():
                 return step("skipped", "original location is occupied")
             if not dry_run:
@@ -171,12 +239,6 @@ def _undo_one(entry: JournalEntry, *, dry_run: bool) -> UndoStep:
                 shutil.move(str(path), str(original))
             return step(ok)
         if entry.action is ReverseAction.DELETE_CREATED:
-            if not (path.exists() or path.is_symlink()):
-                return step("skipped", "already gone")
-            if entry.is_symlink != path.is_symlink():
-                return step("skipped", "file type changed since organize")
-            if entry.size is not None and not path.is_symlink() and path.stat().st_size != entry.size:
-                return step("skipped", "file changed since organize")
             if not dry_run:
                 os.unlink(path)
             return step(ok)
@@ -184,10 +246,7 @@ def _undo_one(entry: JournalEntry, *, dry_run: bool) -> UndoStep:
             if entry.previous_text is None:
                 return step("error", "no backup text")
             if not dry_run:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_name(f".{path.name}.undo-{uuid.uuid4().hex}")
-                tmp.write_text(entry.previous_text, encoding="utf-8")
-                os.replace(tmp, path)
+                write_text(path, entry.previous_text)
             return step(ok)
     except OSError as exc:
         return step("error", str(exc))

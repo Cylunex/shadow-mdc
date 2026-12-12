@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -13,13 +14,22 @@ from ..db.repository import Repository
 from ..domain import FileOperation, OperationPlan
 from ..enums import NfoPolicy, OperationKind, OutputMode
 from ..services.path_filter import MediaPathFilter
+from .atomicfile import resolve_write_target
 from .nfo import build_nfo, write_nfo
 from .nfo_import import resolve_sidecar_nfo, sibling_artwork_paths
-from .organize_journal import OrganizeJournal
-from .parts import SidecarDirectory, detect_media_part, find_subtitles, subtitle_destination
+from .organize_journal import OrganizeJournal, prepare_nfo_write
+from .parts import (
+    MEDIA_EXTENSIONS,
+    SUBTITLE_EXTENSIONS,
+    SidecarDirectory,
+    detect_media_part,
+    find_subtitles,
+    subtitle_destination,
+)
 
 _INVALID_SEGMENT = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _PORTABLE_PATH_LIMIT = 240
+_PROTECTED_NFO_TARGETS = MEDIA_EXTENSIONS | SUBTITLE_EXTENSIONS
 
 
 class Organizer:
@@ -114,6 +124,8 @@ class Organizer:
                 )
             nfo_path = destination.parent / "movie.nfo"
         operations.extend(_artwork_operations(work, destination.parent, artwork_prefix, existing_artwork))
+        # The atomic writer follows a final symlink. Include its actual target in the plan token.
+        nfo_path = resolve_write_target(nfo_path)
         operations.append(
             FileOperation(
                 kind=OperationKind.WRITE_NFO,
@@ -123,13 +135,8 @@ class Organizer:
             )
         )
         operations.extend(extra_operations)
-        # Distinct sidecars can normalize to the same target (e.g. .srt/.SRT).
-        # Surface all collisions in preview and fail before moving any media.
-        targets: dict[str, int] = {}
-        for operation in operations:
-            if operation.detail in {"media", "subtitle"}:
-                key = operation.destination.casefold()
-                targets[key] = targets.get(key, 0) + 1
+        # A custom media template can also collide with the NFO or an artwork file.
+        targets = Counter(operation.destination.casefold() for operation in operations)
         operations = [
             operation.model_copy(update={"conflict": True})
             if operation.detail in {"media", "subtitle"}
@@ -178,6 +185,15 @@ class Organizer:
         if blocking_conflicts:
             raise FileExistsError(blocking_conflicts[0].destination)
 
+        backups = {}
+        for op in plan.operations:
+            if op.kind is not OperationKind.WRITE_NFO or (op.conflict and nfo_policy is NfoPolicy.SKIP):
+                continue
+            target = Path(op.destination)
+            if target.suffix.casefold() in _PROTECTED_NFO_TARGETS:
+                raise ValueError(f"NFO target is a media or subtitle file: {target}")
+            if journal is not None:
+                backups[op.destination] = prepare_nfo_write(target)
         for operation in plan.operations:
             destination = Path(operation.destination)
             if operation.kind is OperationKind.DELETE_FILTERED_FILE:
@@ -204,9 +220,6 @@ class Organizer:
             if operation.kind is OperationKind.WRITE_NFO:
                 if operation.conflict and nfo_policy is NfoPolicy.SKIP:
                     continue
-                existed = destination.exists()
-                if journal is not None and existed:
-                    journal.before_overwrite(destination, detail="nfo")
                 if mode is OutputMode.SIDECAR:
                     images = sibling_artwork_paths(Path(asset.path))
                     names = {
@@ -216,18 +229,24 @@ class Organizer:
                     names.update({kind: image.name for kind, image in images.items()})
                 else:
                     names = _nfo_artwork_names_for_dir(destination.parent, work) or {}
-                write_nfo(
-                    destination,
-                    build_nfo(
-                        work,
-                        identities,
-                        asset,
-                        local_artwork=names,
-                        series_names=self._repository.series_names_for_work(work.id),
-                    ),
+                content = build_nfo(
+                    work,
+                    identities,
+                    asset,
+                    local_artwork=names,
+                    series_names=self._repository.series_names_for_work(work.id),
                 )
-                if journal is not None and not existed:
-                    journal.created(destination, detail="nfo")
+                if journal is None:
+                    write_nfo(destination, content)
+                else:
+                    backup = backups[operation.destination]
+                    # Copying large media can take minutes. Never replace a newer edit.
+                    if prepare_nfo_write(destination) != backup:
+                        raise ValueError(f"NFO changed during organize: {destination}")
+                    if backup.previous_text == content:
+                        continue
+                    write_nfo(Path(backup.path), content)
+                    journal.nfo_written(backup, content)
                 continue
             if operation.source is None:
                 raise ValueError("media operation has no source")

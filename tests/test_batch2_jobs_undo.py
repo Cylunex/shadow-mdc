@@ -413,3 +413,46 @@ def test_backfill_survives_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         assert body["status"] == "done"
         assert body["stats"]["written"] == 4
         assert len(first.calls) + len(second.calls) == 4
+
+
+@pytest.mark.parametrize("fail_nfo", [False, True])
+def test_single_asset_journals_completed_steps_and_keeps_partial_move_reversible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_nfo: bool,
+) -> None:
+    source_dir = tmp_path / "incoming"
+    target_dir = tmp_path / "organized"
+    source_dir.mkdir()
+    target_dir.mkdir()
+    source = source_dir / "SONE-118.strm"
+    source.write_text("https://example.com/SONE-118.mp4")
+    _env(tmp_path, monkeypatch, "asset-undo.db")
+
+    def refuse_write(path: Path, contents: str) -> None:
+        raise OSError("simulated write failure")
+
+    with TestClient(app) as client:
+        library = client.post("/api/libraries", json={"name": "One", "root_path": str(source_dir)}).json()
+        client.post(f"/api/libraries/{library['id']}/scan").raise_for_status()
+        asset = client.get("/api/assets").json()[0]
+        url = f"/api/assets/{asset['id']}"
+        candidate = client.get(url + "/candidates").json()[0]
+        client.post(f"/api/candidates/{candidate['id']}/accept").raise_for_status()
+        options = {"mode": "move", "target_root": str(target_dir)}
+        plan = client.post(url + "/organize/plan", json=options).json()
+        assert "token" in plan, plan
+        if fail_nfo:
+            monkeypatch.setattr("shadow_mdc.media.organizer.write_nfo", refuse_write)
+        response = client.post(url + "/organize/apply", json={**options, "token": plan["token"]})
+        assert response.status_code == (409 if fail_nfo else 200)
+        assert not source.exists()
+        moved = next(target_dir.rglob("*.strm"))
+        assert Path(client.get(url).json()["path"]) == moved.resolve()
+        task = next(item for item in client.get("/api/tasks").json() if item["kind"] == "organize:move")
+        assert task["status"] == ("partial" if fail_nfo else "succeeded")
+        assert task["summary"]["undo_entries"] == (1 if fail_nfo else 2)
+        undo = f"/api/organize/runs/{task['id']}/undo"
+        assert client.post(undo, json={"dry_run": True}).json()["errors"] == 0
+        report = client.post(undo, json={"dry_run": False}).json()
+        assert report["errors"] == report["skipped"] == 0
+        assert source.read_text() == "https://example.com/SONE-118.mp4" and not moved.exists()
+        assert Path(client.get(url).json()["path"]) == source.resolve()
