@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import date
 from pathlib import Path
@@ -530,6 +531,71 @@ async def test_requested_part_survives_source_limit_and_skips_other_probes() -> 
         default = await resolve(None)
         assert paths == ["/first", "/a.m3u8"]
         assert default.preferred is not None and default.preferred.url.endswith("a.m3u8")
+
+
+@pytest.mark.asyncio
+async def test_duplicate_direct_video_does_not_take_a_second_slot_or_probe() -> None:
+    sites = PlaybackSitesFile.model_validate({
+        "vod_providers": [
+            {"name": name, "base_url": f"https://example.com/{name}"}
+            for name in ("first", "second")
+        ],
+        "vod_max_sources": 2,
+    })
+    probes: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith(".mp4"):
+            probes.append(path)
+            return httpx.Response(206, content=b"\x00\x00\x00\x18ftypisom")
+        tracks = "CD1$https://example.com/a.mp4"
+        if path == "/second":
+            tracks += "#CD2$https://example.com/b.mp4"
+        return httpx.Response(200, json={"list": [{
+            "vod_name": "ABC-123", "vod_play_url": tracks,
+        }]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        result = await resolve_play(
+            work_id="work", code="ABC-123", title=None, media=MediaServerSettings(enabled=False),
+            sites=sites, client=client, vod_client=client,
+        )
+    assert probes == ["/a.mp4", "/b.mp4"]
+    assert [s.url for s in result.sources] == ["https://example.com/a.mp4", "https://example.com/b.mp4"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", ["emby", "vod_search", "m3u8_probe"])
+async def test_resolve_budget_interrupts_stalled_io_and_preserves_available_sources(blocked: str) -> None:
+    clear_m3u8_probe_cache()
+    sites = PlaybackSitesFile.model_validate({
+        "external_sites": [{"label": "Example", "url_template": "https://example.com/{code}"}],
+        "vod_providers": [{"name": "Example", "base_url": "https://example.com/vod"}],
+        "resolve_budget_ms": 500,
+    })
+    media = MediaServerSettings(enabled=blocked == "emby", base_url="https://example.com", api_key="fixture")
+    started = False
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal started
+        if blocked == "m3u8_probe" and request.url.path == "/vod":
+            return httpx.Response(200, json={"list": [{
+                "vod_name": "ABC-123", "vod_play_url": "https://example.com/main.m3u8",
+            }]})
+        started = True
+        # Transport-level timeouts alone do not bound the entire request.
+        await asyncio.Event().wait()
+        raise AssertionError("the resolver must cancel the stalled operation")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client, asyncio.timeout(2):
+        result = await resolve_play(
+            work_id="work", code="ABC-123", title=None, media=media, sites=sites,
+            client=client, vod_client=client,
+        )
+    assert started
+    assert any(source.kind == "external_site" for source in result.sources)
+    assert any(f.stage == blocked and f.reason == "timeout" for f in result.failures)
 
 
 @pytest.mark.asyncio

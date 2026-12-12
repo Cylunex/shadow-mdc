@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { appUrl } from "../api";
+import { queryCatalog, type CatalogPage } from "../lib/catalogQuery";
 import { invalidateCatalogEntity, queryClient, queryKeys } from "../query/client";
 import { PlaylistMembers, mergeCodeMatches, type CodeMatch } from "./PlaylistMembers";
 import type { Filters } from "./UnifiedCatalogView";
@@ -62,7 +63,7 @@ export async function catalogRequest<T>(path: string, method = "GET", body?: unk
     throw new Error(error.detail ?? "操作失败（" + response.status + "）");
   }
   const result = response.status === 204 ? undefined as T : await (response.json() as Promise<T>);
-  if (method !== "GET" && path !== "works/resolve-codes" && invalidateCatalogEntity) void invalidateCatalogEntity();
+  if (method !== "GET") await invalidateCatalogEntity();
   return result;
 }
 
@@ -164,8 +165,6 @@ export function CatalogPeopleEditor({ person, onSaved, children }: {
     try {
       if (await operation() === false) return;
       setTarget(null);
-      await queryClient.cancelQueries({ queryKey: queryKeys.personCards });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.personCards });
       onSaved();
     }
     catch (e) { setError(String(e)); } finally { setBusy(false); }
@@ -205,13 +204,14 @@ export function CatalogPeopleEditor({ person, onSaved, children }: {
             onChange={event => { const file = event.target.files?.[0]; if (!file) return; void run(async () => {
               const response = await fetch(appUrl("/api/catalog/people/" + person.id + "/image?revision=" + person.revision)!, { method: "POST", body: file });
               if (!response.ok) throw new Error("头像上传失败，请刷新资料后重试");
+              await invalidateCatalogEntity();
             }); }} /></label>
 
           <details><summary>维护参演或执导关联</summary>
             <input value={workQuery} onChange={e => setWorkQuery(e.target.value)} placeholder="搜索要关联的作品" />
             <button type="button" className="secondary" disabled={busy} onClick={() => {
               setBusy(true);
-              catalogRequest<{ items: { id: string; title: string }[] }>("works/query", "POST", { q: workQuery })
+              queryCatalog<CatalogPage>("works/query", { q: workQuery })
                 .then(page => setWorkOptions(page.items)).catch(e => setError(String(e))).finally(() => setBusy(false));
             }}>查找作品</button>
             <select value={creditWork} onChange={e => setCreditWork(e.target.value)}><option value="">选择作品</option>
@@ -483,7 +483,7 @@ export function CatalogPlaylists({ works, onOpenWork, filters, onApplyFilters }:
     }
     setBusy(true); setError(""); setReport(null);
     try {
-      const matches = await catalogRequest<CodeMatch[]>("works/resolve-codes", "POST", { codes });
+      const matches = await queryCatalog<CodeMatch[]>("works/resolve-codes", { codes });
       const result = mergeCodeMatches(selected.work_ids, matches);
       if (!changeMembers(result.ids)) return;
       setTitles(previous => {

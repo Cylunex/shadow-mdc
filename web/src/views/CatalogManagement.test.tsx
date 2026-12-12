@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { queryClient } from "../query/client";
+import { queryClient, queryKeys } from "../query/client";
 import { memoryStorage } from "../test/storage";
 import { CatalogPeopleEditor, CatalogOrganizations, CatalogSeriesEditor, CatalogPlaylists, type ManagedPerson } from "./CatalogManagement";
 
@@ -43,7 +43,7 @@ it("loads organization tools only when opened and cancels a closed read", async 
 });
 
 it("keeps series out of organization types and maintains series through its own endpoint", async () => {
-  const fetch = vi.fn(async (url: string, init: RequestInit) => new Response(JSON.stringify(
+  const fetch = vi.fn(async (_url: string, init: RequestInit) => new Response(JSON.stringify(
     init.method === "POST" ? { id: "cycle", name: "Cycle", aliases: [], revision: 1 } : [],
   )));
   vi.stubGlobal("fetch", fetch);
@@ -63,6 +63,22 @@ it("keeps series out of organization types and maintains series through its own 
   expect(created[0]).toBe("/api/catalog/series");
   expect(JSON.parse(String(created[1].body))).toMatchObject({ name: "Cycle", organization_id: null });
   expect(JSON.parse(String(created[1].body))).not.toHaveProperty("kind");
+});
+
+it("keeps work details fresh on actor credit search and invalidates them once on a real edit", async () => {
+  const key = queryKeys.detail("work");
+  queryClient.setQueryData(key, { title: "Fixture" });
+  const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(
+    url.endsWith("/works/query") ? { items: [{ id: "work", title: "Fixture" }] } : {},
+  )));
+  await act(async () => root.render(<CatalogPeopleEditor person={person("source")} onSaved={vi.fn()} />));
+  await press("查找作品");
+  expect(container.querySelector('option[value="work"]')).not.toBeNull();
+  expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+  await press("关注");
+  expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+  expect(invalidate).toHaveBeenCalledOnce();
 });
 
 it("merges only after inline confirmation and sends both revisions", async () => {

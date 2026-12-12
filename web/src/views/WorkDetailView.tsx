@@ -13,7 +13,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { api, appUrl, type WorkUpdate } from "../api";
 import { copyToClipboard } from "../lib/clipboard";
-import { hideBrokenImage, mediaUrl } from "../lib/mediaUrl";
+import { mediaUrl } from "../lib/mediaUrl";
 import { StatusBadges } from "../components/StatusBadges";
 import { useWorkPage } from "../hooks/useWorkPage";
 import type { Work, WorkDetail } from "../model";

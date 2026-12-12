@@ -80,7 +80,7 @@ def test_score_work_fields_matches_actor_and_title() -> None:
 
 
 def test_rank_work_dicts_orders_by_score() -> None:
-    rows = [
+    rows: list[dict[str, object]] = [
         {
             "id": "a",
             "title": "Something with SSIS-001 mentioned",
@@ -152,3 +152,15 @@ def test_works_search_endpoint_ranks_code(tmp_path: Path, monkeypatch: pytest.Mo
         payload = client.get("/api/works/search", params={"q": "SSIS-001"}).json()
         assert payload["total"] >= 1
         assert payload["items"][0]["primary_code"] == "SSIS-001"
+
+
+@pytest.mark.parametrize("query", ["abc12", "\uff21\uff22\uff23\uff11\uff12"])
+def test_normalized_code_prefix_outranks_an_interior_match(query: str) -> None:
+    rows: list[dict[str, object]] = [
+        {"id": "contains", "primary_code": "XABC-123"},
+        {"id": "prefix", "primary_code": "ABC-123"},
+        {"id": "exact", "primary_code": "ABC-12"},
+    ]
+    page, total = rank_work_dicts(query, rows, limit=2, offset=1)
+    assert total == 3
+    assert [row["id"] for row in page] == ["prefix", "contains"]

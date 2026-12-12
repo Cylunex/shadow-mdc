@@ -18,6 +18,7 @@ This module only knows the schema. Emby deep links use media-server settings.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -613,6 +614,18 @@ async def probe_video_url(
         return M3u8ProbeResult(ok=False, reason="video_probe_failed")
 
 
+async def _probe_source(
+    client: httpx.AsyncClient, source: PlaySource, *, timeout: float, max_bytes: int,
+) -> M3u8ProbeResult:
+    try:
+        async with asyncio.timeout(timeout):
+            if source.kind == "direct_video":
+                return await probe_video_url(client, source.url, timeout_seconds=timeout)
+            return await probe_m3u8_url(client, source.url, timeout_seconds=timeout, max_bytes=max_bytes)
+    except TimeoutError:
+        return M3u8ProbeResult(ok=False, reason="timeout", elapsed_ms=int(timeout * 1000))
+
+
 async def search_vod_provider(
     provider: VodProviderConfig,
     client: httpx.AsyncClient,
@@ -675,26 +688,25 @@ async def search_vod_provider(
             str(row.get("vod_play_url") or ""), str(row.get("vod_play_from") or ""),
         ):
             url = track.url
+            path = urlsplit(url).path.lower()
+            identity = hashlib.sha256(
+                f"{provider.name}:{row.get('vod_id', title)}:{track.identity}".encode()
+            ).hexdigest()[:24]
             sources.append(
                 PlaySource(
-                    kind="direct_video" if urlsplit(url).path.lower().endswith((".mp4", ".webm", ".mkv"))
-                    else "vod_m3u8",
+                    kind="direct_video" if path.endswith((".mp4", ".webm", ".mkv")) else "vod_m3u8",
                     mime_type=(
-                        "video/mp4" if urlsplit(url).path.lower().endswith(".mp4") else
-                        "video/webm" if urlsplit(url).path.lower().endswith(".webm") else
-                        "video/x-matroska" if urlsplit(url).path.lower().endswith(".mkv") else
+                        "video/mp4" if path.endswith(".mp4") else
+                        "video/webm" if path.endswith(".webm") else
+                        "video/x-matroska" if path.endswith(".mkv") else
                         "application/vnd.apple.mpegurl"
                     ),
                     label=f"{provider.name}: {title[:60] or code} {track.label}".strip(),
                     url=url,
                     playable_in_app=True,
                     provider=provider.name,
-                    version_id=hashlib.sha256(
-                        f"{provider.name}:{row.get('vod_id', title)}:{track.identity}".encode()
-                    ).hexdigest()[:24],
-                    source_id=hashlib.sha256(
-                        f"{provider.name}:{row.get('vod_id', title)}:{track.identity}".encode()
-                    ).hexdigest()[:24],
+                    version_id=identity,
+                    source_id=identity,
                 )
             )
     return sources
@@ -766,11 +778,17 @@ async def resolve_play(
 
     query = (code or title or "").strip()
     if version_id is None and media.enabled and query and _remaining_seconds(deadline) > 0.2:
-        emby_timeout = min(12.0, max(1.0, _remaining_seconds(deadline)))
+        emby_timeout = min(12.0, _remaining_seconds(deadline))
         t0 = time.monotonic()
-        item = await resolve_emby_item(
-            media, client, code=code or query, timeout=emby_timeout
-        )
+        # HTTPX limits individual network operations. Bound the entire lookup,
+        # including redirects, spelling retries and streamed probe responses.
+        try:
+            async with asyncio.timeout(emby_timeout):
+                item = await resolve_emby_item(media, client, code=code or query, timeout=emby_timeout)
+            miss = "no_match"
+        except TimeoutError:
+            item = None
+            miss = "timeout"
         elapsed = int((time.monotonic() - t0) * 1000)
         if item is not None:
             item_id = str(item["Id"])
@@ -797,8 +815,8 @@ async def resolve_play(
                 PlayProbeFailure(
                     stage="emby",
                     provider=media.kind,
-                    reason="no_match",
-                    detail="Items search miss or disabled",
+                    reason=miss,
+                    detail="Items search timed out" if miss == "timeout" else "Items search miss or disabled",
                     elapsed_ms=elapsed,
                 )
             )
@@ -837,7 +855,7 @@ async def resolve_play(
             trust_env=False,
         )
         try:
-            vod_added = 0
+            seen_urls: set[str] = set()
             for provider in providers[:vod_cap]:
                 remaining = _remaining_seconds(deadline)
                 if remaining < 0.4:
@@ -850,22 +868,20 @@ async def resolve_play(
                         )
                     )
                     break
-                search_timeout = min(provider.timeout_seconds, max(0.5, remaining - 0.2))
+                search_timeout = min(provider.timeout_seconds, remaining, max(0.5, remaining - 0.2))
                 t0 = time.monotonic()
                 try:
-                    candidates = await search_vod_provider(
-                        provider,
-                        active_vod,
-                        code=code,
-                        timeout_seconds=search_timeout,
-                    )
+                    async with asyncio.timeout(search_timeout):
+                        candidates = await search_vod_provider(
+                            provider, active_vod, code=code, timeout_seconds=search_timeout,
+                        )
                 except Exception as exc:  # Isolate flaky upstreams.
                     logger.info("playback: vod provider %s failed", provider.name)
                     failures.append(
                         PlayProbeFailure(
                             stage="vod_search",
                             provider=provider.name,
-                            reason="exception",
+                            reason="timeout" if isinstance(exc, TimeoutError) else "exception",
                             detail=type(exc).__name__,
                             elapsed_ms=int((time.monotonic() - t0) * 1000),
                         )
@@ -882,9 +898,8 @@ async def resolve_play(
                         )
                     )
                     continue
-                seen_urls = {s.url for s in sources if s.kind == "vod_m3u8"}
                 for cand in candidates:
-                    if vod_added >= source_cap:
+                    if len(seen_urls) >= source_cap:
                         break
                     if version_id is not None and cand.version_id != version_id:
                         continue
@@ -907,19 +922,10 @@ async def resolve_play(
                             if provider.m3u8_probe_timeout_seconds is not None
                             else sites.m3u8_probe_timeout_seconds
                         )
-                        probe_timeout = min(
-                            provider_probe,
-                            max(0.4, remaining - 0.1),
+                        probe_timeout = min(provider_probe, remaining, max(0.4, remaining - 0.1))
+                        probe = await _probe_source(
+                            active_vod, cand, timeout=probe_timeout, max_bytes=sites.m3u8_max_bytes,
                         )
-                        if cand.kind == "direct_video":
-                            probe = await probe_video_url(
-                                active_vod, cand.url, timeout_seconds=probe_timeout,
-                            )
-                        else:
-                            probe = await probe_m3u8_url(
-                                active_vod, cand.url, timeout_seconds=probe_timeout,
-                                max_bytes=sites.m3u8_max_bytes,
-                            )
                         if not probe.ok:
                             failures.append(
                                 PlayProbeFailure(
@@ -939,8 +945,7 @@ async def resolve_play(
                     })
                     seen_urls.add(gated.url)
                     sources.append(gated)
-                    vod_added += 1
-                if vod_added >= source_cap:
+                if len(seen_urls) >= source_cap:
                     break
                 if _remaining_seconds(deadline) < 0.3:
                     break

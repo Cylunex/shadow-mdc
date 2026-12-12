@@ -3,9 +3,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy import event
 
 from shadow_mdc.api import app
-from shadow_mdc.db.repository import Repository
+from shadow_mdc.db.models import Work
+from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import ProviderRecord
 from shadow_mdc.enums import ContentFamily, MediaCategory
 from shadow_mdc.media.artwork import ensure_list_thumbnail
@@ -75,6 +77,49 @@ def test_pan_status_helper_without_service() -> None:
     status = pan_status()
     assert status["available"] is False
     assert status["configured"] is False
+
+
+def test_work_magnets_batch_reads_hashes_once_and_preserves_first_entry(tmp_path: Path) -> None:
+    db = Database(f"sqlite:///{tmp_path / 'batch.db'}")
+    db.initialize()
+    statements: list[str] = []
+
+    def capture(connection: object, cursor: object, statement: str, *args: object) -> None:
+        if "work_magnets" in statement:
+            statements.append(statement)
+
+    with db.session() as session:
+        repo = Repository(session)
+        work, other = Work(title="First"), Work(title="Other")
+        session.add_all([work, other])
+        session.flush()
+        batch: list[dict[str, object]] = [
+            {"info_hash": "A" * 40, "uri": "original"},
+            {"info_hash": "B" * 40, "uri": None},
+            {"info_hash": None, "uri": "invalid"},
+            {"info_hash": " " + "b" * 40, "uri": " first ", "provider": "source",
+             "size_bytes": 4096, "files_count": 2, "hd": True},
+            {"info_hash": "B" * 40, "uri": "duplicate"},
+        ]
+        assert repo.save_work_magnets(work, batch[:1], provider="initial") == (1, 0)
+        assert repo.save_work_magnets(other, batch[3:4], provider="other") == (1, 0)
+        batch.extend({"info_hash": f"{i:040x}", "uri": f"item-{i}"} for i in range(80))
+        event.listen(db.engine, "before_cursor_execute", capture)
+        try:
+            assert repo.save_work_magnets(work, batch, provider="fallback") == (81, 4)
+            updated = work.updated_at
+            assert repo.save_work_magnets(work, batch, provider="retry") == (0, len(batch))
+            assert work.updated_at == updated
+        finally:
+            event.remove(db.engine, "before_cursor_execute", capture)
+        assert sum(sql.startswith("SELECT") for sql in statements) == 2
+        assert sum(sql.startswith("INSERT") for sql in statements) == 1
+        rows = {entry.info_hash: entry for entry in repo.list_work_magnets(work.id)}
+        assert len(rows) == 82 and rows["A" * 40].provider == "initial"
+        first = rows["B" * 40]
+        assert first.uri == "first" and first.provider == "source"
+        assert first.size_bytes == 4096 and first.files_count == 2 and first.hd
+        assert rows["0" * 40].provider == "fallback"
 
 
 def test_work_magnet_persistence_and_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

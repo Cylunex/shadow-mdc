@@ -17,9 +17,9 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import and_, or_, select
+from sqlalchemy import Select, and_, or_, select
 from sqlalchemy.dialects.sqlite import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from .catalog_api import build_catalog_router, catalog_credit_names, catalog_text_match
 from .db.models import MediaEmbyBinding, Work, WorkTaxonomy
@@ -64,9 +64,20 @@ class EmbyTarget(BaseModel):
     item_id: str
 
 
+def _card_query(*, detail: bool = False) -> Select[tuple[Work, int | None]]:
+    return (
+        select(Work, WorkTaxonomy.release_year)
+        .outerjoin(WorkTaxonomy, WorkTaxonomy.work_id == Work.id)
+        .options(load_only(
+            Work.id, Work.title, Work.primary_code, Work.actors, Work.release_date,
+            Work.rating_value, Work.rating_max, Work.runtime_seconds,
+            Work.plot if detail else Work.created_at, raiseload=True,
+        ))
+    )
+
 
 def _work_sidecars(session: Session, work_id: str) -> dict[str, LocalSubtitle]:
-    work = session.get(Work, work_id)
+    work = session.get(Work, work_id, options=[load_only(Work.primary_code)])
     if work is None:
         return {}
     files = Repository(session).playback_files(work_id)
@@ -146,9 +157,7 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
         limit: Annotated[int, Query(ge=1, le=100)] = 60,
     ) -> MediaPage:
         query = q.strip()[:200]
-        statement = select(Work, WorkTaxonomy.release_year).outerjoin(
-            WorkTaxonomy, WorkTaxonomy.work_id == Work.id,
-        )
+        statement = _card_query()
         query_hash = hashlib.sha256(query.encode()).hexdigest()
         if cursor:
             try:
@@ -184,11 +193,7 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
     @router.get("/works/{work_id}", response_model=MediaCard)
     def detail(work_id: str, request: Request) -> MediaCard:
         with runtime(request).database.session() as session:
-            row = session.execute(
-                select(Work, WorkTaxonomy.release_year)
-                .outerjoin(WorkTaxonomy, WorkTaxonomy.work_id == Work.id)
-                .where(Work.id == work_id)
-            ).one_or_none()
+            row = session.execute(_card_query(detail=True).where(Work.id == work_id)).one_or_none()
             if row is None:
                 raise HTTPException(404, "work not found")
             work, year = row
@@ -379,7 +384,7 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                     raise
         app = runtime(request)
         with app.database.session() as session:
-            work = session.get(Work, work_id)
+            work = session.get(Work, work_id, options=[load_only(Work.primary_code, Work.title)])
             if work is None:
                 raise HTTPException(404, "work not found")
             code, title = work.primary_code, work.title

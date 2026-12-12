@@ -1,7 +1,8 @@
 import { orderedSources } from "../lib/playbackSources";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { api, appUrl } from "../api";
+import { api } from "../api";
+import { appendCatalogItems, queryCatalog, type CatalogPage } from "../lib/catalogQuery";
 import { CoverImage } from "../components/CoverImage";
 import { InAppPlayer, type PlayerSource } from "../components/InAppPlayer";
 import { OfflineDownloadDialog, offlineDirectoryLabel, offlineTaskLabel } from "../components/OfflineDownloadDialog";
@@ -174,26 +175,14 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
     pageRequest.current = controller;
     setPageError("");
     try {
-      const path = "/api/catalog/works/query";
-      const response = await fetch(appUrl(path) ?? path, {
-        method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
-        body: JSON.stringify({
-          sort: "swipe", seed: orderKey, cursor, limit: 18,
-          status: filter === "local" ? "files" : filter,
-        }),
-      });
-      if (!response.ok) throw new Error("片库读取失败");
-      const result: {
-        items: (Pick<LibraryCard, "id" | "title" | "studio" | "actors" | "has_local_media"> & {
-          code: string | null; poster: string;
-        })[];
-        next_cursor: string | null;
-        total: number;
-      } = await response.json();
+      const result = await queryCatalog<CatalogPage>("works/query", {
+        sort: "swipe", seed: orderKey, cursor, limit: 18,
+        status: filter === "local" ? "files" : filter,
+      }, controller.signal);
       if (controller.signal.aborted) return;
       const added = result.items.map(item => ({ ...item, primary_code: item.code, image_url: item.poster }));
       setPage(previous => ({
-        items: [...new Map([...(cursor ? previous?.items ?? [] : []), ...added].map(item => [item.id, item])).values()],
+        items: appendCatalogItems(cursor ? previous?.items ?? [] : [], added),
         next: result.next_cursor, total: result.total,
       }));
     } catch (error) {

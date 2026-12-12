@@ -2,10 +2,33 @@ import os
 import re
 import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
+VIDEO_EXTENSIONS = frozenset(
+    {
+        ".3gp",
+        ".avi",
+        ".f4v",
+        ".flv",
+        ".iso",
+        ".m2ts",
+        ".m4v",
+        ".mkv",
+        ".mov",
+        ".mp4",
+        ".mpeg",
+        ".mpg",
+        ".rm",
+        ".rmvb",
+        ".ts",
+        ".vob",
+        ".webm",
+        ".wmv",
+    }
+)
+MEDIA_EXTENSIONS = VIDEO_EXTENSIONS | {".strm"}
 SUBTITLE_EXTENSIONS = frozenset({".srt", ".ass", ".ssa", ".vtt", ".sub"})
 
 _EXPLICIT_PART = re.compile(r"(?i)(?:^|[-_. ])(?:cd|part|pt)0*(?P<number>[1-9]\d*)$")
@@ -77,7 +100,7 @@ def media_stem_is_ambiguous(siblings: Sequence[Path], stem: str) -> bool:
     folded = _fold_name(stem)
     matches = sum(
         1 for peer in siblings
-        if peer.suffix.casefold() in _VIDEO_NAME_SUFFIXES
+        if peer.suffix.casefold() in MEDIA_EXTENSIONS
         and _fold_name(peer.stem) == folded
         and (peer.is_symlink() or peer.is_file())
     )
@@ -93,7 +116,7 @@ def subtitle_satisfies_chinese_backfill(
         return False
     # Film.en.zh.srt belongs to Film.en when Film and Film.en coexist.
     return not any(
-        peer.suffix.casefold() in _VIDEO_NAME_SUFFIXES
+        peer.suffix.casefold() in MEDIA_EXTENSIONS
         and len(_fold_name(peer.stem)) > len(_fold_name(stem))
         and subtitle_matches_stem(subtitle, peer.stem)
         and (peer.is_symlink() or peer.is_file())
@@ -163,7 +186,7 @@ def pair_subtitles(media: Sequence[Path], code: str | None) -> dict[Path, tuple[
                 for entry in entries:
                     path = folder / entry.name
                     ext = path.suffix.casefold()
-                    if ext in _VIDEO_NAME_SUFFIXES and (entry.is_symlink() or entry.is_file()):
+                    if ext in MEDIA_EXTENSIONS and (entry.is_symlink() or entry.is_file()):
                         videos.add(path)
                     elif ext in SUBTITLE_EXTENSIONS and entry.is_file(follow_symlinks=False):
                         candidates.append(path)
@@ -255,29 +278,6 @@ _GENERIC_SIDECAR_STEMS = frozenset(
         "folder",
     }
 )
-_VIDEO_NAME_SUFFIXES = frozenset(
-    {
-        ".3gp",
-        ".avi",
-        ".f4v",
-        ".flv",
-        ".iso",
-        ".m2ts",
-        ".m4v",
-        ".mkv",
-        ".mov",
-        ".mp4",
-        ".mpeg",
-        ".mpg",
-        ".rm",
-        ".rmvb",
-        ".ts",
-        ".vob",
-        ".webm",
-        ".wmv",
-        ".strm",
-    }
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,7 +363,7 @@ def directory_volume_merge_code(
             continue
         name = Path(raw_name).name
         suffix = Path(name).suffix.casefold()
-        file_stem = Path(name).stem if suffix in _VIDEO_NAME_SUFFIXES or suffix == "" else name
+        file_stem = Path(name).stem if suffix in MEDIA_EXTENSIONS or suffix == "" else name
         volume = parse_letter_volume(file_stem)
         if volume is None:
             return None
@@ -448,13 +448,17 @@ class SidecarDirectory:
     shared: bool = False
     volume_code: str | None = None
     duplicate_stems: frozenset[str] = frozenset()
-    filenames: frozenset[str] = frozenset()
+    filenames: Mapping[str, str | None] = field(default_factory=dict)
 
     @classmethod
     def from_names(
         cls, directory: Path, media: Sequence[str], sidecars: Sequence[str], *, linked_media: bool = False,
     ) -> "SidecarDirectory":
-        filenames = frozenset(_fold_name(name) for name in sidecars)
+        filenames: dict[str, str | None] = {}
+        for name in sidecars:
+            key = _fold_name(name)
+            if filenames.setdefault(key, name) != name:
+                filenames[key] = None
         if len(media) <= 1:
             return cls(complete=True, shared=not linked_media, filenames=filenames)
         metadata = [name for name in sidecars if name.casefold().endswith((".nfo", ".txt"))]
@@ -477,7 +481,7 @@ class SidecarDirectory:
             with os.scandir(directory) as entries:
                 for entry in entries:
                     suffix = Path(entry.name).suffix.casefold()
-                    if suffix in _VIDEO_NAME_SUFFIXES and (
+                    if suffix in MEDIA_EXTENSIONS and (
                         entry.is_symlink() or entry.is_file(follow_symlinks=False)
                     ):
                         media.append(entry.name)
@@ -488,8 +492,19 @@ class SidecarDirectory:
             return cls()
         return cls.from_names(directory, media, sidecars, linked_media=linked_media)
 
-    def has_file(self, path: Path) -> bool:
-        return _fold_name(path.name) in self.filenames and path.is_file()
+    def first_file(self, directory: Path, candidates: Iterable[str]) -> Path | None:
+        """Use the spelling on disk. An ambiguous specific name vetoes generic fallbacks."""
+        for name in candidates:
+            key = _fold_name(name)
+            if key not in self.filenames:
+                continue
+            actual = self.filenames[key]
+            if actual is None:
+                return None
+            path = directory / actual
+            if path.is_file():
+                return path
+        return None
 
     def owns_stem(self, stem: str) -> bool:
         key = _fold_name(stem)

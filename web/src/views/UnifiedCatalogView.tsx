@@ -2,12 +2,12 @@ import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { api, appUrl } from "../api";
+import { appendCatalogItems, queryCatalog, type CatalogCard as Card, type CatalogPage } from "../lib/catalogQuery";
 import { applyCatalogFiltersToUrl, EMPTY_CATALOG_FILTERS, filtersSchema, metadataGapNames, readCatalogFilters, type Filters } from "../lib/catalogFilters";
 import {
   CatalogPeopleEditor, PersonPicker, catalogRequest,
   usePeopleCards, usePersonLabels, type ManagedPerson
 } from "./CatalogManagement";
-import { workSchema } from "../model";
 import { CatalogSearch, LibraryInput, QuickFilters, useLibraryLayout } from "./CatalogToolbar";
 import { Icon } from "../components/Icon";
 import { workPositions } from "../components/playbackProgress";
@@ -24,7 +24,6 @@ import { TaxonomyEditor } from "./TaxonomyEditor";
 import { DURATION_OPTIONS, EMPTY_DURATION, durationLabel, durationOption } from "../lib/catalogDuration";
 import { effectiveAvailability, effectiveWanted, mediaAvailabilitySchema, mediaCategoryNames } from "../lib/catalogTypes";
 
-type Card = { id: string; title: string; year: number | null; duration_ms?: number | null; actors: string[]; tags: string[]; poster: string; studio: string | null; code?: string | null; category?: string; release_date?: string | null; has_local_media?: boolean; rating_value?: number | null; rating_max?: number | null; javranking_rank?: number | null; javranking_score?: number | null };
 type Person = ManagedPerson;
 type Facet = { id: string; name: string; count: number; role: string; aliases?: string[]; group?: string; parent_id?: string | null; redirect_ids?: string[] };
 export type { Filters } from "../lib/catalogFilters";
@@ -32,13 +31,18 @@ export type CatalogFeedStart = { filters: Filters; items: Card[]; nextCursor: st
 const MetadataGapFilter = lazy(() => import("./MetadataGapFilter"));
 const CatalogTools = lazy(() => import("./CatalogTools"));
 const empty = EMPTY_CATALOG_FILTERS;
-// URLs omit cleared controls. Use the query API's defaults and schema order for both snapshots.
-function snapshotScope(filters: Filters): string {
-  return JSON.stringify(filtersSchema.parse({
+// A cursor depends on all filter fields, including inactive ones omitted by the URL.
+// Send and remember the same defaults so returning from details can resume the next page.
+function workQueryFilters(filters: Filters): Filters {
+  return filtersSchema.parse({
     ...filters, category: filters.category ?? "all", collection: filters.collection ?? "",
     actor_name: filters.actor_name ?? "", studio_name: filters.studio_name ?? "",
     series_name: filters.series_name ?? "", organization_role: filters.organization_role ?? "",
-  }));
+    tags_all: filters.tags.length > 0 && filters.tags_all,
+    actors_all: filters.actors.length > 0 && filters.actors_all,
+    seed: filters.sort === "random" ? filters.seed : undefined,
+    missing_metadata: filters.missing_metadata ?? undefined,
+  });
 }
 const savedFiltersSchema = z.array(z.object({ name: z.string(), filters: filtersSchema }));
 
@@ -47,13 +51,10 @@ const actorBrowsingSchema = z.object({
   page: z.number().int().min(1), pageSize: z.union([z.literal(24), z.literal(48), z.literal(96)]),
 });
 const actorDefaults: z.infer<typeof actorBrowsingSchema> = { search: "", sort: "works", followed: false, page: 1, pageSize: 48 };
-async function request<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(appUrl("/api/catalog/" + path)!, { signal, ...(body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) });
-  if (!response.ok) throw new Error("读取失败（" + response.status + "）");
-  return response.json() as Promise<T>;
-}
+
 export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPersonRef, onStartFeed, refresh = 0 }: { mode: "works" | "actors"; initialPersonRef?: string; refresh?: number; onStartFeed?: (state: CatalogFeedStart) => void; onOpenWork: (id: string) => void; onOpenActor: (id: string) => void }) {
   const [filters, setFilters] = useState<Filters>(() => readCatalogFilters(window.location.search));
+  const workFilters = useMemo(() => workQueryFilters(filters), [filters]);
   const workRequest = useRef<AbortController | null>(null);
   const initialFilters = useRef(filters);
   const loadedFilters = useRef<Filters | null>(null);
@@ -96,7 +97,6 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
     },
     onPageSizeChange: (pageSize: number) => setActorBrowsing(previous => ({ ...previous, page: 1, pageSize: pageSize as 24 | 48 | 96 })),
   };
-  const actorNames = usePersonLabels(filters.actors);
   const [selectedPerson, setSelectedPerson] = useState<Person | null>(null);
   const [saved, setSaved] = useState<{ name: string; filters: Filters }[]>(() => {
     try { return savedFiltersSchema.parse(JSON.parse(localStorage.getItem("mdc:saved-filters") ?? "[]")); } catch { return []; }
@@ -128,13 +128,11 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
   const { layout, picker } = useLibraryLayout();
   const [positions] = useState(workPositions);
   const wantedIds = useMemo(() => new Set(actions.prefs?.want_list), [actions.prefs?.want_list]);
-  const cards = useMemo(() => rows.map(row => workSchema.parse({
-      ...row, family: "", category: row.category ?? "Other", created_at: "", updated_at: "",
-      primary_code: row.code, image_url: row.poster,
-      runtime_seconds: row.duration_ms ? row.duration_ms / 1000 : null,
-      release_date: row.release_date ?? (row.year ? String(row.year) : null),
-    })), [rows]);
   const showingWorks = mode !== "actors" || Boolean(initialPersonRef);
+  const waitingForPerson = Boolean(initialPersonRef && initialPersonRef !== resolvedRef);
+  const actorChips = showingWorks && !waitingForPerson
+    ? filters.actors.filter(id => id !== selectedPerson?.id) : [];
+  const actorNames = usePersonLabels(actorChips);
   const categoryQuery = useQuery({ ...resources.categories(), enabled: showingWorks &&
     (filters.tags.length > 0 || filters.exclude_tags.length > 0) }, queryClient);
   function tagLabel(id: string) {
@@ -196,7 +194,6 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
   }, [initialPersonRef]);
-  const waitingForPerson = Boolean(initialPersonRef && initialPersonRef !== resolvedRef);
   useEffect(() => {
     if (waitingForPerson || !showingWorks) { setLoading(false); return; }
     const controller = new AbortController();
@@ -209,7 +206,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
     if ((filters === initialFilters.current || !loadedFilters.current) && !filters.missing_metadata) {
       try { snapshot = JSON.parse(sessionStorage.getItem("mdc:catalog-return") ?? "null"); } catch { /* Optional cache. */ }
     }
-    if (snapshot && Array.isArray(snapshot.rows) && Date.now() - snapshot.at < 300000 && snapshot.scope === snapshotScope(filters)) {
+    if (snapshot && Array.isArray(snapshot.rows) && Date.now() - snapshot.at < 300000 && snapshot.scope === JSON.stringify(workFilters)) {
       loadedFilters.current = filters;
       setRows(snapshot.rows); setCursor(snapshot.cursor); setTotal(snapshot.total); setLoading(false);
       const position = snapshot.scroll;
@@ -221,7 +218,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
       setRows([]); setCursor(null); setTotal(0);
     }
     function loadWorks() {
-      request<{ items: Card[]; next_cursor: string | null; total: number }>("works/query", filters, signal)
+      queryCatalog<CatalogPage>("works/query", workFilters, signal)
         .then(page => {
           if (signal.aborted) return;
           loadedFilters.current = filters;
@@ -235,7 +232,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
     }
     const timer = setTimeout(loadWorks, 180);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [filters, revision, refresh, waitingForPerson, showingWorks, workRetry]);
+  }, [filters, workFilters, revision, refresh, waitingForPerson, showingWorks, workRetry]);
   const needFacets = showFilters || showTags || ([...CLASSIFICATION_KEYS, "organizations", "series",
     "labels", "platforms", "genres", "subtitle_languages"] as const).some(field => filters[field].length > 0);
   useEffect(() => {
@@ -244,7 +241,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
     setFacetError("");
     setLoadingFacets(true);
     const load = () => {
-      void request<Record<string, Facet[]>>("facets", filters, controller.signal)
+      void queryCatalog<Record<string, Facet[]>>("facets", filters, controller.signal)
         .then(values => { if (!controller.signal.aborted) setFacets(values); })
         .catch(e => { if (!controller.signal.aborted) setFacetError("分类统计读取失败 · " + String(e)); })
         .finally(() => { if (!controller.signal.aborted) setLoadingFacets(false); });
@@ -264,9 +261,9 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
     loadingMore.current = true;
     setLoading(true); setWorkError(""); setAppendFailed(true);
     try {
-      const page = await request<{ items: Card[]; next_cursor: string | null }>("works/query", { ...filters, cursor }, signal);
+      const page = await queryCatalog<CatalogPage>("works/query", { ...workFilters, cursor }, signal);
       if (signal.aborted) return;
-      setRows(previous => [...new Map([...previous, ...page.items].map(row => [row.id, row])).values()]);
+      setRows(previous => appendCatalogItems(previous, page.items));
       setCursor(page.next_cursor);
     } catch (e) { if (!signal.aborted) setWorkError(String(e)); }
     finally { loadingMore.current = false; if (!signal.aborted) setLoading(false); }
@@ -275,7 +272,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
     if (!hasCurrentRows) return;
     try {
       sessionStorage.setItem("mdc:catalog-return", JSON.stringify({
-        scope: snapshotScope(filters), filterByWant: wanted !== undefined,
+        scope: JSON.stringify(workFilters), filterByWant: wanted !== undefined,
         rows, cursor, total, scroll: window.scrollY, at: Date.now(),
       }));
     } catch { /* Navigation remains available without storage. */ }
@@ -287,7 +284,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
   function startFeed(index: number) {
     if (!onStartFeed || !hasCurrentRows || loading || !rows[index]) return;
     rememberList();
-    onStartFeed({ filters, items: rows, nextCursor: cursor, index });
+    onStartFeed({ filters: workFilters, items: rows, nextCursor: cursor, index });
   }
   function save() {
     if (!saveName.trim()) return;
@@ -458,7 +455,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
       {availability !== "all" && <button type="button" className="active-filter-chip" onClick={() => patch({ status: "all", availability: "all", wanted })}>{({ emby: "已关联 Emby", files: "有关联文件", metadata: "仅资料", undownloaded: "无关联文件" })[availability]} ×</button>}
       {wanted !== undefined && <button type="button" className="active-filter-chip" onClick={() => patch({ status: "all", availability, wanted: undefined })}>{wanted ? "想看" : "未标记想看"} ×</button>}
       {filters.exclude_tags.map(id => <button type="button" className="active-filter-chip" key={id}
-      onClick={() => patch({ exclude_tags: filters.exclude_tags.filter(t => t !== id) })}>排除 {tagLabel(id)} ×</button>)}{filters.actors.filter(id => id !== selectedPerson?.id).map(id => <button type="button" className="active-filter-chip" key={id} onClick={() => patch({ actors: filters.actors.filter(a => a !== id) })}>{actorNames?.[id] ?? id} ×</button>)}
+      onClick={() => patch({ exclude_tags: filters.exclude_tags.filter(t => t !== id) })}>排除 {tagLabel(id)} ×</button>)}{actorChips.map(id => <button type="button" className="active-filter-chip" key={id} onClick={() => patch({ actors: filters.actors.filter(a => a !== id) })}>{actorNames?.[id] ?? id} ×</button>)}
       </div>
       <button type="button" className="clear-chips" onClick={() => reset(true)}>清空筛选</button>
     </div>
@@ -509,13 +506,13 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
       aria-label="作品列表" aria-busy={loading || (!hasCurrentRows && !workError)}>
       {loading && !rows.length && Array.from({ length: 8 }, (_, index) =>
         <div key={index} className="work-placeholder" aria-hidden="true"><i /><span /></div>)}
-      {cards.map((work, index) => <WorkCard key={work.id}
-        work={wantedIds.has(work.id) ? { ...work, want_list: true } : work} position={positions.get(work.id)}
+      {rows.map((row, index) => <WorkCard key={row.id}
+        row={row} wanted={wantedIds.has(row.id)} position={positions.get(row.id)}
         onSelect={openWork} onPlay={onStartFeed && hasCurrentRows && !loading ? () => startFeed(index) : undefined}
         busy={actions.busy} onToggleWant={actions.toggleWant}
         onRefresh={actions.refreshWork} onFilterCast={name => patch({ actor_name: name })}
         onFilterStudio={name => patch({ studio_name: name })}
-        actions={<button type="button" className="ghost" onClick={() => setEditing(rows[index] ?? null)}>编辑分类</button>} />)}
+        actions={<button type="button" className="ghost" onClick={() => setEditing(row)}>编辑分类</button>} />)}
     </div>
     {editing && <TaxonomyEditor key={editing.id} work={editing} onClose={() => setEditing(null)} onSaved={() => {
       try { sessionStorage.removeItem("mdc:catalog-return"); } catch { /* Optional cache. */ }

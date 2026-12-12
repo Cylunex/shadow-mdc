@@ -15,6 +15,7 @@ vi.mock("./api", () => ({ appUrl: (path: string) => path, api: {
   swipeFeed: vi.fn(async () => ({ items: [], hasMore: false })), swipeSites: vi.fn(async () => []),
 } }));
 vi.mock("./panels", () => ({ Inbox: () => null }));
+vi.mock("./components/TaskCenter", () => ({ TaskCenter: () => null }));
 vi.mock("./views/WorkDetailView", () => ({ WorkDetailView: (
   { workId, onOpenWork }: { workId: string; onOpenWork: (id: string) => void }
 ) => {
@@ -206,12 +207,23 @@ describe("page load request budget", () => {
     expect(container.querySelector(".actor-grid")?.textContent).toContain("Second");
     await act(async () => container.querySelector<HTMLButtonElement>(".actor-card")!.click());
     expect(container.textContent).toContain("Full biography");
+    expect(fetch.mock.calls.some(([url]) => url.includes("/people-cards?id="))).toBe(false);
     expect(window.location.search).toBe("?view=actors&actor=Second");
     await act(async () => [...container.querySelectorAll("button")]
       .find(button => button.textContent === "返回演员库")!.click());
     expect(window.location.search).toBe("?view=actors");
     expect(container.querySelector(".actor-grid")?.textContent).toContain("Second");
     expect(container.querySelector('.catalog-pagination [aria-current="page"]')?.textContent).toBe("2");
+  });
+
+  it("only loads the actor directory used by inbox suggestions", async () => {
+    window.history.replaceState({}, "", "/?view=tasks");
+    vi.mocked(api.assets).mockResolvedValue([]);
+    await act(async () => root.render(<App />));
+    expect(api.nonJavActors).not.toHaveBeenCalled();
+    await act(async () => [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "待确认")!.click());
+    expect(api.nonJavActors).toHaveBeenCalledOnce();
+    expect(api.actors).not.toHaveBeenCalled();
   });
 
   it("opens categories as a separate list and applies the chosen tag to works", async () => {
@@ -242,7 +254,8 @@ describe("page load request budget", () => {
     vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
     window.history.replaceState({}, "", "/?view=swipe");
     await act(async () => root.render(<App />));
-    await vi.waitFor(() => expect(container.textContent).toContain("改用本库"));
+    await act(async () => { await import("./views/SwipeFeedView"); });
+    expect(container.textContent).toContain("改用本库");
     const pages = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/works/query"));
     expect(pages()).toHaveLength(0);
     await act(async () => [...container.querySelectorAll("button")]

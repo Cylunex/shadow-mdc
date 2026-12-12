@@ -402,7 +402,7 @@ class PanOfflineTask(Base):
     # OpenList task id (tid) for /api/task/offline_download polling.
     remote_task_id: Mapped[str | None] = mapped_column(String(64))
     # Durable magnet-failover checkpoint (attempts / current_hash / stalled / exhausted).
-    recovery_json: Mapped[dict | None] = mapped_column(JSON)
+    recovery_json: Mapped[dict[str, object] | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 

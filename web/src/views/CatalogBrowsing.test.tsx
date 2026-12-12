@@ -3,7 +3,7 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../api";
-import { libraryPrefsSchema } from "../model";
+import { libraryPrefsSchema, workSchema } from "../model";
 import { queryClient } from "../query/client";
 import { memoryStorage } from "../test/storage";
 import { EMPTY_CATALOG_FILTERS, invalidateWantedReturn, readCatalogFilters } from "../lib/catalogFilters";
@@ -283,7 +283,8 @@ it("shows a Chinese raw tag while the dictionary loads and queries by its unchan
   expect(JSON.parse(String(query[1]?.body))).toMatchObject({ tags: [id], exclude_tags: [id] });
 });
 
-it("opens a metadata gap from its count and clears it from the work list", async () => {
+it("reads gap counts without refetching the tag dictionary and clears a selected gap", async () => {
+  window.history.replaceState({}, "", "/?tag=tag-1");
   vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(
     url.endsWith("/metadata-gaps") ? [{ id: "cover", name: "缺封面记录", count: 3 }]
       : url.endsWith("/facets") ? {}
@@ -291,10 +292,10 @@ it("opens a metadata gap from its count and clears it from the work list", async
   ))));
   await act(async () => root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />));
   await act(async () => button("分类与筛选").click());
-  await vi.waitFor(async () => {
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
-    expect(container.querySelector('[aria-label="资料待补"]')?.textContent).toContain("缺封面记录 · 3");
-  });
+  await act(async () => { await import("./MetadataGapFilter"); });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 210)); });
+  expect(container.querySelector('[aria-label="资料待补"]')?.textContent).toContain("缺封面记录 · 3");
+  expect(api.categories).toHaveBeenCalledOnce();
   await change("资料待补", "cover");
   expect(readCatalogFilters(window.location.search).missing_metadata).toBe("cover");
   await act(async () => button("缺封面记录 ×").click());
@@ -477,6 +478,16 @@ it("remembers the layout and shows the last position without fetching again", as
   expect(container.querySelector(".work-grid")?.getAttribute("data-layout")).toBe("list");
 });
 
+it("does not parse existing cards again when appending another page", async () => {
+  mockTwoPages();
+  const parse = vi.spyOn(workSchema, "parse");
+  await act(async () => renderLibrary());
+  parse.mockClear();
+  await act(async () => button("加载下一页").click());
+  expect(parse.mock.calls.map(([input]) => (input as { id: string }).id)).toEqual(["b"]);
+  expect(container.querySelectorAll(".work-tile")).toHaveLength(2);
+});
+
 it("starts a feed at the selected card without opening details, including via the action menu", async () => {
   mockTwoPages();
   const feed = vi.fn(), open = vi.fn();
@@ -537,6 +548,23 @@ it("restores the appended sequence after clearing a cast filter and changing the
   await act(async () => renderLibrary());
   expect(container.querySelectorAll(".work-tile")).toHaveLength(2);
   expect(fetch).toHaveBeenCalledTimes(count);
+});
+
+it("keeps the cursor scope after removing the last AND tag and returning from details", async () => {
+  window.history.replaceState({}, "", "/?tag=tag-1");
+  const fetch = mockTwoPages();
+  await act(async () => renderLibrary());
+  await act(async () => button("分类 1 ×").click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 210)); });
+  expect(window.location.search).toBe("");
+  const cleared = JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body));
+  await act(async () => button("Title a").click());
+  await act(async () => root.render(null));
+  await act(async () => renderLibrary());
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await act(async () => button("加载下一页").click());
+  expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toEqual({ ...cleared, cursor: "next" });
+  expect(container.querySelectorAll(".work-tile")).toHaveLength(2);
 });
 
 it("expires a saved watchlist result when preference changes in another view", async () => {

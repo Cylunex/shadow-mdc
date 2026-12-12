@@ -15,6 +15,30 @@ from shadow_mdc.media.parts import SidecarDirectory
 from shadow_mdc.services.scanner import Scanner
 
 
+def test_specific_sidecars_use_the_names_returned_by_the_directory(tmp_path: Path) -> None:
+    media = tmp_path / "Café.strm"
+    nfo = tmp_path / "CAFE\u0301.NFO"
+    poster = tmp_path / "café-Poster.JPG"
+    for path in (media, nfo, poster, tmp_path / "movie.nfo", tmp_path / "poster.jpg"):
+        path.touch()
+    layout = SidecarDirectory.inspect(tmp_path)
+    assert resolve_sidecar_nfo(media, layout) == nfo
+    assert sibling_artwork_paths(media, layout) == {"poster": poster}
+
+
+def test_ambiguous_folded_sidecars_do_not_fall_back_to_generic_metadata(tmp_path: Path) -> None:
+    media = tmp_path / "Film.strm"
+    (tmp_path / "movie.nfo").touch()
+    (tmp_path / "poster.jpg").touch()
+    # Supply a case-sensitive listing even on a case-insensitive test volume.
+    layout = SidecarDirectory.from_names(
+        tmp_path, [media.name],
+        ["FILM.nfo", "film.NFO", "movie.nfo", "Film-Poster.JPG", "film-poster.jpg", "poster.jpg"],
+    )
+    assert resolve_sidecar_nfo(media, layout) is None
+    assert sibling_artwork_paths(media, layout) == {}
+
+
 def test_flat_scan_only_reads_owned_nfo_and_artwork(tmp_path: Path) -> None:
     folder = tmp_path / "media"
     folder.mkdir()

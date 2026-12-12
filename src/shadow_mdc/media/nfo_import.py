@@ -189,26 +189,26 @@ def resolve_sidecar_nfo(media_path: Path, layout: SidecarDirectory | None = None
 
     layout = layout or SidecarDirectory.inspect(media_path.parent)
     stem = media_path.stem
-    candidates: list[Path] = []
+    candidates: list[str] = []
     if layout.owns_stem(stem):
-        candidates.append(media_path.with_suffix(".nfo"))
+        candidates.append(f"{stem}.nfo")
     if layout.shared:
         if base := layout.part_stem(stem):
-            candidates.append(media_path.with_name(f"{base}.nfo"))
-        candidates.append(media_path.parent / "movie.nfo")
-    return next((path for path in candidates if layout.has_file(path)), None)
+            candidates.append(f"{base}.nfo")
+        candidates.append("movie.nfo")
+    return layout.first_file(media_path.parent, candidates)
 
 
 def sibling_artwork_paths(media_path: Path, layout: SidecarDirectory | None = None) -> dict[str, Path]:
     layout = layout or SidecarDirectory.inspect(media_path.parent)
     found: dict[str, Path] = {}
+    owns_stem = layout.owns_stem(media_path.stem)
     for kind in ("poster", "fanart"):
-        stems = [f"{media_path.stem}-{kind}"] if layout.owns_stem(media_path.stem) else []
+        stems = [f"{media_path.stem}-{kind}"] if owns_stem else []
         if layout.shared:
             stems.append(kind)
-        paths = (media_path.with_name(f"{stem}.{ext}") for stem in stems
-                 for ext in ("jpg", "jpeg", "png", "webp", "gif"))
-        if (path := next((path for path in paths if layout.has_file(path)), None)) is not None:
+        names = (f"{stem}.{ext}" for stem in stems for ext in ("jpg", "jpeg", "png", "webp", "gif"))
+        if (path := layout.first_file(media_path.parent, names)) is not None:
             found[kind] = path
     return found
 
@@ -308,7 +308,9 @@ def parse_movie_nfo(path: Path, *, allow_wrapper: bool = False) -> ParsedNfo:
         runtime_seconds=_runtime_seconds(_text(root, "runtime")),
         actors=actors,
         details=NfoDetails(series=series, cast=cast),
-        directors=tuple(dict.fromkeys(value for node in root.findall("director") if (value := (node.text or "").strip()))),
+        directors=tuple(dict.fromkeys(
+            value for node in root.findall("director") if (value := (node.text or "").strip())
+        )),
         tags=tags,
         unique_ids=unique_ids,
         locked_fields=locked,
@@ -339,7 +341,8 @@ def safe_actor_thumb(value: str | None) -> str | None:
         return None
     portable = value.replace("\\", "/")
     path = PurePosixPath(unquote(portable))
-    if path.is_absolute() or ".." in path.parts or not path.name or parsed.netloc or parsed.query or parsed.fragment:
+    if (path.is_absolute() or ".." in path.parts or not path.name
+            or parsed.netloc or parsed.query or parsed.fragment):
         return None
     return portable
 

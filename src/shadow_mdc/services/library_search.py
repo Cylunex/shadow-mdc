@@ -41,7 +41,7 @@ def _prepare_query(query: str) -> _PreparedQuery | None:
         needle=needle,
         q_code=normalize_code(query).lower(),
         q_key=to_comparison_key(query).lower(),
-        is_codeish=bool(_CODEISH.match(query.strip())),
+        is_codeish=bool(_CODEISH.match(needle)),
     )
 
 
@@ -65,27 +65,26 @@ def _score_prepared_work_fields(
     code_norm = normalize_code(code).lower() if code else ""
     code_key = to_comparison_key(code).lower() if code else ""
 
+    # All code matches outrank every text field. Check a normalized prefix
+    # before containment so a separator cannot turn a prefix into a weaker hit.
+    if code_norm and q_code and (code_norm == q_code or (code_key and code_key == q_key)):
+        return RankedHit(work_id, 100.0, "code_exact")
+    if code_norm and q_code and code_norm.startswith(q_code):
+        return RankedHit(work_id, 92.0, "code_prefix")
+    if prepared.is_codeish and q_key and code_key.startswith(q_key):
+        return RankedHit(work_id, 88.0, "code_prefix")
+    if q_key and q_key in code_key:
+        return RankedHit(work_id, 84.0, "code_contains")
+
     best = 0.0
     reason = ""
-
-    if code_norm and q_code and (code_norm == q_code or (code_key and code_key == q_key)):
-        best, reason = 100.0, "code_exact"
-    elif code_norm and q_code and code_norm.startswith(q_code):
-        best, reason = 92.0, "code_prefix"
-    elif code_key and q_key and q_key in code_key:
-        best, reason = 84.0, "code_contains"
-    elif prepared.is_codeish and code_key and q_key and code_key.startswith(q_key):
-        best, reason = 88.0, "code_prefix"
-
     title_l = (title or "").lower()
     original_l = (original_title or "").lower()
     if needle == title_l or (original_l and needle == original_l):
-        if best < 75:
-            best, reason = 75.0, "title_exact"
-    elif title_l.startswith(needle) or (original_l and original_l.startswith(needle)):
-        if best < 65:
-            best, reason = 65.0, "title_prefix"
-    elif best < 48 and (needle in title_l or (original_l and needle in original_l)):
+        return RankedHit(work_id, 75.0, "title_exact")
+    if title_l.startswith(needle) or (original_l and original_l.startswith(needle)):
+        best, reason = 65.0, "title_prefix"
+    elif needle in title_l or needle in original_l:
         best, reason = 48.0, "title_contains"
 
     for actor in actors or ():
@@ -93,30 +92,20 @@ def _score_prepared_work_fields(
         if not name:
             continue
         if name == needle:
-            if best < 70:
-                best, reason = 70.0, "actor_exact"
-            break
+            return RankedHit(work_id, 70.0, "actor_exact")
         if best < 52 and (needle in name or (len(name) >= 2 and name in needle)):
             best, reason = 52.0, "actor_contains"
 
-    studio_l = (studio or "").lower()
-    if studio_l and needle in studio_l and best < 36:
-        best, reason = 36.0, "studio"
-
-    series_l = (series or "").lower()
-    if series_l and needle in series_l and best < 34:
-        best, reason = 34.0, "series"
-
+    if best:
+        return RankedHit(work_id, best, reason)
+    if needle in (studio or "").lower():
+        return RankedHit(work_id, 36.0, "studio")
+    if needle in (series or "").lower():
+        return RankedHit(work_id, 34.0, "series")
     for tag in tags or ():
-        tag_l = str(tag).strip().lower()
-        if tag_l and (needle == tag_l or needle in tag_l):
-            if best < 30:
-                best, reason = 30.0, "tag"
-            break
-
-    if best <= 0:
-        return None
-    return RankedHit(work_id=work_id, score=best, reason=reason)
+        if needle in str(tag).lower():
+            return RankedHit(work_id, 30.0, "tag")
+    return None
 
 
 def score_work_fields(
@@ -136,9 +125,9 @@ def score_work_fields(
     Ranking (higher is better):
     - exact / comparison-key code match
     - code prefix
-    - exact actor name
-    - title prefix / contains
-    - actor / studio / series / tag contains
+    - exact title, then exact actor name
+    - title prefix, then actor / title contains
+    - studio / series / tag contains
     """
 
     prepared = _prepare_query(query)

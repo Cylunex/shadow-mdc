@@ -1,20 +1,19 @@
 import { CoverImage } from "./CoverImage";
-import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { copyToClipboard } from "../lib/clipboard";
 import { mediaUrl } from "../lib/mediaUrl";
-import type { Work } from "../model";
+import type { CatalogCard } from "../lib/catalogQuery";
+import { workSchema, type Work } from "../model";
 import { ActionMenu } from "./ActionMenu";
 import { Icon } from "./Icon";
 import { playbackTime, type WorkPosition } from "./playbackProgress";
 
 type Props = {
-  work: Work;
+  row: CatalogCard;
+  wanted: boolean;
   actions?: ReactNode;
   position?: WorkPosition;
-  selected?: boolean;
   busy?: string | null;
-  /** Client search match score (0–100); shown when searching. */
-  matchScore?: number;
   onPlay?: () => void;
   onSelect: (workId: string) => void;
   onRefresh?: (work: Work) => void;
@@ -23,21 +22,12 @@ type Props = {
   onFilterCast?: (name: string) => void;
 };
 
-function matchRankLabel(score: number): string {
-  if (score >= 90) return "番号命中";
-  if (score >= 70) return "精确匹配";
-  if (score >= 50) return "高相关";
-  if (score >= 35) return "相关";
-  return "弱相关";
-}
-
 export const WorkCard = memo(function WorkCard({
-  work,
+  row,
+  wanted,
   actions,
   position,
-  selected,
   busy,
-  matchScore,
   onPlay,
   onSelect,
   onRefresh,
@@ -45,8 +35,14 @@ export const WorkCard = memo(function WorkCard({
   onFilterStudio,
   onFilterCast
 }: Props) {
+  // Appending a page keeps the existing row objects and their parsed card data.
+  const work = useMemo(() => workSchema.parse({
+    ...row, family: "", category: row.category ?? "Other", created_at: "", updated_at: "",
+    primary_code: row.code, image_url: row.poster, want_list: wanted,
+    runtime_seconds: row.duration_ms ? row.duration_ms / 1000 : null,
+    release_date: row.release_date ?? (row.year ? String(row.year) : null),
+  }), [row, wanted]);
   const thumb = mediaUrl(work.image_url);
-  const showRank = matchScore != null && matchScore > 0;
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
   useEffect(() => () => {
@@ -63,7 +59,7 @@ export const WorkCard = memo(function WorkCard({
   }
   return (
     <article
-      className={selected ? "work work-tile selected" : "work work-tile"}
+      className="work work-tile"
       onClick={() => onSelect(work.id)}
     >
       <div className="poster">
@@ -112,11 +108,6 @@ export const WorkCard = memo(function WorkCard({
         )}
         {work.javranking_rank == null && work.javranking_score != null &&
           <span className="cover-rank-badge" title="JavRanking 热度分">{Math.round(work.javranking_score).toLocaleString("en-US")} 分</span>}
-        {showRank && (
-          <span className="match-rank-badge" title={`匹配分 ${matchScore}`}>
-            {matchRankLabel(matchScore)} · {matchScore}
-          </span>
-        )}
       </div>
       <div className="work-body">
         {(actions || (work.primary_code && onRefresh)) && <ActionMenu label={`管理 ${work.primary_code || work.title}`}>

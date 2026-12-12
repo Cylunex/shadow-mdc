@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from itertools import batched
 from typing import cast
 from uuid import uuid4
 
@@ -85,24 +86,35 @@ def import_people(session: Session, documents: list[PersonDocument]) -> None:
     """Each old reference owns an immutable identity, including zero-work people."""
     if not documents:
         return
+    session.flush()
     references = {ref: person_id for ref, person_id in session.execute(text("""
         SELECT ref, person_id FROM catalog_person_references
         WHERE ref IN (SELECT value FROM json_each(:refs))
     """), {"refs": json.dumps([doc.ref for doc in documents])})}
-    for document in documents:
-        person_id = references.get(document.ref, document.id)
-        values = document.model_copy(update={
-            "id": person_id, "work_ids": sorted(set(document.work_ids)),
-        }).model_dump(mode="json")
-        statement = insert(CatalogPersonRecord).values(id=person_id, document=values, edits={}, revision=1)
-        session.execute(statement.on_conflict_do_update(
-            index_elements=["id"], set_={"document": values},
-            where=CatalogPersonRecord.document != values,
-        ))
-        statement_ref = insert(CatalogPersonReference).values(ref=document.ref, person_id=person_id)
-        session.execute(statement_ref.on_conflict_do_nothing(index_elements=["ref"]))
-    session.flush()
-    session.expire_all()
+    record = insert(CatalogPersonRecord)
+    upsert = record.on_conflict_do_update(
+        index_elements=["id"], set_={"document": record.excluded.document},
+        where=CatalogPersonRecord.document != record.excluded.document,
+    )
+    add_reference = insert(CatalogPersonReference).on_conflict_do_nothing(index_elements=["ref"])
+    # Keep the serialized payload bounded during the first import. Each batch
+    # writes people before references, preserving the foreign-key dependency.
+    for batch in batched(documents, 500):
+        records = []
+        links = []
+        for document in batch:
+            person_id = references.setdefault(document.ref, document.id)
+            values = document.model_dump(mode="json")
+            values.update(id=person_id, work_ids=sorted(set(document.work_ids)))
+            records.append({"id": person_id, "document": values, "edits": {}, "revision": 1})
+            links.append({"ref": document.ref, "person_id": person_id})
+        session.execute(upsert, records)
+        session.execute(add_reference, links)
+    # Only source documents can have changed. Expiring the whole session would
+    # cause an extra fetch for each work on a page that triggered a refresh.
+    for loaded in session.identity_map.values():
+        if isinstance(loaded, CatalogPersonRecord):
+            session.expire(loaded, ["document"])
 
 
 def _root(person_id: str, get_record: Callable[[str], CatalogPersonRecord | None]) -> str:

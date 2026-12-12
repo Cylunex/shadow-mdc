@@ -8,7 +8,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 _WHITESPACE = re.compile(r"[\s\u200b\ufeff]+")
 _ASCII_TOKEN = re.compile(r"[a-z0-9]+")
-_ASCII_RULE = re.compile(r"[a-z0-9]+")
 
 
 class FilterWords(BaseModel):
@@ -26,24 +25,27 @@ class FilterMatch:
 class MediaPathFilter:
     def __init__(self, words: Iterable[str] = ()):
         self._rules = tuple(
-            (word, _normalize(word), _compact(word)) for word in _deduplicate(words) if _compact(word)
+            (word, _compact(word), _ASCII_TOKEN.fullmatch(_normalize(word)) is not None)
+            for word in _deduplicate(words)
         )
 
     def match(self, path: Path, root: Path) -> FilterMatch | None:
+        if not self._rules:
+            return None
         try:
             relative = path.relative_to(root)
         except ValueError:
             relative = path
         display_path = relative.as_posix()
         normalized_path = _normalize(display_path)
-        compact_path = _compact(display_path)
+        compact_path = _WHITESPACE.sub("", normalized_path)
         tokens = frozenset(_ASCII_TOKEN.findall(normalized_path))
 
-        for original, normalized_rule, compact_rule in self._rules:
-            if _is_ascii_token(normalized_rule):
-                if normalized_rule in tokens or _matches_numbered_token(normalized_rule, tokens):
+        for original, rule, ascii_token in self._rules:
+            if ascii_token:
+                if rule in tokens or _matches_numbered_token(rule, tokens):
                     return FilterMatch(word=original, relative_path=display_path)
-            elif compact_rule in compact_path:
+            elif rule in compact_path:
                 return FilterMatch(word=original, relative_path=display_path)
         return None
 
@@ -168,10 +170,6 @@ def _normalize(value: str) -> str:
 
 def _compact(value: str) -> str:
     return _WHITESPACE.sub("", _normalize(value))
-
-
-def _is_ascii_token(value: str) -> bool:
-    return _ASCII_RULE.fullmatch(value) is not None
 
 
 def _matches_numbered_token(rule: str, tokens: frozenset[str]) -> bool:

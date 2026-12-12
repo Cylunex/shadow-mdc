@@ -659,7 +659,8 @@ def test_duplicate_task_exports_existing_result_without_failover(
                 assert row.status == "done" and row.error is None
                 assert row.strm_path and Path(row.strm_path).is_file()
                 assert row.recovery_json is not None
-                assert len(row.recovery_json["attempts"]) == 1
+                attempts = row.recovery_json["attempts"]
+                assert isinstance(attempts, list) and len(attempts) == 1
         assert len([call for call in fake.calls if call[1] == "/api/fs/add_offline_download"]) == 1
         assert not any("/cancel" in call[1] or "/delete" in call[1] for call in fake.calls)
         # Do not re-submit a duplicate already present in OpenList history.

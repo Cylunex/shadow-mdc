@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { z } from "zod";
-import { catalogRequest } from "./CatalogManagement";
+import { queryCatalog } from "../lib/catalogQuery";
 import { metadataGapNames, metadataGapSchema, type Filters } from "../lib/catalogFilters";
 
 const metadataGapCountsSchema = z.array(z.object({ id: metadataGapSchema, count: z.number().int().nonnegative() }));
@@ -17,7 +17,7 @@ export default function MetadataGapFilter({ filters, revision, refresh, onSelect
     setGapCounts([]);
     setGapError(false);
     const timer = setTimeout(() => {
-      catalogRequest<unknown>("metadata-gaps", "POST", JSON.parse(gapScope), controller.signal)
+      queryCatalog<unknown>("metadata-gaps", JSON.parse(gapScope), controller.signal)
         .then(value => {
           if (!controller.signal.aborted) setGapCounts(metadataGapCountsSchema.parse(value));
         })

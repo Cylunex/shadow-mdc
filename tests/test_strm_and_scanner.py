@@ -10,6 +10,7 @@ from shadow_mdc.media.strm import read_strm_locator, redact_media_locator
 from shadow_mdc.services import scanner as scanner_module
 from shadow_mdc.services.alias_store import default_alias_rules
 from shadow_mdc.services.non_jav_actor_catalog import parse_non_jav_actor_text
+from shadow_mdc.services.path_filter import MediaPathFilter
 from shadow_mdc.services.scanner import Scanner
 
 
@@ -329,3 +330,39 @@ def test_incremental_scan_batches_unchanged_assets(tmp_path: Path) -> None:
         (folder / "SSIS-199.strm").write_text("https://example.com/new-video")
         result = scanner.scan(library, only_new=True, release_writes=repo.commit)
         assert result.updated == result.discovered == 1 and result.skipped == 51 and not result.errors
+
+
+def test_scan_batches_media_only_and_checks_each_filter_once(tmp_path: Path) -> None:
+    folder = tmp_path / "library"
+    folder.mkdir()
+    for index in range(30):
+        (folder / f"Film-{index}.strm").write_text("https://example.com/video")
+        (folder / f"Film-{index}.txt").touch()
+        (folder / f"Film-{index}.jpg").touch()
+    (folder / "trailer.strm").touch()
+    database = Database(f"sqlite:///{tmp_path / 'library.db'}")
+    database.initialize()
+    progress: list[dict[str, object]] = []
+    filters = MediaPathFilter(["trailer"])
+    with database.session() as session:
+        repo = Repository(session)
+        library = repo.create_library(
+            name="test", root_path=str(folder), recursive=True, organize_template="{title}",
+        )
+        scanner = Scanner(repo, path_filter=filters)
+        with (
+            patch.object(filters, "match", wraps=filters.match) as match,
+            patch.object(repo, "scan_assets_by_path", wraps=repo.scan_assets_by_path) as batches,
+            patch.object(repo, "get_asset_by_path", side_effect=AssertionError("redundant asset lookup")),
+        ):
+            result = scanner.scan(
+                library, only_new=True, release_writes=repo.commit, progress=progress.append,
+                completed=lambda path: path.name == "Film-1.strm",
+            )
+        assert not result.errors and result.discovered == 29 and result.filtered == 1
+        assert result.skipped == 61 and match.call_count == 30
+        requested = [item for call in batches.call_args_list for item in call.args[0]]
+        assert batches.call_count == 2 and len(requested) == 29
+        expected = {f"Film-{index}.strm" for index in range(30)} - {"Film-1.strm"}
+        assert {item.name for item in requested} == expected
+        assert progress[-1] == {"progress_current": 91, "progress_total": 91, "phase": "scan"}

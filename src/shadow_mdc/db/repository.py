@@ -3,11 +3,12 @@ import re
 import shutil
 import tempfile
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from types import EllipsisType
 from typing import Any
 
 from sqlalchemy import Engine, create_engine, delete, event, exists, func, literal, or_, select, text, update
@@ -25,6 +26,7 @@ from ..domain import (
     MediaTechnicalInfo,
     NfoDetails,
     ProviderRecord,
+    ReviewHighlight,
     ScoredCandidate,
 )
 from ..enums import (
@@ -42,7 +44,7 @@ from ..enums import (
 from ..filename_tags import filename_tags
 from ..identity import normalize_identity_value
 from ..matching import candidate_sort_key
-from ..normalize_code import catalog_code_key, is_format_equivalent
+from ..normalize_code import catalog_code_key, is_format_equivalent, to_comparison_key
 from ..tags import canonicalize_tag, tag_id, tag_matches, tag_tree_ids
 from .catalog_index import initialize_catalog_index
 from .classification_migration import migrate_classifications
@@ -140,6 +142,7 @@ def _apply_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> Non
     """
 
     dbapi_connection.create_function("mdc_code_key", 1, catalog_code_key, deterministic=True)
+    dbapi_connection.create_function("mdc_comparison_key", 1, to_comparison_key, deterministic=True)
     dbapi_connection.create_function("mdc_shuffle_key", 2, _shuffle_key, deterministic=True)
     dbapi_connection.create_function("mdc_casefold", 1, str.casefold, deterministic=True)
     dbapi_connection.create_function("mdc_canonical_tag", 1, canonicalize_tag, deterministic=True)
@@ -269,7 +272,9 @@ class Database:
                     "ALTER TABLE works ADD COLUMN field_locks JSON NOT NULL DEFAULT '[]'"
                 )
             if "nfo_details" not in work_columns:
-                connection.exec_driver_sql("ALTER TABLE works ADD COLUMN nfo_details JSON NOT NULL DEFAULT '{}'")
+                connection.exec_driver_sql(
+                    "ALTER TABLE works ADD COLUMN nfo_details JSON NOT NULL DEFAULT '{}'"
+                )
             if "rating_value" not in work_columns:
                 connection.exec_driver_sql("ALTER TABLE works ADD COLUMN rating_value FLOAT")
             if "rating_max" not in work_columns:
@@ -650,8 +655,11 @@ class Repository:
         return self.get_work(work_id)
 
     def is_task_cancel_requested(self, task_id: str) -> bool:
-        row = self._session.execute(select(TaskRun.status, TaskRun.summary).where(TaskRun.id == task_id)).first()
-        return row is not None and (row.status == "cancel_requested" or bool((row.summary or {}).get("cancel_requested")))
+        statement = select(TaskRun.status, TaskRun.summary).where(TaskRun.id == task_id)
+        row = self._session.execute(statement).first()
+        return row is not None and (
+            row.status == "cancel_requested" or bool((row.summary or {}).get("cancel_requested"))
+        )
 
     def upsert_asset(
         self,
@@ -1496,44 +1504,45 @@ class Repository:
         *,
         provider: str,
     ) -> tuple[int, int]:
-        """Upsert magnet URIs for a work. Returns (created, skipped)."""
+        """Keep the first valid entry per work and hash. Returns (created, skipped)."""
 
         created = 0
-        skipped = 0
+        seen: set[str] | None = None
         for item in magnets:
             uri = item.get("uri")
             info_hash = item.get("info_hash")
             if not isinstance(uri, str) or not isinstance(info_hash, str):
-                skipped += 1
                 continue
             digest = info_hash.strip().upper()
-            existing = self._session.scalar(
-                select(WorkMagnet).where(
-                    WorkMagnet.work_id == work.id,
-                    WorkMagnet.info_hash == digest,
-                )
-            )
-            if existing is not None:
-                skipped += 1
+            if seen is None:
+                # Read the work's covering index once, before any inserts can autoflush.
+                seen = set(self._session.scalars(
+                    select(WorkMagnet.info_hash).where(WorkMagnet.work_id == work.id)
+                ))
+            if digest in seen:
                 continue
+            seen.add(digest)
+            name = item.get("name")
+            size = item.get("size_bytes")
+            files = item.get("files_count")
             self._session.add(
                 WorkMagnet(
                     work_id=work.id,
                     provider=str(item.get("provider") or provider),
                     info_hash=digest,
                     uri=uri.strip(),
-                    name=str(item["name"]) if isinstance(item.get("name"), str) else None,
-                    size_bytes=int(item["size_bytes"]) if isinstance(item.get("size_bytes"), int) else None,
+                    name=name if isinstance(name, str) else None,
+                    size_bytes=int(size) if isinstance(size, int) else None,
                     has_subtitle=bool(item.get("has_subtitle")),
                     hd=bool(item.get("hd")),
-                    files_count=int(item["files_count"]) if isinstance(item.get("files_count"), int) else None,
+                    files_count=int(files) if isinstance(files, int) else None,
                 )
             )
             created += 1
         if created:
             work.updated_at = utc_now()
         self._session.flush()
-        return created, skipped
+        return created, len(magnets) - created
 
     def delete_work_magnet(self, work_id: str, magnet_id: str) -> bool:
         row = self._session.get(WorkMagnet, magnet_id)
@@ -1556,7 +1565,7 @@ class Repository:
         progress: float = 0.0,
         backend: str | None = None,
         remote_task_id: str | None = None,
-        recovery_json: dict | None = None,
+        recovery_json: dict[str, object] | None = None,
     ) -> PanOfflineTask:
         row = PanOfflineTask(
             work_id=work_id,
@@ -1685,12 +1694,12 @@ class Repository:
         remote_name: str | None = None,
         remote_path: str | None = None,
         strm_path: str | None = None,
-        error: str | None = ...,  # type: ignore[assignment]
-        remote_task_id: str | None = ...,  # type: ignore[assignment]
+        error: str | EllipsisType | None = ...,
+        remote_task_id: str | EllipsisType | None = ...,
         info_hash: str | None = None,
         url: str | None = None,
         magnet_id: str | None = None,
-        recovery_json: dict | None = ...,  # type: ignore[assignment]
+        recovery_json: dict[str, object] | EllipsisType | None = ...,
     ) -> PanOfflineTask:
         if status is not None:
             task.status = status
@@ -1908,7 +1917,9 @@ class Repository:
     def work_has_external_identity(self, work_id: str, *, remote_only: bool = True) -> bool:
         statement = select(ExternalIdentity.id).where(ExternalIdentity.work_id == work_id)
         if remote_only:
-            statement = statement.where(ExternalIdentity.provider.notin_(("global", "local-path", "nfo-import")))
+            statement = statement.where(
+                ExternalIdentity.provider.notin_(("global", "local-path", "nfo-import"))
+            )
         return self._session.scalar(statement.limit(1)) is not None
 
     def _work_has_verified_evidence(self, work_id: str) -> bool:
@@ -2311,7 +2322,9 @@ class Repository:
                 SourceSnapshot.external_id == record.external_id,
             )
         )
-        payload = record.model_dump(mode="json", exclude={"nfo_details"} if record.nfo_details is None else None)
+        payload = record.model_dump(
+            mode="json", exclude={"nfo_details"} if record.nfo_details is None else None,
+        )
         if snapshot is None:
             self._session.add(
                 SourceSnapshot(
@@ -2546,9 +2559,9 @@ class Repository:
             linked.append(collection)
         series = sync_field_series(self._session, work)
         if series is not None:
-            collection = self._session.get(Collection, series.id)
-            if collection is not None:
-                linked.append(collection)
+            series_collection = self._session.get(Collection, series.id)
+            if series_collection is not None:
+                linked.append(series_collection)
         if work.label:
             collection = self.upsert_collection(name=work.label, kind=CollectionKind.LABEL)
             self.link_work_collection(work, collection)
@@ -2661,7 +2674,7 @@ def _merge_artwork(
 
 def _merge_reviews(
     current: list[dict[str, object]],
-    incoming: tuple[object, ...],
+    incoming: tuple[ReviewHighlight | Mapping[str, object], ...],
     *,
     replace: bool,
 ) -> list[dict[str, object]]:
@@ -2671,9 +2684,7 @@ def _merge_reviews(
         for item in values
     }
     for item in incoming:
-        payload = item.model_dump(mode="json") if hasattr(item, "model_dump") else dict(item)  # type: ignore[arg-type]
-        if not isinstance(payload, dict):
-            continue
+        payload = item.model_dump(mode="json") if isinstance(item, ReviewHighlight) else item
         text = str(payload.get("text", "")).strip()
         provider = str(payload.get("provider", "")).strip()
         if not text or not provider:

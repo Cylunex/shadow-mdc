@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from shadow_mdc.api import app
 from shadow_mdc.db.models import (
@@ -39,14 +40,28 @@ def test_mobile_detail_and_search_return_the_same_year_and_rating(
         runtime.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_MOBILE_TOKEN"))
         client.headers["Authorization"] = "Bearer REPLACE_MOBILE_TOKEN"
         with runtime.database.session() as session:
-            session.add(Work(id="a", title="First", release_date=date(2020, 1, 1),
+            session.add(Work(id="a", title="First", plot="Synopsis", release_date=date(2020, 1, 1),
                              rating_value=4.5, rating_max=5))
             session.add(Work(id="b", title="Second", release_date=date(2021, 1, 1)))
             session.flush()
             session.add(WorkTaxonomy(work_id="a", release_year=2022))
         root = "/api/media/v1/works"
-        cards = {row["id"]: row for row in client.get(root).json()["items"]}
-        detail = client.get(f"{root}/a").json()
+        queries: list[str] = []
+
+        def capture(connection: object, cursor: object, statement: str, *args: object) -> None:
+            if "FROM works" in statement:
+                queries.append(statement)
+
+        event.listen(runtime.database.engine, "before_cursor_execute", capture)
+        try:
+            cards = {row["id"]: row for row in client.get(root).json()["items"]}
+            detail = client.get(f"{root}/a").json()
+        finally:
+            event.remove(runtime.database.engine, "before_cursor_execute", capture)
+        assert len(queries) == 2  # No per-card fallback loads.
+        assert all("works.reviews" not in sql and "works.artwork" not in sql for sql in queries)
+        assert "works.plot" not in queries[0] and cards["a"]["overview"] is None
+        assert detail["overview"] == "Synopsis"
         for card in (cards["a"], detail):
             assert card["year"] == 2022
             assert card["rating_value"] == 4.5 and card["rating_max"] == 5

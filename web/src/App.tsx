@@ -167,10 +167,9 @@ export function App() {
     try { sessionStorage.removeItem("mdc:catalog-return"); } catch { /* Storage is optional. */ }
     setCatalogRefresh(value => value + 1);
   }, []);
-  const showingActors = view === "tasks" && taskTab === "inbox";
+  const showingInbox = view === "tasks" && taskTab === "inbox";
   const libraryQuery = useQuery({ ...resources.libraries(), enabled: view === "settings" || view === "tasks" }, queryClient);
-  const actorsQuery = useQuery({ ...resources.actors(), enabled: showingActors }, queryClient);
-  const nonJavQuery = useQuery({ ...resources.nonJavActors(), enabled: showingActors }, queryClient);
+  const nonJavQuery = useQuery({ ...resources.nonJavActors(), enabled: showingInbox }, queryClient);
   const inboxQuery = useQuery({ ...resources.inbox(), enabled: view === "tasks" }, queryClient);
   const tasksQuery = useQuery({ ...resources.tasks(), enabled: view === "tasks" }, queryClient);
   const prefsQuery = useQuery(resources.prefs(), queryClient);
@@ -224,10 +223,6 @@ export function App() {
       toastTimer.current = window.setTimeout(() => setToast(null), 3600);
     }
   }, []);
-  const loaded = {
-    actors: actorsQuery.data !== undefined || nonJavQuery.data !== undefined,
-    tasks: inboxQuery.data !== undefined,
-  };
   const refreshCore = useCallback(async () => {
     await queryClient.fetchQuery({ ...resources.prefs(), staleTime: 0 });
   }, []);
@@ -238,16 +233,13 @@ export function App() {
   const refreshActors = useCallback(async () => {
     refreshCatalog();
     void queryClient.invalidateQueries({ queryKey: queryKeys.personCards });
-    if (!showingActors) {
+    if (!showingInbox) {
       await Promise.all([queryKeys.actors, queryKeys.nonJavActors].map((queryKey) =>
         queryClient.invalidateQueries({ queryKey, refetchType: "none" })));
       return;
     }
-    await Promise.all([
-      queryClient.fetchQuery({ ...resources.actors(), staleTime: 0 }),
-      queryClient.fetchQuery({ ...resources.nonJavActors(), staleTime: 0 }),
-    ]);
-  }, [showingActors, refreshCatalog]);
+    await queryClient.fetchQuery({ ...resources.nonJavActors(), staleTime: 0 });
+  }, [showingInbox, refreshCatalog]);
   const refreshInbox = useCallback(async () => {
     if (view === "tasks") await queryClient.fetchQuery({ ...resources.inbox(), staleTime: 0 });
     else await queryClient.invalidateQueries({ queryKey: queryKeys.inbox, refetchType: "none" });
@@ -255,14 +247,14 @@ export function App() {
   const refreshTasks = useCallback(async () => { await queryClient.fetchQuery(resources.tasks()); }, []);
 
   useEffect(() => {
-    const error = [prefsQuery.error, libraryQuery.error, actorsQuery.error,
+    const error = [prefsQuery.error, libraryQuery.error,
       nonJavQuery.error, inboxQuery.error, tasksQuery.error].find(Boolean);
     if (error) setMessage(errorMessage(error), true);
     else if (prefsQuery.data) {
       setMessageState("");
       setMessageError(false);
     }
-  }, [prefsQuery.error, prefsQuery.data, libraryQuery.error, actorsQuery.error,
+  }, [prefsQuery.error, prefsQuery.data, libraryQuery.error,
     nonJavQuery.error, inboxQuery.error, tasksQuery.error, setMessage]);
 
   useEffect(() => {

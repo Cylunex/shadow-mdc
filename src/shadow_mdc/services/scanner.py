@@ -25,11 +25,13 @@ from ..media.nfo_import import (
     sibling_artwork_paths,
 )
 from ..media.oshash import compute_oshash
+from ..media.parts import MEDIA_EXTENSIONS as MEDIA_EXTENSIONS
 from ..media.parts import (
     SIDECAR_EXTENSIONS,
     SidecarDirectory,
     volume_merge_identity_blocks,
 )
+from ..media.parts import VIDEO_EXTENSIONS as VIDEO_EXTENSIONS
 from ..media.probe import probe_media_info
 from ..media.strm import read_strm_locator, redact_media_locator
 from ..normalize_code import is_format_equivalent
@@ -43,29 +45,6 @@ from .local_catalog import (
 from .non_jav_actor_catalog import NonJavActorCatalog, match_non_jav_actor_directory
 from .path_filter import MediaPathFilter
 
-VIDEO_EXTENSIONS = frozenset(
-    {
-        ".3gp",
-        ".avi",
-        ".f4v",
-        ".flv",
-        ".iso",
-        ".m2ts",
-        ".m4v",
-        ".mkv",
-        ".mov",
-        ".mp4",
-        ".mpeg",
-        ".mpg",
-        ".rm",
-        ".rmvb",
-        ".ts",
-        ".vob",
-        ".webm",
-        ".wmv",
-    }
-)
-MEDIA_EXTENSIONS = VIDEO_EXTENSIONS | {".strm"}
 _SCAN_BATCH_SIZE = 25
 IGNORED_DIRECTORY_NAMES = frozenset(
     {
@@ -180,7 +159,6 @@ class Scanner:
         queued = 0
         identified = 0
         filtered = 0
-        skipped = 0
         errors: list[str] = []
         obsolete_codes: list[str] = []
         if progress is not None:
@@ -191,26 +169,32 @@ class Scanner:
             root, recursive=library.recursive, errors=errors, cancelled=cancelled
         )
         total = len(paths)
+        # Count sidecars and other non-media in progress without consuming asset batch slots.
+        paths = [path for path in paths if path.suffix.casefold() in MEDIA_EXTENSIONS]
+        non_media = total - len(paths)
+        skipped = non_media
         unchanged: dict[Path, MediaAsset] = {}
         for index, path in enumerate(paths):
             if cancelled is not None and cancelled():
                 break
             if index % _SCAN_BATCH_SIZE == 0:
                 if progress is not None:
-                    progress({"progress_current": index, "progress_total": total, "phase": "scan"})
+                    progress({
+                        "progress_current": non_media + index, "progress_total": total, "phase": "scan",
+                    })
                 if release_writes is not None:
                     release_writes()
                 self._probes.clear()
                 unchanged.clear()
                 batch = paths[index:index + _SCAN_BATCH_SIZE]
-                known = self._repository.scan_assets_by_path([
-                    item for item in batch if item.suffix.casefold() in MEDIA_EXTENSIONS
-                ]) if only_new else {}
-                for candidate in batch:
-                    if (candidate.suffix.casefold() not in MEDIA_EXTENSIONS or candidate.name.startswith("._")
-                            or self._path_filter.match(candidate, root)
-                            or (completed is not None and completed(candidate))):
-                        continue
+                done = {item for item in batch if completed is not None and completed(item)}
+                matches = {
+                    item: self._path_filter.match(item, root)
+                    for item in batch if item not in done and not item.name.startswith("._")
+                }
+                candidates = [item for item, match in matches.items() if match is None]
+                known = self._repository.scan_assets_by_path(candidates) if only_new and candidates else {}
+                for candidate in candidates:
                     if cancelled is not None and cancelled():
                         break
                     try:
@@ -220,23 +204,20 @@ class Scanner:
                             if existing.size == stat.st_size and existing.modified_ns == stat.st_mtime_ns:
                                 unchanged[candidate] = existing
                                 continue
-                        if release_writes is not None:
-                            self._probes[candidate] = self._probe_asset(candidate)
+                        if only_new or release_writes is not None:
+                            self._probes[candidate] = self._probe_asset(candidate, reuse=not only_new)
                     except (OSError, ValueError) as exc:
                         self._probes[candidate] = exc
                 if cancelled is not None and cancelled():
                     break
-            if completed is not None and completed(path):
-                skipped += 1
-                continue
-            if path.suffix.casefold() not in MEDIA_EXTENSIONS:
+            if path in done:
                 skipped += 1
                 continue
             if path.name.startswith("._"):
                 self._repository.ignore_asset_by_path(str(path), "AppleDouble metadata")
                 filtered += 1
                 continue
-            filter_match = self._path_filter.match(path, root)
+            filter_match = matches[path]
             if filter_match is not None:
                 self._repository.ignore_asset_by_path(
                     str(path),
@@ -299,18 +280,20 @@ class Scanner:
             errors=tuple(errors),
         )
 
-    def _probe_asset(self, path: Path) -> ScanProbe:
+    def _probe_asset(self, path: Path, *, reuse: bool = True) -> ScanProbe:
         stat = path.stat()
         is_strm = path.suffix.casefold() == ".strm"
-        existing = self._repository.get_asset_by_path(str(path))
-        unchanged = bool(existing and existing.size == stat.st_size and existing.modified_ns == stat.st_mtime_ns)
+        # The incremental batch already ruled out unchanged assets.
+        existing = self._repository.get_asset_by_path(str(path)) if reuse else None
+        if existing and (existing.size != stat.st_size or existing.modified_ns != stat.st_mtime_ns):
+            existing = None
         locator = read_strm_locator(path) if is_strm else None
         media_info = (
             MediaTechnicalInfo.model_validate(existing.media_info)
-            if unchanged and existing is not None and existing.media_info
+            if existing is not None and existing.media_info
             else MediaTechnicalInfo() if is_strm else probe_media_info(path)
         )
-        oshash = existing.oshash if unchanged and existing is not None else None if is_strm else compute_oshash(path)
+        oshash = existing.oshash if existing is not None else None if is_strm else compute_oshash(path)
         return ScanProbe(stat, locator, media_info, oshash)
 
     def _scan_asset(
@@ -328,10 +311,11 @@ class Scanner:
         if probe is None:
             probe = self._probe_asset(path)
         stat = path.stat()
+        before = probe.stat
         if (stat.st_dev, stat.st_ino, stat.st_size, stat.st_ctime_ns, stat.st_mtime_ns) != (
-                probe.stat.st_dev, probe.stat.st_ino, probe.stat.st_size, probe.stat.st_ctime_ns, probe.stat.st_mtime_ns):
+            before.st_dev, before.st_ino, before.st_size, before.st_ctime_ns, before.st_mtime_ns,
+        ):
             raise ValueError("file changed during scan")
-        existing = self._repository.get_asset_by_path(str(path))
         raw_media_locator = probe.locator
         media_info = probe.media_info
         duration = media_info.duration_seconds
@@ -353,7 +337,6 @@ class Scanner:
         merged_code = _apply_volume_merge_code(
             self._repository,
             path=path,
-            existing=existing,
             hints_code=hints.code,
             volume_code=sidecars.volume_code,
             obsolete=obsolete,
@@ -473,7 +456,6 @@ def _apply_volume_merge_code(
     repository: Repository,
     *,
     path: Path,
-    existing: MediaAsset | None,
     hints_code: str | None,
     volume_code: str | None,
     obsolete: list[str],
@@ -485,6 +467,7 @@ def _apply_volume_merge_code(
     previous_codes: list[str] = []
     if hints_code and not is_format_equivalent(hints_code, volume_code):
         previous_codes.append(hints_code)
+    existing = repository.get_asset_by_path(str(path))
     if existing is not None and existing.work_id is not None:
         work = repository.get_work(existing.work_id)
         if work is not None and work.primary_code:

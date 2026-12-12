@@ -1,0 +1,209 @@
+"""Regression coverage for the shared Web and mobile catalog queries."""
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import event
+
+from shadow_mdc.api import app
+from shadow_mdc.db.models import Actor, Work, WorkActor
+from shadow_mdc.services.catalog_people import MergeRequest, PersonDocument, import_people, merge_people
+from shadow_mdc.services.library_prefs import ActorTagState
+from shadow_mdc.services.media_server import MediaServerSettings
+from shadow_mdc.services.non_jav_actor_catalog import NonJavActorCatalog, NonJavActorProfile
+
+
+@pytest.fixture
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    monkeypatch.setenv("SHADOW_MDC_REDIS_URL", "")
+    monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'catalog.db'}")
+    with TestClient(app) as client:
+        app.state.runtime.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_TEST"))
+        client.headers["Authorization"] = "Bearer REPLACE_TEST"
+        client.headers["X-Catalog-Owner"] = "test-owner"
+        yield client
+
+
+@pytest.fixture
+def statements(client: TestClient) -> Iterator[list[str]]:
+    engine = app.state.runtime.database.engine
+    queries: list[str] = []
+
+    def record(*args: object) -> None:
+        queries.append(str(args[2]))
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        yield queries
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+
+def test_actor_keys_use_current_credits_in_queries_facets_and_labels(
+    client: TestClient,
+) -> None:
+    with app.state.runtime.database.session() as session:
+        session.add_all([Work(id="a", title="One"), Work(id="b", title="Two"), Work(id="c", title="Three")])
+        session.flush()
+        import_people(session, [
+            PersonDocument(id="first", ref="jav:legacy", name="First", work_ids=["a", "b"]),
+            PersonDocument(id="second", ref="nj:Second", name="Second", work_ids=["b", "c"]),
+            PersonDocument(id="other", ref="person:other", name="Other", work_ids=["a", "c"]),
+        ])
+        merge_people(session, MergeRequest(
+            target_id="first", source_id="second", target_revision=1, source_revision=1,
+        ))
+    # The merged source id differs from its old non-JAV name and must still redirect.
+    client.get("/api/catalog/people-cards").raise_for_status()
+    keys = ["first", "second", "jav:legacy", "legacy", "nj:Second", "Second"]
+    links = client.get("/api/catalog/people-cards", params={"id": [*keys, "missing"]})
+    assert links.json()["labels"] == dict.fromkeys(keys, "First")
+    selection = {"actors": [*keys, "other"], "actors_all": True}
+    for prefix in ("/api/catalog", "/api/media/v1/catalog"):
+        items = client.post(prefix + "/works/query", json=selection).json()["items"]
+        assert {w["id"] for w in items} == {"a", "c"}
+    facets = client.post("/api/catalog/facets", json=selection).json()
+    assert facets["years"] == [{"id": "unknown", "name": "unknown", "count": 2, "role": ""}]
+    query = "/api/catalog/works/query"
+    unknown = {"actors": ["missing", "Second"]}
+    assert client.post(query, json=unknown).json()["total"] == 3
+    assert client.post(query, json={**unknown, "actors_all": True}).json()["total"] == 0
+    result = client.put("/api/catalog/people/first/works", json={
+        "work_id": "a", "included": False, "revision": 2,
+    })
+    assert result.status_code == 200, result.text
+    assert [w["id"] for w in client.post(query, json=selection).json()["items"]] == ["c"]
+
+
+def test_actor_lookup_cost_does_not_grow_with_number_of_keys(
+    client: TestClient, statements: list[str],
+) -> None:
+    keys = [f"p{i}" for i in range(50)]
+    with app.state.runtime.database.session() as session:
+        session.add_all(Actor(id=k, name=k, normalized_name=k) for k in keys)
+        session.add(Work(id="movie", title="Fixture", actors=keys))
+        session.flush()
+        session.add_all(WorkActor(work_id="movie", actor_id=k) for k in keys)
+    endpoint = "/api/catalog/people-cards"
+    client.get(endpoint).raise_for_status()
+    statements.clear()
+    assert client.get(endpoint, params={"id": keys[0]}).json()["labels"] == {"p0": "p0"}
+    one_key = len(statements)
+    statements.clear()
+    assert client.get(endpoint, params={"id": keys}).json()["labels"] == {k: k for k in keys}
+    assert len(statements) == one_key
+    statements.clear()
+    matches = client.post("/api/catalog/works/query", json={"actors": keys, "actors_all": True})
+    assert matches.json()["total"] == 1
+    assert not any("catalog_people.document" in sql for sql in statements)
+    assert any("mdc_people_card_works" in sql for sql in statements)
+
+
+def test_ranked_cursor_matches_card_badges_without_large_case_expressions(
+    tmp_path: Path, client: TestClient, statements: list[str],
+) -> None:
+    with app.state.runtime.database.session() as session:
+        session.add_all([
+            Work(id="a", title="Unranked"),
+            Work(id="b", title="Second", primary_code="AAA-001"),
+            Work(id="c", title="Tied", primary_code="aaa_002"),
+            Work(id="d", title="First", primary_code="AAA 003"),
+        ])
+    honors = tmp_path / "javranking" / "honors-by-code.json"
+    honors.parent.mkdir(exist_ok=True)
+    honors.write_text(json.dumps({"by_key": {
+        f"AAA{i:03d}": {"video_id": i, "rank": 1 if i == 3 else 2, "detail_url": "https://example.com"}
+        for i in range(1, 501)
+    }}))
+    cursor = None
+    results: list[tuple[str, int | None]] = []
+    statements.clear()
+    for _ in range(4):
+        page = client.post("/api/catalog/works/query", json={
+            "sort": "ranked", "limit": 1, "cursor": cursor,
+        }).json()
+        [card] = page["items"]
+        results.append((card["id"], card["javranking_rank"]))
+        cursor = page["next_cursor"]
+    assert cursor is None
+    assert results == [("d", 1), ("b", 2), ("c", 2), ("a", None)]
+    assert all(sql.count("?") < 100 for sql in statements)
+    assert not any("works.reviews" in sql or "works.nfo_details" in sql for sql in statements)
+    playlist = client.post("/api/catalog/playlists", json={"name": "Ranked", "filters": {"sort": "ranked"}})
+    assert playlist.json()["work_ids"] == ["d", "b", "c", "a"]
+
+
+def test_dynamic_playlist_title_and_actor_search_keep_independent_terms(client: TestClient) -> None:
+    with app.state.runtime.database.session() as session:
+        session.add_all([
+            Work(id="both", title="Northern Coast", actors=["Alice"]),
+            Work(id="title", title="Northern Coast"),
+            Work(id="actor", title="Unrelated", actors=["Alice"]),
+        ])
+    playlist = client.post("/api/catalog/playlists", json={
+        "name": "Coast", "filters": {"q": "Coast"},
+    }).json()
+    page = client.get(f"/api/media/v1/catalog/playlists/{playlist['id']}/page", params={"q": "Alice"}).json()
+    assert page["total"] == 1
+    assert [w["id"] for w in page["items"]] == ["both"]
+
+
+def test_curated_credit_index_batches_names_and_preserves_aliases(
+    client: TestClient, statements: list[str],
+) -> None:
+    runtime = app.state.runtime
+    runtime.non_jav_actor_store.save(NonJavActorCatalog(actors=tuple(
+        NonJavActorProfile(name=f"Actor {n}", aliases=(f"Alias {n}",), match_names=("Shared",))
+        for n in range(20)
+    )))
+    with runtime.database.session() as session:
+        session.add_all([
+            Work(id="a", title="One", actors=["Actor 1", "Alias 1"]),
+            Work(id="b", title="Two", actors=["Shared"]),
+        ])
+    statements.clear()
+    cards = client.get("/api/catalog/people-cards").json()
+    assert cards["total"] == 20
+    assert [(p["name"], p["work_count"]) for p in cards["items"][:2]] == [("Actor 1", 2), ("Actor 0", 1)]
+    assert len([sql for sql in statements if "INSERT INTO catalog_people " in sql]) == 1
+    assert len([sql for sql in statements if "FROM mdc_people_work_names WHERE name" in sql]) == 1
+
+    with runtime.database.session() as session:
+        work = session.get(Work, "b")
+        assert work is not None
+        work.actors = ["alias 2"]
+    current = client.get("/api/catalog/people-cards").json()["items"]
+    assert {p["name"] for p in current if p["work_count"]} == {"Actor 1", "Actor 2"}
+
+
+def test_followed_cards_match_legacy_preferences_after_merges(
+    client: TestClient, statements: list[str],
+) -> None:
+    runtime = app.state.runtime
+    with runtime.database.session() as session:
+        import_people(session, [
+            PersonDocument(id="one", ref="jav:1", name="First"),
+            PersonDocument(id="two", ref="nj:Legacy", name="Second", aliases=["\uff33\uff2b\uff39"]),
+            PersonDocument(id="three", ref="person:three", name="Third"),
+            PersonDocument(id="four", ref="person:four", name="First"),
+        ])
+        merge_people(session, MergeRequest(
+            target_id="one", source_id="two", target_revision=1, source_revision=1,
+        ))
+    endpoint = "/api/catalog/people-cards"
+    assert client.get(endpoint, params={"followed": True}).json()["total"] == 0
+    for key in ("Legacy", "three"):
+        runtime.library_prefs_store.set_actor_tags(key, ActorTagState(favorite=True))
+    statements.clear()
+    page = client.get(endpoint, params={"followed": True, "limit": 1}).json()
+    assert (page["total"], page["next_offset"]) == (2, 1)
+    assert page["items"][0]["id"] == "one" and page["items"][0]["same_name"]
+    found = client.get(endpoint, params={"followed": True, "q": "sky"}).json()
+    assert [p["id"] for p in found["items"]] == ["one"]
+    assert not any("catalog_people.document" in sql for sql in statements)
+    client.put("/api/catalog/people/one/preference", json={"favorite": False}).raise_for_status()
+    assert client.get(endpoint, params={"followed": True}).json()["total"] == 1

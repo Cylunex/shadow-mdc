@@ -30,6 +30,7 @@ from sqlalchemy import (
     cast,
     delete,
     exists,
+    false,
     func,
     literal_column,
     or_,
@@ -42,7 +43,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 from sqlalchemy.sql.elements import ColumnElement
 
 from .catalog_duration import DURATION_BANDS, duration_condition, work_duration
@@ -77,7 +78,7 @@ from .db.models import (
 )
 from .db.tag_index import work_tags
 from .media.artwork import resolve_work_display_images
-from .normalize_code import catalog_code_key
+from .normalize_code import catalog_code_key, to_comparison_key
 from .services.actor_images import actor_images, valid_key
 from .services.catalog_classifications import classification_rows, validate_selection, work_classifications
 from .services.catalog_people import (
@@ -105,12 +106,13 @@ from .services.people_index import (
     fold_name,
     page_cards,
     refresh_cards,
+    resolve_person_ids,
     set_state,
     state_value,
     take_dirty,
     update_work_names,
     web_cards,
-    work_ids_for_names,
+    work_ids_by_name,
 )
 from .tag_models import TagReference, fold_tag
 from .tags import current_registry, normalize_tags, resolve_tag, tag_refs
@@ -241,18 +243,17 @@ class TagFacet(Facet):
     redirect_ids: tuple[str, ...] = ()
 
 
-def _card(work: Work, prefix: str, *, detail: bool = False) -> CatalogCard:
+def _card(work: Work, *, year: int | None, actors: list[str], poster: str) -> CatalogCard:
     return CatalogCard(
         id=work.id, title=work.title, code=work.primary_code,
-        year=work.release_date.year if work.release_date else None,
-        actors=work.actors, tags=list(normalize_tags(work.tags)), tag_refs=tag_refs(work.tags),
+        year=year or (work.release_date.year if work.release_date else None),
+        actors=actors, tags=list(normalize_tags(work.tags)), tag_refs=tag_refs(work.tags),
         studio=work.studio,
-        label=work.label, series=work.series, overview=work.plot if detail else None,
+        label=work.label, series=work.series,
         category=work.category, release_date=str(work.release_date) if work.release_date else None,
         rating_value=work.rating_value, rating_max=work.rating_max,
         duration_ms=work.runtime_seconds * 1000 if work.runtime_seconds else None,
-        poster=(f"/api/works/{work.id}/artwork/poster" if prefix == "/api"
-                    else f"{prefix}/works/{work.id}/poster"),
+        poster=poster,
     )
 
 
@@ -291,6 +292,7 @@ def _legacy_people(
         )
     # Keep curated names in their original namespace, including zero-work entries.
     # Reuse the existing matching rules rather than merging names across catalogs.
+    curated_names: dict[str, set[str]] = {}
     for curated in runtime_state.non_jav_actor_store.load().actors:
         names = {fold_name(name) for name in (curated.name, *curated.aliases, *curated.match_names)}
         if affected_names is not None and not (names & affected_names):
@@ -302,8 +304,11 @@ def _legacy_people(
             notes=curated.notes or "", match_names=list(curated.match_names),
             groups=list(curated.groups),
             image_url=f"/api/non-jav-actor-images/{curated.image_file}" if curated.image_file else None,
-            work_ids=sorted(work_ids_for_names(session, names)),
         )
+        curated_names[key] = names
+    by_name = work_ids_by_name(session, {name for group in curated_names.values() for name in group})
+    for key, names in curated_names.items():
+        result[key].work_ids = sorted({wid for name in names for wid in by_name.get(name, ())})
     if actor_ids is not None:
         for actor_id in actor_ids - result.keys():
             ref = f"jav:{actor_id}"
@@ -346,14 +351,6 @@ def _card_snapshot(runtime_state: Runtime, session: Session) -> int:
     # Read the revision and the page from the same SQLite snapshot.
     session.connection().exec_driver_sql("BEGIN")
     return int(state_value(session, "cards") or "0")
-
-
-def _person_index(profiles: list[CatalogPerson]) -> dict[str, CatalogPerson]:
-    index = {
-        key: p for p in profiles for key in [*p.refs, *[ref.split(":", 1)[-1] for ref in p.refs]]
-    }
-    index.update({p.id: p for p in profiles})
-    return index
 
 
 def read_catalog_people(
@@ -427,7 +424,7 @@ def catalog_credit_names(
     )))))
     if not has_page_override:
         return {}
-    profiles = read_catalog_people(runtime_state, session, root_ids=touching_ids)
+    profiles = stored_people(session, root_ids=touching_ids)
     claim_counts: Counter[str] = Counter()
     for (search_blob,) in session.execute(text("SELECT search FROM mdc_people_cards")):
         if search_blob:
@@ -495,13 +492,35 @@ def _actor_text_match(query: str) -> ColumnElement[bool]:
     return Work.id.in_(actor_works)
 
 
+def _actor_id_match(session: Session, actors: list[str], *, match_all: bool) -> ColumnElement[bool]:
+    resolved = resolve_person_ids(session, actors)
+    if not resolved or (match_all and len(resolved) != len(set(actors))):
+        return false()
+    # A merged actor selected via two different links counts once. The index
+    # contains a single row per (person_id, work_id), after manual exclusions.
+    roots = sorted(set(resolved.values()))
+    sql = """
+        SELECT work_id FROM mdc_people_card_works
+        WHERE person_id IN (SELECT value FROM json_each(:actor_ids))
+    """
+    if match_all and len(roots) > 1:
+        sql += " GROUP BY work_id HAVING count(*) = :actor_count"
+        matches = text(sql).bindparams(actor_count=len(roots))
+    else:
+        matches = text(sql)
+    return Work.id.in_(matches.bindparams(actor_ids=json.dumps(roots)))
+
+
 def catalog_text_match(
     runtime_state: Runtime, session: Session, query: str, *, actor_name: str = "",
+    actors: list[str] | None = None, actors_all: bool = False,
 ) -> ColumnElement[bool]:
-    """Match public catalog names consistently for Web, mobile and aggregate search."""
+    """Match public catalog names and credits for Web, mobile and aggregate search."""
     _sync_people(runtime_state, session)
     refresh_cards(session)
-    actor_filter = _actor_text_match(actor_name) if actor_name else true()
+    actor_filter: ColumnElement[bool] = _actor_text_match(actor_name) if actor_name else true()
+    if actors:
+        actor_filter = and_(actor_filter, _actor_id_match(session, actors, match_all=actors_all))
     if not query:
         return actor_filter
 
@@ -526,7 +545,10 @@ def catalog_text_match(
     )):
         phrase = '"' + query.replace('"', '""') + '"'
         candidates = select(literal_column("rowid", Integer)).select_from(text("mdc_works_fts")).where(
-            text("mdc_works_fts MATCH :catalog_query").bindparams(catalog_query=phrase)
+            # A dynamic playlist rule and its in-page search can both use FTS.
+            text("mdc_works_fts MATCH :catalog_query").bindparams(
+                bindparam("catalog_query", phrase, unique=True),
+            )
         )
         local_match = and_(literal_column("works.rowid").in_(candidates), local_match)
     # Resolve indexed branches separately so an alias match cannot force a full
@@ -555,7 +577,7 @@ def build_catalog_router(
 
     def filtered_statement(
         filters: CatalogFilter, request: Request, session: Session,
-        actor_profiles: dict[str, CatalogPerson] | None = None, text_match: ColumnElement[bool] | None = None,
+        text_match: ColumnElement[bool] | None = None,
     ) -> Select[tuple[Work]]:
         statement = select(Work)
         if filters.category != "all":
@@ -573,10 +595,12 @@ def build_catalog_router(
                     Collection, Collection.id == WorkCollection.collection_id,
                 ).where(Collection.kind.in_(("studio", "organization") if kind == "studio" else (kind,)),
                         Collection.name == name)))
-        if filters.q.strip() or filters.actor_name:
+        if filters.q.strip() or filters.actor_name or filters.actors:
             if text_match is None:
-                text_match = catalog_text_match(runtime(request), session, filters.q.strip(),
-                                                actor_name=filters.actor_name)
+                text_match = catalog_text_match(
+                    runtime(request), session, filters.q.strip(), actor_name=filters.actor_name,
+                    actors=filters.actors, actors_all=filters.actors_all,
+                )
             statement = statement.where(text_match)
         if filters.studio_name:
             statement = statement.where(Work.studio == filters.studio_name)
@@ -594,12 +618,6 @@ def build_catalog_router(
             statement = statement.where(Work.id.in_(select(memberships.c.work_id).where(
                 memberships.c.series_id.in_(filters.series),
             )))
-        if filters.actors:
-            profiles = (actor_profiles if actor_profiles is not None
-                        else _person_index(people(request, session)))
-            groups = [set(profiles[key].work_ids) if key in profiles else set() for key in filters.actors]
-            ids = set.intersection(*groups) if filters.actors_all else set.union(*groups)
-            statement = statement.where(Work.id.in_(ids))
         if filters.tags or filters.exclude_tags or filters.genres:
             spellings = select(work_tags.c.raw).distinct().cte().prefix_with("MATERIALIZED")
 
@@ -732,11 +750,18 @@ def build_catalog_router(
         order_column: SQLColumnExpression[str] | SQLColumnExpression[datetime]
         if filters.sort == "ranked":
             honors = JavRankingIndexCache(runtime(request).settings.data_dir / "javranking").read_honors_map()
-            # Fixed-width keys keep cursor ordering stable, including unranked works.
-            order_column = case({code: f"{info.rank or 999999999:09d}" for code, info in honors.items()},
-                                value=Work.primary_code, else_="999999999") if honors else cast(
-                                    "999999999", String,
-                                )
+            # Match the comparison keys used by badges. A materialized lookup
+            # avoids binding two CASE parameters per entry for each cursor comparison.
+            ranks = {key: f"{info.rank:09d}" for key, info in honors.items() if info.rank}
+            if ranks:
+                source = func.json_each(json.dumps(ranks)).table_valued("key", "value")
+                lookup = select(source.c.key, source.c.value).cte().prefix_with("MATERIALIZED")
+                rank = select(lookup.c.value).where(
+                    lookup.c.key == func.mdc_comparison_key(Work.primary_code),
+                ).scalar_subquery()
+                order_column = func.coalesce(rank, "999999999")
+            else:
+                order_column = cast("999999999", String)
             ascending = True
         elif filters.sort == "swipe":
             missing_cover = gap_conditions()[MetadataGap.COVER]
@@ -777,9 +802,16 @@ def build_catalog_router(
             Work.id.asc() if ascending else Work.id.desc(),
         )
 
+    def card_query(statement: Select[tuple[Work]]) -> Select[tuple[Work]]:
+        artwork = (Work.artwork, Work.field_locks) if prefix == "/api/catalog" else ()
+        return statement.options(load_only(
+            Work.id, Work.title, Work.primary_code, Work.release_date, Work.actors, Work.tags,
+            Work.studio, Work.label, Work.series, Work.family, Work.category, Work.runtime_seconds,
+            Work.rating_value, Work.rating_max, *artwork, raiseload=True,
+        ))
+
     def query_works(filters: CatalogFilter, request: Request, session: Session) -> CatalogPage:
         statement = filtered_statement(filters, request, session)
-        total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
         order_column, ascending = work_order(filters, request)
         scope_fields = {"cursor", "limit"}
         if filters.missing_metadata is None:
@@ -788,7 +820,10 @@ def build_catalog_router(
         if filters.sort in ("random", "swipe"):
             # A cursor from the former ID-suffix ordering cannot resume this sequence.
             scope_data = b"shuffle-v2:" + scope_data
+        elif filters.sort == "ranked":
+            scope_data = b"ranked-v2:" + scope_data
         scope = hashlib.sha256(scope_data).hexdigest()
+        count = statement.with_only_columns(func.count(), maintain_column_froms=True)
         if filters.cursor:
             try:
                 cursor_scope, value, last_id = json.loads(base64.urlsafe_b64decode(filters.cursor))
@@ -801,57 +836,48 @@ def build_catalog_router(
                 ))
             except (ValueError, TypeError) as exc:
                 raise HTTPException(400, "invalid catalog cursor") from exc
-        statement = statement.order_by(
-            order_column.asc() if ascending else order_column.desc(),
+        total = session.scalar(count) or 0
+        order_key: ColumnElement[str | datetime] = order_column.label("order_key")
+        page = card_query(statement).add_columns(order_key).order_by(
+            order_key.asc() if ascending else order_key.desc(),
             Work.id.asc() if ascending else Work.id.desc(),
         )
-        rows = list(session.scalars(statement.limit(filters.limit + 1)))
-        taxonomies = {entry.work_id: entry for entry in session.scalars(
-            select(WorkTaxonomy).where(WorkTaxonomy.work_id.in_([w.id for w in rows])),
-        )}
+        rows = session.execute(page.limit(filters.limit + 1)).all()
         next_cursor = None
         if len(rows) > filters.limit:
-            last = rows[filters.limit - 1]
-            if filters.sort in ("title", "code", "random", "ranked", "swipe"):
-                value = str(session.scalar(select(order_column).where(Work.id == last.id)))
-            elif filters.sort in ("newest", "oldest"):
-                explicit = taxonomies.get(last.id)
-                value = (f"{explicit.release_year:04d}-01-01"
-                         if explicit and explicit.release_year else str(last.release_date)
-                         if last.release_date else "9999-12-31" if ascending else "0000-01-01")
-            else:
-                value = last.created_at.isoformat()
+            last, key = rows[filters.limit - 1]
+            value = key.isoformat() if isinstance(key, datetime) else str(key)
             encoded = json.dumps([scope, value, last.id]).encode()
             next_cursor = base64.urlsafe_b64encode(encoded).decode()
-        cards = work_cards(request, session, rows[:filters.limit], taxonomies)
+        cards = work_cards(request, session, [work for work, _ in rows[:filters.limit]])
         return CatalogPage(items=cards, next_cursor=next_cursor, total=total)
 
-    def work_cards(
-        request: Request, session: Session, rows: list[Work], taxonomies: dict[str, WorkTaxonomy],
-    ) -> list[CatalogCard]:
-        poster_prefix = "/api/media/v1" if prefix != "/api/catalog" else "/api"
-        names = catalog_credit_names(runtime(request), session, rows)
-        cards = [_card(w, poster_prefix).model_copy(update={
-            "year": taxonomies[w.id].release_year or (w.release_date.year if w.release_date else None),
-        }) if w.id in taxonomies else _card(w, poster_prefix) for w in rows]
+    def work_cards(request: Request, session: Session, rows: list[Work]) -> list[CatalogCard]:
+        if not rows:
+            return []
+        runtime_state = runtime(request)
+        work_ids = [work.id for work in rows]
+        years = dict(session.execute(select(WorkTaxonomy.work_id, WorkTaxonomy.release_year).where(
+            WorkTaxonomy.work_id.in_(work_ids),
+        )).tuples().all())
+        names = catalog_credit_names(runtime_state, session, rows)
         refs = work_classifications(session, rows)
-        cards = [card.model_copy(update={"classification_refs": refs[card.id]}) for card in cards]
-        cards = [card.model_copy(update={"actors": names[card.id]})
-                 if card.id in names else card for card in cards]
-        if prefix == "/api/catalog":
-            images = resolve_work_display_images(
-                rows, data_dir=runtime(request).settings.data_dir,
-            )
-            local_ids = set(session.scalars(select(MediaAsset.work_id).where(
-                MediaAsset.work_id.in_([card.id for card in cards]),
-            )))
-            ranking = JavRankingIndexCache(runtime(request).settings.data_dir / "javranking")
-            for card in cards:
-                card.poster = images.get(card.id) or ""
-                card.has_local_media = card.id in local_ids
-                honor = ranking.lookup_honors(card.code)
-                if honor:
-                    card.javranking_rank, card.javranking_score = honor.rank, honor.score
+        web = prefix == "/api/catalog"
+        data_dir = runtime_state.settings.data_dir
+        images = resolve_work_display_images(rows, data_dir=data_dir) if web else {}
+        local_ids = set(session.scalars(select(MediaAsset.work_id).where(
+            MediaAsset.work_id.in_(work_ids),
+        ))) if web else set()
+        honors = JavRankingIndexCache(data_dir / "javranking").read_honors_map() if web else {}
+        cards: list[CatalogCard] = []
+        for work in rows:
+            poster = (images.get(work.id) or "") if web else f"/api/media/v1/works/{work.id}/poster"
+            card = _card(work, year=years.get(work.id), actors=names.get(work.id, work.actors), poster=poster)
+            card.classification_refs.update(refs[work.id].items())
+            card.has_local_media = work.id in local_ids
+            if honors and (honor := honors.get(to_comparison_key(card.code))):
+                card.javranking_rank, card.javranking_score = honor.rank, honor.score
+            cards.append(card)
         return cards
 
     if prefix != "/api/catalog":
@@ -886,14 +912,11 @@ def build_catalog_router(
                     statement = statement.where(catalog_text_match(runtime(request), session, q.strip()))
                 matching = statement.with_only_columns(Work.id).order_by(None).subquery()
                 total = session.scalar(select(func.count()).select_from(matching)) or 0
-                rows = list(session.scalars(statement.offset(offset).limit(limit)))
-                taxonomies = {entry.work_id: entry for entry in session.scalars(
-                    select(WorkTaxonomy).where(WorkTaxonomy.work_id.in_([w.id for w in rows])),
-                )}
+                rows = list(session.scalars(card_query(statement).offset(offset).limit(limit)))
                 end = offset + len(rows)
                 return PlaylistPage(
                     name=playlist.name, revision=playlist.revision,
-                    items=work_cards(request, session, rows, taxonomies), total=total,
+                    items=work_cards(request, session, rows), total=total,
                     next_offset=end if rows and end < total else None,
                 )
 
@@ -977,35 +1000,9 @@ def build_catalog_router(
             runtime_state = runtime(request)
             query = fold_name(q)
             with runtime_state.database.session() as session:
-                if not ids and not followed:
-                    _card_snapshot(runtime_state, session)
-                    cards, total = web_cards(session, query, sort, offset, limit)
-                    for card in cards:
-                        card.image_url = actor_images().display_url(card.image_url)
-                    return PeoplePage(
-                        items=cards,
-                        next_offset=offset + limit if offset + limit < total else None,
-                        total=total,
-                    )
+                _card_snapshot(runtime_state, session)
                 if ids:
-                    _card_snapshot(runtime_state, session)
-                    resolved_targets: dict[str, str] = {}
-                    for raw_key in ids:
-                        ref = session.get(CatalogPersonReference, raw_key)
-                        if ref is None and ":" not in raw_key:
-                            ref = (
-                                session.get(CatalogPersonReference, f"jav:{raw_key}")
-                                or session.get(CatalogPersonReference, f"nj:{raw_key}")
-                            )
-                        target_id = ref.person_id if ref is not None else raw_key
-                        seen_chain: set[str] = set()
-                        while target_id not in seen_chain:
-                            seen_chain.add(target_id)
-                            rec = session.get(CatalogPersonRecord, target_id)
-                            if rec is None or not rec.merged_into:
-                                break
-                            target_id = rec.merged_into
-                        resolved_targets[raw_key] = target_id
+                    resolved_targets = resolve_person_ids(session, ids)
                     unique_ids = sorted(set(resolved_targets.values()))
                     card_names = {
                         str(cid): str(cname)
@@ -1025,26 +1022,16 @@ def build_catalog_router(
                             if target_id in card_names
                         },
                     )
-                _sync_people(runtime_state, session)
-                profiles = stored_people(session)
-                names = Counter(person.name for person in profiles)
-                prefs = runtime_state.library_prefs_store.load()
-                matches = [
-                    person for person in profiles
-                    if (not query or any(query in name.casefold() for name in [person.name, *person.aliases]))
-                    and _person_tags(person, prefs)[0]
-                ]
-                matches.sort(key=lambda p: (
-                    -len(p.work_ids) if sort == "works" else 0, p.name.casefold(), p.id,
-                ))
+                favorites = None
+                if followed:
+                    prefs = runtime_state.library_prefs_store.load()
+                    favorites = [key for key, state in prefs.actor_tags.items() if state.favorite]
+                cards, total = web_cards(session, query, sort, offset, limit, favorites=favorites)
+                for card in cards:
+                    card.image_url = actor_images().display_url(card.image_url)
                 return PeoplePage(
-                    items=[PersonCard(
-                        id=p.id, name=p.name, aliases=p.aliases[:2],
-                        image_url=actor_images().display_url(p.image_url), work_count=len(p.work_ids),
-                        revision=p.revision, same_name=names[p.name] > 1,
-                    ) for p in matches[offset:offset + limit]],
-                    next_offset=offset + limit if offset + limit < len(matches) else None,
-                    total=len(matches),
+                    items=cards, total=total,
+                    next_offset=offset + limit if offset + limit < total else None,
                 )
 
     @router.post("/metadata-gaps")
@@ -1063,13 +1050,16 @@ def build_catalog_router(
     @router.post("/facets")
     def facets(filters: CatalogFilter, request: Request) -> dict[str, list[Facet | TagFacet]]:
         with runtime(request).database.session() as session:
-            actor_profiles = _person_index(people(request, session)) if filters.actors else None
             q = filters.q.strip()
-            text_match = (catalog_text_match(runtime(request), session, q, actor_name=filters.actor_name)
-                          if q or filters.actor_name else None)
+            text_match = None
+            if q or filters.actor_name or filters.actors:
+                text_match = catalog_text_match(
+                    runtime(request), session, q, actor_name=filters.actor_name,
+                    actors=filters.actors, actors_all=filters.actors_all,
+                )
 
             def matching(selected: CatalogFilter) -> Select[tuple[Work]]:
-                return filtered_statement(selected, request, session, actor_profiles, text_match)
+                return filtered_statement(selected, request, session, text_match)
 
             year_filters = filters.model_copy(update={
                 "year_from": None, "year_to": None, "unknown_year": False,
@@ -1281,7 +1271,7 @@ def build_catalog_router(
         @router.put("/people/{person_id}/works")
         def edit_credit(person_id: str, payload: PersonWorkEdit, request: Request) -> CatalogPerson:
             with runtime(request).database.session() as session:
-                people(request, session)
+                _sync_people(runtime(request), session)
                 current = stored_person(session, person_id, private=True)
                 if session.get(Work, payload.work_id) is None:
                     raise HTTPException(404, "work not found")
@@ -1319,7 +1309,7 @@ def build_catalog_router(
             person_id: str, payload: PersonPreference, request: Request,
         ) -> PersonPreference:
             with runtime(request).database.session() as session:
-                people(request, session)
+                _sync_people(runtime(request), session)
                 current = stored_person(session, person_id)
                 keys = [current.id, *[ref.split(":", 1)[-1] for ref in current.refs]]
                 runtime(request).library_prefs_store.set_actor_tag_group(
@@ -1360,7 +1350,7 @@ def build_catalog_router(
             except (UnidentifiedImageError, OSError, ValueError) as exc:
                 raise HTTPException(415, "invalid image") from exc
             with runtime(request).database.session() as session:
-                people(request, session)
+                _sync_people(runtime(request), session)
                 current = stored_person(session, person_id, private=True)
                 if current.revision != revision:
                     raise HTTPException(409, "person changed; reload")
@@ -1390,7 +1380,7 @@ def build_catalog_router(
         @router.put("/people/{person_id}")
         def update_person(person_id: str, payload: PersonEdit, request: Request) -> CatalogPerson:
             with runtime(request).database.session() as session:
-                people(request, session)
+                _sync_people(runtime(request), session)
                 current = stored_person(session, person_id, private=True)
                 if ("image_url" in payload.model_fields_set
                         and payload.image_url == actor_images().display_url(current.image_url)):
@@ -1400,7 +1390,7 @@ def build_catalog_router(
         @router.post("/people-merge")
         def merge_person(payload: MergeRequest, request: Request) -> dict[str, str]:
             with runtime(request).database.session() as session:
-                people(request, session)
+                _sync_people(runtime(request), session)
                 entry = merge_people(session, payload)
                 return {"merge_id": entry.id}
 

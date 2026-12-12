@@ -1,6 +1,7 @@
 import { orderedSources } from "../lib/playbackSources";
 import { useEffect, useRef, useState } from "react";
-import { api, appUrl } from "../api";
+import { api } from "../api";
+import { appendCatalogItems, queryCatalog, type CatalogPage } from "../lib/catalogQuery";
 import { InAppPlayer, type PlayerSource } from "../components/InAppPlayer";
 import type { CatalogFeedStart } from "./UnifiedCatalogView";
 
@@ -74,14 +75,11 @@ export function CatalogFeedView({ initial, onState, onClose, onOpenWork }: Props
     const controller = new AbortController();
     pageRequest.current = controller;
     try {
-      const response = await fetch(appUrl("/api/catalog/works/query")!, {
-        signal: controller.signal, method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...initial.filters, cursor })
-      });
-      if (!response.ok) throw new Error("下一页读取失败");
-      const page: { items: CatalogFeedStart["items"]; next_cursor: string | null } = await response.json();
-      if (!active.current) return;
-      const next = [...new Map([...items, ...page.items].map(item => [item.id, item])).values()];
+      const page = await queryCatalog<CatalogPage>(
+        "works/query", { ...initial.filters, cursor }, controller.signal,
+      );
+      if (!active.current || controller.signal.aborted) return;
+      const next = appendCatalogItems(items, page.items);
       setItems(next); setCursor(page.next_cursor);
       onState({ ...initial, items: next, nextCursor: page.next_cursor, index: currentIndex.current });
     } catch (e) { if (active.current && !controller.signal.aborted) setError(String(e)); }
