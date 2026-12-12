@@ -256,8 +256,7 @@ def enrich_existing_jav_from_dump(
         if name == "tags":
             return bool(work.tags)
         if name == "artwork":
-            art = work.artwork if isinstance(work.artwork, list) else []
-            return len(art) > 0
+            return work.has_cover
         return False
 
     def gaps(work: Work) -> list[str]:

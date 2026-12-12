@@ -306,6 +306,10 @@ class Database:
             asset_columns = {
                 str(row[1]) for row in connection.exec_driver_sql("PRAGMA table_info(media_assets)")
             }
+            if "sidecar_state" not in asset_columns:
+                connection.exec_driver_sql(
+                    "ALTER TABLE media_assets ADD COLUMN sidecar_state JSON NOT NULL DEFAULT '{}'"
+                )
             if "modified_ns" not in asset_columns:
                 connection.exec_driver_sql(
                     "ALTER TABLE media_assets ADD COLUMN modified_ns INTEGER NOT NULL DEFAULT 0"
@@ -440,7 +444,7 @@ def missing_provider_fields(work: Work) -> frozenset[str]:
         "actors": bool(_named_actor_list(work.actors)),
         "directors": bool(work.directors),
         "tags": bool(work.tags),
-        "artwork": bool(work.artwork),
+        "artwork": work.has_cover,
     }
     sources = work.field_sources or {}
     return frozenset(
@@ -2142,19 +2146,15 @@ class Repository:
                 sources["tags"] = record.provider
             if overwrite:
                 self._merge_filename_tags(work, (asset.path for asset in self.list_assets_for_work(work.id)))
-        if record.artwork and (not only_missing or "artwork" in missing):
-            if not work.artwork:
-                work.artwork = _merge_artwork(work.artwork, record, replace=False)
+        if record.artwork and can_write("artwork") and not work.artwork_locked:
+            if fill_missing_cover(work, record):
                 if only_missing:
                     sources["artwork"] = record.provider
-            else:
-                # Keep first cover/poster set; still attach new sample stills from providers.
+            elif not only_missing:
                 samples = tuple(item for item in record.artwork if item.kind == "sample")
                 if samples:
                     work.artwork = _merge_artwork(
-                        work.artwork,
-                        record.model_copy(update={"artwork": samples}),
-                        replace=False,
+                        work.artwork, record.model_copy(update={"artwork": samples}), replace=False,
                     )
         if not only_missing and record.rating is not None and (overwrite or work.rating_value is None):
             work.rating_value = float(record.rating)
@@ -2595,13 +2595,23 @@ def _merge_unique(current: list[str], incoming: tuple[str, ...], *, replace: boo
     return values
 
 
+def fill_missing_cover(work: Work, record: ProviderRecord) -> bool:
+    """Keep samples and their cache paths when adding the first usable cover."""
+    if work.has_cover or work.artwork_locked:
+        return False
+    if not any(image.kind.lower() != "sample" for image in record.artwork):
+        return False
+    work.artwork = _merge_artwork(work.artwork, record, replace=False)
+    return True
+
+
 def _merge_artwork(
     current: list[dict[str, object]],
     record: ProviderRecord,
     *,
     replace: bool,
 ) -> list[dict[str, object]]:
-    values = [] if replace else list(current)
+    values = [] if replace else [item for item in current or () if isinstance(item, dict)]
     seen = {(str(item.get("kind")), str(item.get("url"))) for item in values}
     for artwork in record.artwork:
         payload = artwork.model_dump(mode="json")

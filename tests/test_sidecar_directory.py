@@ -2,6 +2,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from PIL import Image
 
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.media.nfo_import import (
@@ -134,3 +135,81 @@ def test_media_symlink_cannot_complete_a_letter_volume_group(tmp_path: Path) -> 
     layout = SidecarDirectory.inspect(directory)
     assert not layout.shared and layout.volume_code is None
     assert resolve_sidecar_nfo(media, layout) is None
+
+
+def test_incremental_scan_detects_owned_sidecars_after_database_upgrade(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    for name in ("SSIS-123.strm", "SSIS-999.strm"):
+        (media / name).write_text("https://example.com/video", encoding="utf-8")
+    database = Database(f"sqlite:///{tmp_path / 'legacy.db'}")
+    database.initialize()
+    cache = tmp_path / "art"
+    with database.session() as session:
+        repo = Repository(session)
+        initial_library = repo.create_library(
+            name="test", root_path=str(media), recursive=True, organize_template="{title}",
+        )
+        assert Scanner(repo, artwork_dir=cache).scan(initial_library).queued == 2
+        library_id = initial_library.id
+    with database.engine.begin() as connection:
+        connection.exec_driver_sql("ALTER TABLE media_assets DROP COLUMN sidecar_state")
+    database.initialize()
+    with database.session() as session:
+        repo = Repository(session)
+        library = repo.get_library(library_id)
+        assert library is not None
+        scanner = Scanner(repo, artwork_dir=cache)
+        (media / "movie.nfo").write_text("<movie><title>Other</title></movie>", encoding="utf-8")
+        Image.new("RGB", (40, 60), "green").save(media / "poster.jpg")
+        nfo = media / "SSIS-123.nfo"
+        poster = media / "SSIS-123-poster.png"
+        with patch.object(scanner, "_probe_asset", side_effect=AssertionError("media re-probed")):
+            assert scanner.scan(library, only_new=True, release_writes=repo.commit).updated == 0
+            nfo.write_text("<movie><num>SSIS-999</num><title>Conflict</title></movie>", encoding="utf-8")
+            Image.new("RGB", (40, 60), "red").save(poster)
+            result = scanner.scan(library, only_new=True, release_writes=repo.commit)
+            assert len(result.errors) == 1 and "NFO code conflict" in result.errors[0]
+            assert result.updated == 0 and not repo.list_works() and not cache.exists()
+
+            nfo.write_text("<movie><num>SSIS-123</num><title>First</title></movie>", encoding="utf-8")
+            result = scanner.scan(library, only_new=True, release_writes=repo.commit)
+            assert (result.discovered, result.updated, result.identified, result.queued, result.errors) == (
+                0, 1, 1, 0, (),
+            )
+            (work,) = repo.list_works()
+            assert work.title == "First"
+            cached = cache / work.id / "poster.png"
+            thumb = cache / work.id / "thumb.jpg"
+            assert cached.read_bytes() == poster.read_bytes()
+            first_thumb = thumb.read_bytes()
+            unchanged = scanner.scan(library, only_new=True, release_writes=repo.commit)
+            assert unchanged.updated == 0 and not unchanged.errors
+
+            # Old scanner records had only these three fields.
+            work.artwork = [{key: work.artwork[0][key] for key in ("url", "kind", "local_path")}]
+            repo.update_work_fields(work, title="My edit")
+            nfo.write_text("<movie><title>External</title><studio>New studio</studio>"
+                           "<lockdata>true</lockdata></movie>", encoding="utf-8")
+            Image.new("RGB", (40, 60), "blue").save(poster)
+            assert scanner.scan(library, only_new=True, release_writes=repo.commit).updated == 1
+            assert work.title == "My edit" and work.studio == "New studio"
+            assert cached.read_bytes() == poster.read_bytes() and thumb.read_bytes() != first_thumb
+            assert len(work.artwork) == 1
+            assert scanner.scan(library, only_new=True, release_writes=repo.commit).updated == 0
+
+            poster.unlink()
+            poster = poster.with_suffix(".jpg")
+            Image.new("RGB", (40, 60), "purple").save(poster)
+            result = scanner.scan(library, only_new=True, release_writes=repo.commit)
+            assert result.updated == 1 and not result.errors and not cached.exists()
+            cached = cached.with_suffix(".jpg")
+            assert work.artwork[0]["local_path"] == str(cached) and cached.read_bytes() == poster.read_bytes()
+
+            repo.prefer_work_poster(work, artwork_index=0, artwork_root=cache)
+            preferred = cached.read_bytes()
+            Image.new("RGB", (40, 60), "yellow").save(poster)
+            assert not scanner.scan(library, only_new=True, release_writes=repo.commit).errors
+            assert work.artwork[0]["preferred"] is True and cached.read_bytes() == preferred
+            other = repo.get_asset_by_path(str(media / "SSIS-999.strm"))
+            assert other is not None and other.work_id is None

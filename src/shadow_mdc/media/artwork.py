@@ -393,14 +393,14 @@ LIST_THUMB_MAX_WIDTH = 480
 
 
 def ensure_list_thumbnail(
-    work_root: Path, source: Path, *, max_width: int = LIST_THUMB_MAX_WIDTH
+    work_root: Path, source: Path, *, max_width: int = LIST_THUMB_MAX_WIDTH, refresh: bool = False
 ) -> Path | None:
     """Create data/artwork/<work>/thumb.jpg for faster works-grid rendering."""
 
     if not source.is_file():
         return None
     existing = directory_index.file_with_stem(work_root, "thumb")
-    if existing is not None:
+    if existing is not None and (not refresh or existing.name != "thumb.jpg" or existing.is_symlink()):
         return existing
     try:
         with Image.open(source) as opened:
@@ -410,9 +410,13 @@ def ensure_list_thumbnail(
                 ratio = max_width / float(width)
                 image = image.resize((max_width, max(1, int(height * ratio))), Image.Resampling.LANCZOS)
             destination = work_root / "thumb.jpg"
-            temporary = work_root / "thumb.jpg.tmp"
-            image.save(temporary, format="JPEG", quality=85, optimize=True)
-            temporary.replace(destination)
+            with tempfile.NamedTemporaryFile(dir=work_root, prefix=".thumb-", delete=False) as stream:
+                temporary = Path(stream.name)
+            try:
+                image.save(temporary, format="JPEG", quality=85, optimize=True)
+                temporary.replace(destination)
+            finally:
+                temporary.unlink(missing_ok=True)
             directory_index.invalidate(work_root)
             return destination
     except OSError:

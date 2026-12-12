@@ -30,7 +30,7 @@ from .db.models import (
     WorkMagnet,
     WorkTaxonomy,
 )
-from .db.repository import Repository
+from .db.repository import Repository, fill_missing_cover
 from .domain import IdentityHints
 from .enums import MatchDecision, MediaCategory, QueryMode
 from .identity import extract_code
@@ -152,7 +152,7 @@ def _missing_metadata_fields(work: Work, fields: Set[str]) -> set[str]:
     return {
         key for key, value in {
             "title": work.title, "plot": work.plot, "actors": work.actors,
-            "artwork": work.artwork, "runtime_seconds": work.runtime_seconds,
+            "artwork": work.has_cover or work.artwork_locked, "runtime_seconds": work.runtime_seconds,
         }.items() if key in fields and not value
     }
 
@@ -404,8 +404,7 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                                 written.append("actors")
                             if "runtime_seconds" in missing and record.runtime_seconds:
                                 written.append("runtime_seconds")
-                            if "artwork" in missing and record.artwork:
-                                work.artwork = [item.model_dump(mode="json") for item in record.artwork]
+                            if "artwork" in missing and fill_missing_cover(work, record):
                                 written.append("artwork")
                             work.field_sources = {
                                 **(work.field_sources or {}),
@@ -437,7 +436,7 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 errors.extend(
                     item.detail or "translation failed" for item in results if item.status == "failed"
                 )
-            if "artwork" in fields and work.artwork:
+            if "artwork" in fields and work.has_cover:
                 _, result = await acquire_work_artwork(repo, ArtworkStore(
                     app_runtime.settings.data_dir / "artwork",
                     app_runtime.http,

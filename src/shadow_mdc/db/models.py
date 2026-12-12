@@ -3,6 +3,7 @@ from datetime import UTC, date, datetime
 
 from sqlalchemy import (
     JSON,
+    ColumnElement,
     Date,
     DateTime,
     Float,
@@ -12,7 +13,14 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    and_,
+    case,
+    exists,
+    func,
+    or_,
+    select,
 )
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from ..enums import (
@@ -59,6 +67,10 @@ class Library(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
+_COVER_LOCATIONS = ("url", "local_path")
+_COVER_WHITESPACE = " \t\n\r\u3000"
+
+
 class Work(Base):
     __tablename__ = "works"
     __table_args__ = (
@@ -93,6 +105,44 @@ class Work(Base):
     reviews: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    @property
+    def artwork_locked(self) -> bool:
+        return "artwork" in (self.field_locks or []) or (self.field_sources or {}).get("artwork") in {
+            "manual", "local-manual",
+        }
+
+    @hybrid_property
+    def has_cover(self) -> bool:
+        """Whether the metadata contains a non-sample image URL or local path."""
+        for item in self.artwork or ():
+            if not isinstance(item, dict) or str(item.get("kind", "")).lower() == "sample":
+                continue
+            for key in _COVER_LOCATIONS:
+                value = item.get(key)
+                if isinstance(value, str) and value.strip(_COVER_WHITESPACE):
+                    return True
+        return False
+
+    @has_cover.inplace.expression
+    @classmethod
+    def _has_cover_expression(cls) -> ColumnElement[bool]:
+        artwork = func.json_each(cls.artwork).table_valued("value", "type")
+        # json_each returns unquoted strings for legacy scalar entries.
+        item = case((artwork.c.type == "object", artwork.c.value), else_="{}")
+        locations = [
+            and_(
+                func.json_type(item, f"$.{key}") == "text",
+                func.trim(func.json_extract(item, f"$.{key}"), _COVER_WHITESPACE) != "",
+            )
+            for key in _COVER_LOCATIONS
+        ]
+        return exists(
+            select(1).select_from(artwork).where(
+                func.lower(func.coalesce(func.json_extract(item, "$.kind"), "")) != "sample",
+                or_(*locations),
+            )
+        )
 
 
 class WorkMagnet(Base):
@@ -175,6 +225,7 @@ class MediaAsset(Base):
     size: Mapped[int] = mapped_column(Integer)
     modified_ns: Mapped[int] = mapped_column(Integer, default=0)
     duration_seconds: Mapped[float | None] = mapped_column(Float)
+    sidecar_state: Mapped[dict[str, str]] = mapped_column(JSON, default=dict, server_default="{}")
     media_info: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
     oshash: Mapped[str | None] = mapped_column(String(16), index=True)
     state: Mapped[str] = mapped_column(String(30), default=AssetState.NEW.value, index=True)

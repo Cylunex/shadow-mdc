@@ -1,5 +1,7 @@
+import filecmp
 import os
 import shutil
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,7 +11,7 @@ from pydantic import BaseModel, ConfigDict
 from ..db.models import Library, MediaAsset, Work
 from ..db.repository import Repository
 from ..domain import MediaTechnicalInfo
-from ..enums import ContentFamily, MediaCategory, QueryMode, RecognitionScope
+from ..enums import AssetState, ContentFamily, MediaCategory, QueryMode, RecognitionScope
 from ..identity import IdentityAliasRules, build_identity_hints
 from ..media import directory_index
 from ..media.artwork import ensure_list_thumbnail
@@ -23,6 +25,7 @@ from ..media.nfo_import import (
 )
 from ..media.oshash import compute_oshash
 from ..media.parts import (
+    SIDECAR_EXTENSIONS,
     SidecarDirectory,
     volume_merge_identity_blocks,
 )
@@ -108,6 +111,35 @@ class ScanProbe:
     oshash: str | None
 
 
+@dataclass(frozen=True)
+class _AssetSidecars:
+    nfo: Path | None
+    images: dict[str, Path]
+    revisions: dict[str, str]
+
+    @classmethod
+    def read(cls, path: Path, directory: SidecarDirectory, *, include_images: bool) -> "_AssetSidecars":
+        if not directory.filenames:
+            return cls(None, {}, {})
+        nfo = resolve_sidecar_nfo(path, directory)
+        images = sibling_artwork_paths(path, directory) if include_images else {}
+        files = dict(images)
+        if nfo is not None:
+            files["nfo"] = nfo
+        revisions = {}
+        for kind, file in files.items():
+            stat = file.stat()
+            revisions[kind] = (
+                f"{file.name}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
+            )
+        return cls(nfo, images, revisions)
+
+    def state(self, asset: MediaAsset) -> dict[str, str]:
+        if self.revisions and asset.work_id:
+            return {**self.revisions, "work_id": asset.work_id}
+        return self.revisions
+
+
 class Scanner:
     def __init__(
         self,
@@ -171,7 +203,8 @@ class Scanner:
                     if cancelled is not None and cancelled():
                         break
                     try:
-                        self._probes[candidate] = self._probe_asset(candidate)
+                        if not only_new or self._unchanged_asset(candidate) is None:
+                            self._probes[candidate] = self._probe_asset(candidate)
                     except (OSError, ValueError) as exc:
                         self._probes[candidate] = exc
                 if cancelled is not None and cancelled():
@@ -196,29 +229,30 @@ class Scanner:
                 if checkpoint is not None:
                     checkpoint(path, ())
                 continue
-            if only_new:
-                existing = self._repository.get_asset_by_path(str(path))
+            try:
+                directory = directories[path.parent]
+                existing = self._unchanged_asset(path) if only_new else None
+                obsolete: tuple[str, ...]
                 if existing is not None:
-                    try:
-                        stat = path.stat()
-                    except OSError as exc:
-                        errors.append(f"{path}: {exc}")
-                        continue
-                    if existing.size == stat.st_size and existing.modified_ns == stat.st_mtime_ns:
+                    if existing.state == AssetState.IGNORED.value:
                         skipped += 1
                         continue
-            try:
-                created, newly_queued, obsolete = self._scan_asset(
-                    library,
-                    root,
-                    path,
-                    sidecars=directories[path.parent],
-                    diagnostics=errors,
-                )
+                    files = _AssetSidecars.read(path, directory, include_images=self._artwork_dir is not None)
+                    if files.state(existing) == existing.sidecar_state:
+                        skipped += 1
+                        continue
+                    if not self._apply_sidecars(existing, directory, files, errors):
+                        continue
+                    created, newly_queued, obsolete = False, False, ()
+                    identified += int(existing.work_id is not None)
+                else:
+                    created, newly_queued, obsolete = self._scan_asset(
+                        library, root, path, sidecars=directory, diagnostics=errors,
+                    )
+                    identified += int(not newly_queued)
                 discovered += int(created)
                 updated += int(not created)
                 queued += int(newly_queued)
-                identified += int(not newly_queued)
                 obsolete_codes.extend(obsolete)
             except (OSError, ValueError) as exc:
                 errors.append(f"{path}: {exc}")
@@ -236,6 +270,14 @@ class Scanner:
             skipped=skipped,
             errors=tuple(errors),
         )
+
+    def _unchanged_asset(self, path: Path) -> MediaAsset | None:
+        asset = self._repository.get_asset_by_path(str(path))
+        if asset is not None:
+            stat = path.stat()
+            if asset.size == stat.st_size and asset.modified_ns == stat.st_mtime_ns:
+                return asset
+        return None
 
     def _probe_asset(self, path: Path) -> ScanProbe:
         stat = path.stat()
@@ -366,27 +408,8 @@ class Scanner:
             existing_work = self._repository.find_work_by_code(hints.code)
             if existing_work is not None:
                 self._repository.attach_asset_to_work(asset, existing_work)
-        # NFO-first rebuild: trust sidecar metadata before remote scrape (miyabi-inspired).
-        sibling_artwork_allowed = True
-        if asset.work_id is None:
-            result = NfoImporter(
-                self._repository,
-                policy=NfoImportPolicy(mode="trust"),
-            ).import_library_assets([asset], directories={path.parent: sidecars})
-            sibling_artwork_allowed = not result.errors
-            if diagnostics is not None:
-                diagnostics.extend(result.errors)
-            if result.trusted:
-                asset = self._repository.get_asset(asset.id) or asset
-        elif (nfo_path := resolve_sidecar_nfo(path, sidecars)) is not None:
-            warning = _adopt_nfo_manual_fields(self._repository, asset.work_id, nfo_path)
-            sibling_artwork_allowed = warning is None
-            if warning is not None and diagnostics is not None:
-                diagnostics.append(warning)
-        if sibling_artwork_allowed and asset.work_id is not None and self._artwork_dir is not None:
-            work = self._repository.get_work(asset.work_id)
-            if work is not None:
-                _adopt_sibling_artwork(self._repository, work, path, self._artwork_dir, sidecars)
+        files = _AssetSidecars.read(path, sidecars, include_images=self._artwork_dir is not None)
+        self._apply_sidecars(asset, sidecars, files, diagnostics)
         if (
             hints.code is None
             and confirmed_directory_actor
@@ -399,6 +422,29 @@ class Scanner:
             local_record,
         )
         return created, newly_queued, tuple(obsolete)
+
+    def _apply_sidecars(
+        self, asset: MediaAsset, directory: SidecarDirectory, files: _AssetSidecars,
+        diagnostics: list[str] | None,
+    ) -> bool:
+        if files.nfo is not None:
+            if asset.work_id is None:
+                importer = NfoImporter(self._repository, policy=NfoImportPolicy(mode="trust"))
+                result = importer.import_library_assets([asset], directories={files.nfo.parent: directory})
+                warnings = result.errors
+            else:
+                warning = _adopt_nfo_manual_fields(self._repository, asset.work_id, files.nfo)
+                warnings = (warning,) if warning else ()
+            if warnings:
+                if diagnostics is not None:
+                    diagnostics.extend(warnings)
+                return False
+        if files.images and asset.work_id and self._artwork_dir is not None:
+            work = self._repository.get_work(asset.work_id)
+            if work is not None:
+                _adopt_sibling_artwork(work, asset, self._artwork_dir, files)
+        asset.sidecar_state = files.state(asset)
+        return True
 
 
 def _apply_volume_merge_code(
@@ -493,7 +539,7 @@ def _discover_files(
                     if suffix in MEDIA_EXTENSIONS and entry.is_file(follow_symlinks=False):
                         paths.append(path)
                     continue
-                if suffix in {".nfo", ".txt"} and entry.is_file():
+                if suffix in SIDECAR_EXTENSIONS and entry.is_file():
                     sidecars.append(entry.name)
                 is_file = entry.is_file(follow_symlinks=False)
                 if suffix in MEDIA_EXTENSIONS and (is_file or entry.is_symlink()):
@@ -540,41 +586,74 @@ def _adopt_nfo_manual_fields(repository: Repository, work_id: str, nfo_path: Pat
     return None
 
 
-def _adopt_sibling_artwork(
-    repository: Repository, work: Work, media_path: Path, artwork_dir: Path, sidecars: SidecarDirectory,
-) -> None:
-    """Copy NFO-adjacent poster/fanart into the local artwork cache and make a list thumb."""
-
-    siblings = sibling_artwork_paths(media_path, sidecars)
-    if not siblings:
+def _adopt_sibling_artwork(work: Work, asset: MediaAsset, artwork_dir: Path, files: _AssetSidecars) -> None:
+    """Refresh cache files claimed by this asset, preserving user and provider artwork."""
+    if work.artwork_locked:
         return
     work_root = artwork_dir / work.id
-    work_root.mkdir(parents=True, exist_ok=True)
-    artwork = [dict(item) for item in (work.artwork or [])]
-    changed = False
-    for kind, source in siblings.items():
-        suffix = source.suffix.casefold() if source.suffix else ".jpg"
-        if suffix not in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
-            suffix = ".jpg"
-        destination = work_root / f"{kind}{suffix}"
-        if not destination.is_file():
-            shutil.copy2(source, destination)
-            directory_index.invalidate(work_root)
-            changed = True
-        ensure_list_thumbnail(work_root, destination)
-        already = any(
-            isinstance(item.get("local_path"), str) and Path(str(item["local_path"])) == destination
-            for item in artwork
+    artwork = [dict(item) for item in work.artwork or () if isinstance(item, dict)]
+    preferred = any(item.get("preferred") is True for item in artwork)
+    for kind, source in files.images.items():
+        if kind == "poster" and preferred:
+            continue
+        cached = directory_index.file_with_stem(work_root, kind)
+        destination = work_root / f"{kind}{source.suffix.casefold()}"
+        if destination.is_symlink() or (cached and cached.is_symlink()):
+            continue
+        previous = next((
+            item for item in artwork
+            if item.get("kind") == kind and _owns_sidecar_copy(item, asset, cached)
+        ), None)
+        foreign_paths = {
+            value for item in artwork
+            if item is not previous and isinstance(value := item.get("local_path"), str)
+        }
+        if str(destination) in foreign_paths or (cached is not None and str(cached) in foreign_paths):
+            continue
+        # Recover an uncommitted copy only if its bytes still match the source.
+        previous_path = previous.get("local_path") if previous else None
+        if (cached is not None and previous_path != str(cached)
+                and (cached != destination or not filecmp.cmp(source, cached, shallow=False))):
+            continue
+        if (cached != destination and destination.exists()
+                and not filecmp.cmp(source, destination, shallow=False)):
+            continue
+        use_thumbnail = not preferred and (
+            kind == "poster" or directory_index.file_with_stem(work_root, "poster") is None
         )
-        if not already:
-            artwork.append(
-                {
-                    "url": f"file://{destination}",
-                    "kind": kind,
-                    "local_path": str(destination),
-                }
-            )
-            changed = True
-    if changed:
-        work.artwork = artwork
-        repository._session.flush()
+        if (previous and cached == destination and destination.is_file()
+                and previous.get("sidecar_revision") == files.revisions[kind]):
+            if use_thumbnail:
+                ensure_list_thumbnail(work_root, destination)
+            continue
+        work_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=work_root, prefix=".sidecar-", delete=False) as stream:
+            temporary = Path(stream.name)
+        try:
+            shutil.copy2(source, temporary)
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+        if cached and cached != destination:
+            cached.unlink(missing_ok=True)
+        directory_index.invalidate(work_root)
+        if use_thumbnail:
+            ensure_list_thumbnail(work_root, destination, refresh=True)
+        if previous is None:
+            previous = {}
+            artwork.append(previous)
+        previous.update(
+            url=f"file://{destination}", kind=kind, local_path=str(destination),
+            source="local-sidecar", asset_id=asset.id, sidecar_revision=files.revisions[kind],
+        )
+        work.artwork = list(artwork)
+
+
+def _owns_sidecar_copy(item: dict[str, object], asset: MediaAsset, cached: Path | None) -> bool:
+    if item.get("source") == "local-sidecar":
+        return item.get("asset_id") == asset.id
+    # Before source tracking, scanner entries pointed both fields at the canonical copy.
+    return (
+        cached is not None and item.get("source") is None and item.get("asset_id") is None
+        and item.get("url") == f"file://{cached}" and item.get("local_path") == str(cached)
+    )

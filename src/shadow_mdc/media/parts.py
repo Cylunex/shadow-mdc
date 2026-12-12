@@ -410,6 +410,9 @@ def _explicit_stack(names: Sequence[str]) -> bool:
     return numbers == set(range(1, len(names) + 1))
 
 
+SIDECAR_EXTENSIONS = frozenset({".nfo", ".txt", ".jpg", ".jpeg", ".png", ".webp", ".gif"})
+
+
 @dataclass(frozen=True, slots=True)
 class SidecarDirectory:
     """Ownership snapshot for one enumeration; media symlinks reserve their filenames."""
@@ -418,19 +421,23 @@ class SidecarDirectory:
     shared: bool = False
     volume_code: str | None = None
     duplicate_stems: frozenset[str] = frozenset()
+    filenames: frozenset[str] = frozenset()
 
     @classmethod
     def from_names(
         cls, directory: Path, media: Sequence[str], sidecars: Sequence[str], *, linked_media: bool = False,
     ) -> "SidecarDirectory":
+        filenames = frozenset(_fold_name(name) for name in sidecars)
         if len(media) <= 1:
-            return cls(complete=True, shared=not linked_media)
-        volume_code = None if linked_media else directory_volume_merge_code(directory, media, sidecars)
+            return cls(complete=True, shared=not linked_media, filenames=filenames)
+        metadata = [name for name in sidecars if name.casefold().endswith((".nfo", ".txt"))]
+        volume_code = None if linked_media else directory_volume_merge_code(directory, media, metadata)
         counts = Counter(_fold_name(Path(name).stem) for name in media)
         return cls(
             complete=True,
             shared=volume_code is not None or (not linked_media and _explicit_stack(media)),
             volume_code=volume_code,
+            filenames=filenames,
             duplicate_stems=frozenset(stem for stem, count in counts.items() if count > 1),
         )
 
@@ -448,11 +455,14 @@ class SidecarDirectory:
                     ):
                         media.append(entry.name)
                         linked_media |= entry.is_symlink()
-                    elif suffix in {".nfo", ".txt"} and entry.is_file():
+                    elif suffix in SIDECAR_EXTENSIONS and entry.is_file():
                         sidecars.append(entry.name)
         except OSError:
             return cls()
         return cls.from_names(directory, media, sidecars, linked_media=linked_media)
+
+    def has_file(self, path: Path) -> bool:
+        return _fold_name(path.name) in self.filenames and path.is_file()
 
     def owns_stem(self, stem: str) -> bool:
         key = _fold_name(stem)

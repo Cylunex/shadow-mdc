@@ -2,7 +2,7 @@
 
 from enum import StrEnum
 
-from sqlalchemy import ColumnElement, Integer, case, cast, exists, func, or_, select
+from sqlalchemy import ColumnElement, Integer, cast, exists, func, or_, select
 
 from .catalog_duration import work_duration
 from .db.models import Work, WorkTaxonomy
@@ -35,23 +35,7 @@ def catalog_year() -> ColumnElement[int]:
 
 
 def gap_conditions() -> dict[MetadataGap, ColumnElement[bool]]:
-    artwork = func.json_each(Work.artwork).table_valued("value", "type")
-    # Legacy arrays can contain scalars. Only feed JSON objects to json_extract.
-    item = case((artwork.c.type == "object", artwork.c.value), else_="{}")
     whitespace = " \t\n\r\u3000"
-    has_cover = exists(
-        select(1)
-        .select_from(artwork)
-        .where(
-            func.lower(func.coalesce(func.json_extract(item, "$.kind"), "")) != "sample",
-            or_(
-                *(
-                    func.trim(func.json_extract(item, path), whitespace) != ""
-                    for path in ("$.url", "$.local_path")
-                )
-            ),
-        )
-    )
     tags = func.json_each(Work.tags).table_valued("value", "type")
     has_tag = exists(
         select(1)
@@ -63,7 +47,7 @@ def gap_conditions() -> dict[MetadataGap, ColumnElement[bool]]:
     )
     conditions = {
         MetadataGap.PLOT: func.trim(func.coalesce(Work.plot, ""), whitespace) == "",
-        MetadataGap.COVER: ~has_cover,
+        MetadataGap.COVER: ~Work.has_cover,
         MetadataGap.TAGS: ~has_tag,
         MetadataGap.YEAR: catalog_year().is_(None),
         MetadataGap.DURATION: work_duration().is_(None),

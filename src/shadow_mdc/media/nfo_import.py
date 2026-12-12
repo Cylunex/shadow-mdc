@@ -196,7 +196,7 @@ def resolve_sidecar_nfo(media_path: Path, layout: SidecarDirectory | None = None
         if base := layout.part_stem(stem):
             candidates.append(media_path.with_name(f"{base}.nfo"))
         candidates.append(media_path.parent / "movie.nfo")
-    return next((path for path in candidates if path.is_file()), None)
+    return next((path for path in candidates if layout.has_file(path)), None)
 
 
 def sibling_artwork_paths(media_path: Path, layout: SidecarDirectory | None = None) -> dict[str, Path]:
@@ -208,7 +208,7 @@ def sibling_artwork_paths(media_path: Path, layout: SidecarDirectory | None = No
             stems.append(kind)
         paths = (media_path.with_name(f"{stem}.{ext}") for stem in stems
                  for ext in ("jpg", "jpeg", "png", "webp", "gif"))
-        if (path := next((path for path in paths if path.is_file()), None)) is not None:
+        if (path := next((path for path in paths if layout.has_file(path)), None)) is not None:
             found[kind] = path
     return found
 

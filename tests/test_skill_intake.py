@@ -578,11 +578,19 @@ def test_ed2k_boundary_and_operator_auth(client: TestClient, monkeypatch: pytest
     app.state.runtime.pan_service.submit_offline_url.assert_not_called()
 
 
+@pytest.mark.parametrize("with_sample", [False, True])
 def test_fill_caches_missing_cover_and_keeps_existing_title_and_cast(
     client: TestClient,
+    with_sample: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     work_id = str(call(client, "intake.item", {"code": "SSIS-123"})["work_id"])
+    sample: dict[str, object] = {"kind": "sample", "local_path": "/REPLACE_CACHE/still.jpg"}
+    if with_sample:
+        with app.state.runtime.database.session() as session:
+            work = Repository(session).get_work(work_id)
+            assert work is not None
+            work.artwork = [sample]
     incoming = record().model_copy(
         update={
             "title": "Other title",
@@ -608,7 +616,8 @@ def test_fill_caches_missing_cover_and_keeps_existing_title_and_cast(
     assert detail["title"] == "Fixture title" and detail["actors"] == ["Fixture actor"]
     artwork = detail["artwork"]
     assert isinstance(artwork, list) and isinstance(artwork[0], dict)
-    assert artwork[0]["local_path"] == "/REPLACE_CACHE/poster.jpg"
+    assert artwork[-1]["local_path"] == "/REPLACE_CACHE/poster.jpg"
+    assert artwork[:-1] == ([sample] if with_sample else [])
     acquire.assert_awaited_once()
     app.state.runtime.pan_service.submit_offline_url.assert_not_called()
 

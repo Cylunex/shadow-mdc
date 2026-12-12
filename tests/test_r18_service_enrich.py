@@ -154,3 +154,40 @@ async def test_backfill_dry_run_and_partial_failure_preserve_manual_fields(tmp_p
         assert work.field_sources["studio"] == "r18dump"
         assert session.scalar(select(func.count()).select_from(Work)) == 102
         assert session.scalar(select(func.count()).select_from(SourceSnapshot)) == 1
+
+
+@pytest.mark.asyncio
+async def test_backfill_counts_only_new_covers_and_preserves_samples(tmp_path: Path) -> None:
+    database = Database(f"sqlite:///{tmp_path / 'catalog.db'}")
+    database.initialize()
+    sample = {"kind": "sample", "local_path": "/REPLACE_CACHE/still.jpg"}
+    with database.session() as session:
+        session.add_all([
+            Work(title="Eligible", family="jav", primary_code="TEST-101", artwork=[sample]),
+            Work(title="No provider cover", family="jav", primary_code="TEST-102", artwork=[sample]),
+            Work(title="Manual", family="jav", primary_code="TEST-103", artwork=[sample],
+                 field_sources={"artwork": "manual"}),
+        ])
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        results = [hit(code) for code in json.loads(request.content)["codes"]]
+        for result in results:
+            if result["query"] == "TEST-102":
+                result["record"]["artwork"] = [{"kind": "sample", "url": "https://example.com/still.jpg"}]
+        return httpx.Response(200, json={"results": results})
+
+    provider = R18ServiceProvider(CONFIG, transport=httpx.MockTransport(serve))
+    try:
+        outcome = await enrich_existing_jav_from_service(database, provider)
+        assert outcome.filled["artwork"] == 1
+        repeated = await enrich_existing_jav_from_service(database, provider)
+        assert repeated.filled.get("artwork", 0) == 0
+    finally:
+        await provider.aclose()
+    with database.session() as session:
+        covered = list(session.scalars(select(Work).where(Work.has_cover)))
+        assert [work.primary_code for work in covered] == ["TEST-101"]
+        (work,) = covered
+        assert work.has_cover and work.artwork[0] == sample and work.artwork[1]["kind"] == "poster"
+        assert work.field_sources["artwork"] == "r18dump"
+        assert all(item.artwork == [sample] for item in session.scalars(select(Work).where(~Work.has_cover)))
