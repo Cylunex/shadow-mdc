@@ -7,11 +7,25 @@ from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
+from itertools import batched
 from pathlib import Path
 from types import EllipsisType
 from typing import Any
 
-from sqlalchemy import Engine, create_engine, delete, event, exists, func, literal, or_, select, text, update
+from sqlalchemy import (
+    Engine,
+    create_engine,
+    delete,
+    event,
+    exists,
+    func,
+    literal,
+    or_,
+    select,
+    text,
+    tuple_,
+    update,
+)
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, load_only, sessionmaker
 
@@ -73,6 +87,7 @@ from .models import (
     WorkCollection,
     WorkMagnet,
     WorkTaxonomy,
+    new_id,
     utc_now,
 )
 from .people_index_schema import init_people_index
@@ -1045,6 +1060,7 @@ class Repository:
     def list_works(
         self,
         *,
+        work_ids: Iterable[str] | None = None,
         collection_id: str | None = None,
         collection_kind: CollectionKind | str | None = None,
         collection_name: str | None = None,
@@ -1058,6 +1074,11 @@ class Repository:
         """
 
         statement = select(Work)
+        if work_ids is not None:
+            ids = tuple(dict.fromkeys(work_ids))
+            if not ids:
+                return []
+            statement = statement.where(Work.id.in_(ids))
         if exclude_jav:
             statement = statement.where(
                 Work.family != ContentFamily.JAV.value,
@@ -1084,6 +1105,7 @@ class Repository:
                     Work.directors,
                     Work.tags,
                     Work.artwork,
+                    Work.field_locks,
                     Work.rating_value,
                     Work.rating_max,
                     Work.rating_count,
@@ -1133,9 +1155,7 @@ class Repository:
         links_by_work: dict[str, dict[str, WorkActor]] = {}
         for link in self._session.scalars(select(WorkActor)):
             links_by_work.setdefault(link.work_id, {})[link.actor_id] = link
-        actor_index = {
-            actor.normalized_name: actor for actor in self._session.scalars(select(Actor))
-        }
+        actor_index = dict(self._session.execute(select(Actor.normalized_name, Actor.id)).tuples().all())
         for work in works:
             self._sync_work_actors(
                 work,
@@ -1200,6 +1220,7 @@ class Repository:
                     Work.primary_code,
                     Work.category,
                     Work.artwork,
+                    Work.field_locks,
                     Work.release_date,
                     Work.studio,
                 ),
@@ -1476,15 +1497,16 @@ class Repository:
                 ExternalIdentity.normalized_value.in_(set(normalized.values())),
             )
         )
+        card_fields = (Work.id, Work.primary_code, Work.artwork, Work.field_locks)
         if lean:
-            statement = statement.options(load_only(Work.id, Work.primary_code, Work.artwork))
+            statement = statement.options(load_only(*card_fields))
         identities = {key: work for key, work in self._session.execute(statement)}
         found = {code: identities[key] for code, key in normalized.items() if key in identities}
         missing = [code for code in requested if code not in found]
         if missing:
             fallback = select(Work).where(Work.primary_code.in_(missing)).order_by(Work.created_at)
             if lean:
-                fallback = fallback.options(load_only(Work.id, Work.primary_code, Work.artwork))
+                fallback = fallback.options(load_only(*card_fields))
             for work in self._session.scalars(fallback):
                 if work.primary_code is not None:
                     found.setdefault(work.primary_code, work)
@@ -1994,7 +2016,7 @@ class Repository:
         )
         self._session.add(work)
         self._session.flush()
-        self._sync_work_actors(work)
+        self._sync_work_actors(work, existing_links={})
         self.sync_work_collections(work)
         return work
 
@@ -2225,7 +2247,7 @@ class Repository:
         work: Work,
         *,
         existing_links: dict[str, WorkActor] | None = None,
-        actor_index: dict[str, Actor] | None = None,
+        actor_index: dict[str, str] | None = None,
     ) -> None:
         """Reconcile one work's actor links.
 
@@ -2238,84 +2260,69 @@ class Repository:
                 link.actor_id: link
                 for link in self._session.scalars(select(WorkActor).where(WorkActor.work_id == work.id))
             }
-        desired_ids: set[str] = set()
+        # Multiple spellings in one source may map to the same unique link.
+        # Keep its first billing position without rewriting the source credits.
+        cast: dict[str, tuple[int, str]] = {}
         for position, raw_name in enumerate(work.actors):
             name = raw_name.strip()
             normalized = _normalize_actor_name(name)
-            if not normalized:
-                continue
-            if actor_index is not None:
-                actor = actor_index.get(normalized)
-                if actor is None:
-                    actor = Actor(name=name, normalized_name=normalized)
-                    self._session.add(actor)
-                    self._session.flush()
-                    actor_index[normalized] = actor
-            else:
-                actor = self._session.scalar(select(Actor).where(Actor.normalized_name == normalized))
-                if actor is None:
-                    actor = Actor(name=name, normalized_name=normalized)
-                    self._session.add(actor)
-                    self._session.flush()
-            desired_ids.add(actor.id)
-            link = existing_links.get(actor.id)
+            if normalized:
+                cast.setdefault(normalized, (position, name))
+        if actor_index is None:
+            actor_index = {}
+            for keys in batched(cast, 500):
+                actors = select(Actor.normalized_name, Actor.id).where(Actor.normalized_name.in_(keys))
+                actor_index.update(self._session.execute(actors).tuples().all())
+        desired_ids: set[str] = set()
+        for normalized, (position, name) in cast.items():
+            actor_id = actor_index.get(normalized)
+            if actor_id is None:
+                # Assign the usual UUID upfront so new actors and links can flush together.
+                actor_id = new_id()
+                self._session.add(Actor(id=actor_id, name=name, normalized_name=normalized))
+                actor_index[normalized] = actor_id
+            desired_ids.add(actor_id)
+            link = existing_links.get(actor_id)
             if link is None:
-                self._session.add(WorkActor(work_id=work.id, actor_id=actor.id, position=position))
+                self._session.add(WorkActor(work_id=work.id, actor_id=actor_id, position=position))
             else:
                 link.position = position
         for actor_id, link in existing_links.items():
             if actor_id not in desired_ids:
                 self._session.delete(link)
 
-    def _add_identity(
-        self,
-        work: Work,
-        *,
-        provider: str,
-        kind: IdentityKind,
-        value: str,
-        source_url: str | None = None,
-    ) -> None:
-        normalized = normalize_identity_value(value)
-        existing = self._session.scalar(
-            select(ExternalIdentity).where(
-                ExternalIdentity.provider == provider,
-                ExternalIdentity.kind == kind.value,
-                ExternalIdentity.normalized_value == normalized,
-            )
-        )
-        if existing is None:
-            self._session.add(
-                ExternalIdentity(
-                    work_id=work.id,
-                    provider=provider,
-                    kind=kind.value,
-                    value=value,
-                    normalized_value=normalized,
-                    source_url=source_url,
-                )
-            )
-
     def _add_record_identities(self, work: Work, record: ProviderRecord) -> None:
-        self._add_identity(
-            work,
-            provider=record.provider,
-            kind=IdentityKind.PROVIDER_ID,
-            value=record.external_id,
-            source_url=record.source_url,
-        )
+        entries: list[tuple[str, IdentityKind, str, str | None]] = [
+            (record.provider, IdentityKind.PROVIDER_ID, record.external_id, record.source_url),
+        ]
         if record.code:
-            self._add_identity(work, provider="global", kind=IdentityKind.CODE, value=record.code)
+            entries.append(("global", IdentityKind.CODE, record.code, None))
         if record.source_url:
-            self._add_identity(
-                work,
-                provider=record.provider,
-                kind=IdentityKind.SOURCE_URL,
-                value=record.source_url,
-                source_url=record.source_url,
+            entries.append((record.provider, IdentityKind.SOURCE_URL, record.source_url, record.source_url))
+        entries.extend(
+            (algorithm, IdentityKind.FINGERPRINT, value, None)
+            for algorithm, value in record.fingerprints.items()
+        )
+        # Look up the complete unique key, including identities owned by other works.
+        # Three binds per key fit even SQLite builds limited to 999 parameters.
+        columns = (ExternalIdentity.provider, ExternalIdentity.kind, ExternalIdentity.normalized_value)
+        for batch in batched(entries, 300):
+            pending = {
+                (provider, kind.value, normalize_identity_value(value)): (value, url)
+                for provider, kind, value, url in batch
+            }
+            existing = select(*columns).where(tuple_(*columns).in_(list(pending)))
+            for key in self._session.execute(existing).tuples():
+                del pending[key]
+            # Explicit UUIDs let the ORM use executemany instead of a single
+            # multi-row statement with seven placeholders per identity.
+            self._session.add_all(
+                ExternalIdentity(
+                    id=new_id(), work_id=work.id, provider=provider, kind=kind, normalized_value=normalized,
+                    value=value, source_url=url,
+                )
+                for (provider, kind, normalized), (value, url) in pending.items()
             )
-        for algorithm, value in record.fingerprints.items():
-            self._add_identity(work, provider=algorithm, kind=IdentityKind.FINGERPRINT, value=value)
 
     def _upsert_snapshot(self, work: Work, record: ProviderRecord) -> None:
         snapshot = self._session.scalar(

@@ -1,5 +1,7 @@
 """SQLite lookup indexes for public titles and catalogue numbers."""
 
+from typing import Literal
+
 from sqlalchemy import String, column, table, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import OperationalError
@@ -33,6 +35,61 @@ def initialize_catalog_index(connection: Connection) -> None:
                 f"CREATE TRIGGER mdc_work_code_{suffix} AFTER {operation} ON works BEGIN {body} END"
             )
     _initialize_fts(connection)
+    _initialize_library_revisions(connection)
+
+
+def _initialize_library_revisions(connection: Connection) -> None:
+    """Version reads atomically with writes, including imports from other processes."""
+    connection.exec_driver_sql("""
+        CREATE TABLE IF NOT EXISTS mdc_library_revisions (
+            id INTEGER PRIMARY KEY CHECK (id = 1), library TEXT NOT NULL,
+            works INTEGER DEFAULT 0, collections INTEGER DEFAULT 0,
+            actors INTEGER DEFAULT 0, media INTEGER DEFAULT 0
+        )
+    """)
+    connection.exec_driver_sql(
+        "INSERT OR IGNORE INTO mdc_library_revisions(id, library) VALUES (1, hex(randomblob(16)))"
+    )
+    # Random tokens prevent an uncommitted read from sharing a version with
+    # an unrelated change made after a rollback.
+    for table_name, counter in (
+        ("works", "works"), ("collections", "collections"), ("work_collections", "collections"),
+        ("actors", "actors"), ("work_actors", "actors"), ("media_assets", "media"),
+    ):
+        for operation in ("INSERT", "DELETE", "UPDATE"):
+            suffix = ""
+            if table_name == "media_assets":
+                # Scan timestamps and unlinked assets do not affect local availability.
+                if operation == "UPDATE":
+                    suffix = " WHEN new.work_id IS NOT old.work_id"
+                else:
+                    ref = "new" if operation == "INSERT" else "old"
+                    suffix = f" WHEN {ref}.work_id IS NOT NULL"
+            connection.exec_driver_sql(
+                f"CREATE TRIGGER IF NOT EXISTS mdc_version_{table_name}_{operation.lower()} "
+                f"AFTER {operation} ON {table_name}{suffix} BEGIN "
+                f"UPDATE mdc_library_revisions SET {counter}=random() WHERE id=1; END"
+            )
+
+
+def library_version(
+    session: Session, scope: Literal["search", "works", "collections", "actors"],
+) -> str:
+    # sqlite3 legacy mode does not open a read transaction for SELECT.
+    # Pin the version, candidate ids and hydrated rows to the same snapshot.
+    if not session.in_transaction():
+        session.connection().exec_driver_sql("BEGIN")
+    session.flush()
+    library, works, collections, actors, media = session.execute(text(
+        "SELECT library, works, collections, actors, media FROM mdc_library_revisions WHERE id=1"
+    )).one()
+    if scope == "collections":
+        return f"{library}:{collections}"
+    if scope == "actors":
+        return f"{library}:{works}:{actors}"
+    if scope == "works":
+        return f"{library}:{works}:{collections}:{media}"
+    return f"{library}:{works}"
 
 
 def refresh_work_codes(session: Session) -> None:

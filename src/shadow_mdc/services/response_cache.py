@@ -90,9 +90,10 @@ class _MemoryBackend:
         with self._lock:
             self._remove(key)
 
-    def delete_prefix(self, prefix: str) -> int:
+    def delete_prefix(self, prefix: str, *others: str) -> int:
         with self._lock:
-            victims = [key for key in self._store if key.startswith(prefix)]
+            prefixes = (prefix, *others)
+            victims = [key for key in self._store if key.startswith(prefixes)]
             for key in victims:
                 self._remove(key)
             return len(victims)
@@ -124,16 +125,20 @@ class _RedisBackend:
     def delete(self, key: str) -> None:
         self._client.delete(key)
 
-    def delete_prefix(self, prefix: str) -> int:
+    def delete_prefix(self, prefix: str, *others: str) -> int:
         deleted = 0
         cursor = 0
-        pattern = f"{prefix}*"
+        prefixes = (prefix, *others)
+        # SCAN traverses the whole Redis keyspace even with a restrictive MATCH.
+        # Filter several local prefixes during a single pass.
+        pattern = f"{KEY_PREFIX}*" if others else f"{prefix}*"
         while True:
             cursor, keys = cast(
                 tuple[int, list[str]], self._client.scan(cursor=cursor, match=pattern, count=200)
             )
-            if keys:
-                deleted += cast(int, self._client.delete(*keys))
+            matching = [key for key in keys if key.startswith(prefixes)]
+            if matching:
+                deleted += cast(int, self._client.delete(*matching))
             if cursor == 0:
                 break
         return deleted
@@ -188,8 +193,8 @@ class ResponseCache:
         with self._lock:
             return CacheStats(backend=self._backend_name, hits=self._hits, misses=self._misses)
 
-    def get_json(self, key: str) -> Any | None:
-        raw = self.get_raw(key)
+    def get_json(self, key: str, *, version: str = "") -> Any | None:
+        raw = self.get_raw(key, version=version)
         if raw is None:
             return None
         try:
@@ -198,11 +203,14 @@ class ResponseCache:
             self.invalidate(key)
             return None
 
-    def get_raw(self, key: str) -> str | None:
-        """Return the cached JSON string without decoding (fast Response path)."""
+    def get_raw(self, key: str, *, version: str = "") -> str | None:
+        """Return a matching snapshot without parsing the JSON body."""
 
         full = self._full_key(key)
         raw = self._run(lambda backend: backend.get(full))
+        if raw is not None and version:
+            prefix = version + "\n"
+            raw = raw[len(prefix):] if raw.startswith(prefix) else None
         if raw is None:
             with self._lock:
                 self._misses += 1
@@ -211,14 +219,19 @@ class ResponseCache:
             self._hits += 1
         return raw
 
-    def set_json(self, key: str, value: Any, *, ttl_seconds: int | None = TTL_STATIC) -> None:
+    def set_json(
+        self, key: str, value: Any, *, ttl_seconds: int | None = TTL_STATIC, version: str = "",
+    ) -> None:
         payload = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
-        self.set_raw(key, payload, ttl_seconds=ttl_seconds)
+        self.set_raw(key, payload, ttl_seconds=ttl_seconds, version=version)
 
-    def set_raw(self, key: str, value: str, *, ttl_seconds: int | None = TTL_STATIC) -> None:
-        """Store a pre-serialized JSON string."""
-
-        self._run(lambda backend: backend.set(self._full_key(key), value, ttl_seconds))
+    def set_raw(
+        self, key: str, value: str, *, ttl_seconds: int | None = TTL_STATIC, version: str = "",
+    ) -> None:
+        # Keep a single slot per filter even when writes are frequent. A stale
+        # request finishing late cannot make an older snapshot valid again.
+        payload = version + "\n" + value if version else value
+        self._run(lambda backend: backend.set(self._full_key(key), payload, ttl_seconds))
 
     def invalidate(self, *keys: str) -> None:
         def delete(backend: _MemoryBackend | _RedisBackend) -> None:
@@ -227,36 +240,15 @@ class ResponseCache:
 
         self._run(delete)
 
-    def invalidate_prefix(self, prefix: str) -> int:
-        return self._run(lambda backend: backend.delete_prefix(self._full_key(prefix)))
+    def invalidate_prefix(self, prefix: str, *others: str) -> int:
+        prefixes = tuple(self._full_key(item) for item in others)
+        return self._run(lambda backend: backend.delete_prefix(self._full_key(prefix), *prefixes))
 
     def clear(self) -> None:
         self._run(lambda backend: backend.clear())
         with self._lock:
             self._hits = 0
             self._misses = 0
-
-    def get_or_set(
-        self,
-        key: str,
-        factory: Callable[[], T],
-        *,
-        ttl_seconds: int | None = TTL_STATIC,
-        serialize: Callable[[T], Any] | None = None,
-    ) -> T:
-        """Return cached value or compute + store.
-
-        ``serialize`` converts the live object to a JSON-friendly form for storage.
-        On cache hit the JSON form is returned (caller should re-hydrate if needed).
-        Prefer ``cached_model`` helpers in api.py for Pydantic models.
-        """
-        cached = self.get_json(key)
-        if cached is not None:
-            return cast(T, cached)
-        value = factory()
-        to_store = serialize(value) if serialize is not None else value
-        self.set_json(key, to_store, ttl_seconds=ttl_seconds)
-        return value
 
     @staticmethod
     def _full_key(key: str) -> str:
@@ -277,11 +269,11 @@ def _safe_redis_host(url: str) -> str:
 
 # Convenience key builders
 def collections_list_key(*, kind: str | None, q: str | None) -> str:
-    return f"collections:list:kind={kind or ''}:q={q or ''}"
+    return f"collections:list:v2:kind={kind or ''}:q={q or ''}"
 
 
 def collection_detail_key(collection_id: str) -> str:
-    return f"collections:detail:{collection_id}"
+    return f"collections:detail:v2:{collection_id}"
 
 
 def javranking_sections_key() -> str:
@@ -289,19 +281,19 @@ def javranking_sections_key() -> str:
 
 
 def javranking_list_key(slug: str) -> str:
-    return f"javranking:list:{slug}"
+    return f"javranking:list:v2:{slug}"
 
 
 def categories_key(*, only_with_works: bool) -> str:
-    return f"categories:list:v2:with_works={int(only_with_works)}"
+    return f"categories:list:v3:with_works={int(only_with_works)}"
 
 
 def works_tags_key(limit: int) -> str:
-    return f"works:tags:v2:limit={limit}"
+    return f"works:tags:v3:limit={limit}"
 
 
 def actors_list_key() -> str:
-    return "actors:list:v2"
+    return "actors:list:v3"
 
 
 def works_list_key(
@@ -311,11 +303,5 @@ def works_list_key(
     collection: str | None,
     tags: tuple[str, ...],
 ) -> str:
-    tag_part = ",".join(sorted(tags))
-    return (
-        f"works:list:v3:cid={collection_id or ''}:"
-        f"ck={collection_kind or ''}:"
-        f"cn={collection or ''}:"
-        f"tags={tag_part}"
-    )
-
+    fields = (collection_id or "", collection_kind or "", collection or "", sorted(set(tags)))
+    return "works:list:v4:" + json.dumps(fields, ensure_ascii=False, separators=(",", ":"))

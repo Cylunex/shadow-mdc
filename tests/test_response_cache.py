@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import time
 from typing import Never
+from unittest.mock import Mock
 
 import pytest
 import redis
 
 from shadow_mdc.services.response_cache import (
+    KEY_PREFIX,
     TTL_TAGS,
     ResponseCache,
     _MemoryBackend,
@@ -164,3 +166,29 @@ def test_redis_when_available() -> None:
     cache.set_json(key, {"hello": "world"}, ttl_seconds=30)
     assert cache.get_json(key) == {"hello": "world"}
     cache.invalidate(key)
+
+def test_stale_response_cannot_replace_a_newer_version() -> None:
+    cache = ResponseCache()
+    cache.set_json("page", ["current"], version="new")
+    assert cache.get_json("page", version="new") == ["current"]
+    cache.set_json("page", ["stale"], version="old")
+    assert cache.get_json("page", version="new") is None
+    cache.set_json("page", ["fresh"], version="new")
+    assert cache.get_json("page", version="new") == ["fresh"]
+    assert cache.invalidate_prefix("page") == 1
+
+
+def test_library_invalidation_scans_redis_only_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = Mock()
+    monkeypatch.setattr(redis.Redis, "from_url", lambda *args, **kwargs: client)
+    cache = ResponseCache("redis://example.com/0")
+    works = KEY_PREFIX + "works:list:example"
+    actors = KEY_PREFIX + "actors:list:example"
+    client.scan.side_effect = [
+        (9, [works, KEY_PREFIX + "javranking:sections"]),
+        (0, [actors, KEY_PREFIX + "collections:list"]),
+    ]
+    client.delete.return_value = 1
+    assert cache.invalidate_prefix("works:list:", "actors:", "categories:") == 2
+    assert [call.kwargs["cursor"] for call in client.scan.call_args_list] == [0, 9]
+    assert [call.args for call in client.delete.call_args_list] == [(works,), (actors,)]

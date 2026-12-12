@@ -20,8 +20,9 @@ from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Respo
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import load_only
 from starlette.middleware.gzip import GZipMiddleware
 
 from . import __version__
@@ -158,6 +159,7 @@ from .api_models import (
 from .catalog_api import build_catalog_router, read_catalog_people
 from .classification import category_for_family
 from .config import Settings
+from .db.catalog_index import library_version
 from .db.models import (
     Actor,
     Collection,
@@ -182,6 +184,7 @@ from .domain import (
     ScoredCandidate,
 )
 from .enums import (
+    AssetState,
     CollectionKind,
     ContentFamily,
     MatchDecision,
@@ -312,7 +315,7 @@ from .services.library_jobs import (
     library_checkpoint,
 )
 from .services.library_prefs import ActorTagState, LibraryPrefsStore, new_queue_id
-from .services.library_search import rank_work_dicts
+from .services.library_search import LibrarySearchIndex
 from .services.local_catalog import (
     build_local_catalog_record,
     family_for_category,
@@ -426,7 +429,6 @@ from .tag_dictionary_api import build_tag_dictionary_router
 from .tags import (
     display_chips,
     facet_tags,
-    normalize_tags,
     resolve_tag,
     tag_refs,
     use_registry,
@@ -465,6 +467,7 @@ class Runtime:
     library_workers: dict[str, asyncio.Task[None]] = field(default_factory=dict)
     library_workers_stopping: Event = field(default_factory=Event)
     library_scan_setup: LockType = field(default_factory=Lock)
+    library_search: LibrarySearchIndex = field(default_factory=LibrarySearchIndex)
 
 
 # Local/offline providers cost nothing upstream; never charge them.
@@ -748,20 +751,23 @@ def _repair_legacy_local_catalog(
 ) -> None:
     with database.session() as session:
         repo = Repository(session)
-        repair_assets: dict[str, MediaAsset] = {}
-        for asset in repo.list_assets():
-            stored_hints = IdentityHints.model_validate(asset.hints)
-            work = repo.get_work(asset.work_id) if asset.work_id is not None else None
-            legacy_code_less_jav = stored_hints.code is None and (
-                stored_hints.family is ContentFamily.JAV
-                or (work is not None and work.primary_code is None and work.family == ContentFamily.JAV.value)
+        # Read the repair set before changing any links. A linked work only
+        # matters for assets without a code, and only two of its fields are needed.
+        repair_assets = session.execute(
+            select(MediaAsset, Library)
+            .join(Library, Library.id == MediaAsset.library_id)
+            .outerjoin(Work, Work.id == MediaAsset.work_id)
+            .where(
+                MediaAsset.state != AssetState.IGNORED.value,
+                func.json_extract(MediaAsset.hints, "$.code").is_(None),
+                or_(
+                    func.json_extract(MediaAsset.hints, "$.family") == ContentFamily.JAV.value,
+                    and_(Work.family == ContentFamily.JAV.value, Work.primary_code.is_(None)),
+                ),
             )
-            if legacy_code_less_jav:
-                repair_assets[asset.id] = asset
-        for asset in repair_assets.values():
-            library = repo.get_library(asset.library_id)
-            if library is None:
-                continue
+            .order_by(MediaAsset.created_at.desc())
+        ).all()
+        for asset, library in repair_assets:
             stored_hints = IdentityHints.model_validate(asset.hints)
             source_path = Path(stored_hints.file_path or asset.path)
             root = Path(library.root_path)
@@ -799,9 +805,16 @@ def _migrate_cached_artwork(database: Database, settings: Settings) -> None:
             None,
             max_bytes=settings.artwork_max_bytes,
         )
-        for work in repo.list_works():
+        candidates = select(Work).options(load_only(Work.id, Work.artwork, raiseload=True)).where(
+            func.instr(Work.artwork, '"local_path"') > 0,
+        )
+        for work in session.scalars(candidates.execution_options(yield_per=256)):
             local_paths = store.adopt_cached(work)
-            if local_paths:
+            if local_paths and any(
+                isinstance(url := item.get("url"), str)
+                and url in local_paths and item.get("local_path") != local_paths[url]
+                for item in work.artwork
+            ):
                 repo.update_artwork_local_paths(work, local_paths)
 
 
@@ -2599,8 +2612,9 @@ def list_actor_catalog(request: Request, repo: Repo) -> Response:
 
     app_runtime = runtime(request)
     cache = app_runtime.response_cache
+    version = library_version(repo._session, "actors")
     cache_key = actors_list_key()
-    cached_raw = cache.get_raw(cache_key)
+    cached_raw = cache.get_raw(cache_key, version=version)
     if cached_raw is not None:
         return Response(content=cached_raw, media_type="application/json")
     profiles = build_actor_list_profiles(
@@ -2614,7 +2628,7 @@ def list_actor_catalog(request: Request, repo: Repo) -> Response:
     )
     payload = [item.model_dump(mode="json") for item in enriched]
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
-    cache.set_raw(cache_key, raw, ttl_seconds=TTL_ACTORS)
+    cache.set_raw(cache_key, raw, ttl_seconds=TTL_ACTORS, version=version)
     return Response(content=raw, media_type="application/json")
 
 
@@ -2945,17 +2959,23 @@ async def javranking_list(
     app_runtime = runtime(request)
     response_cache = app_runtime.response_cache
     list_key = javranking_list_key(slug)
+    def with_library(payload: JavRankingListOut) -> JavRankingListOut:
+        if payload.section.kind != "curated-actors":
+            _attach_ranking_library(payload.items, repo, app_runtime.settings.data_dir)
+        return payload
+
     if not force_refresh:
         cached = response_cache.get_json(list_key)
         if cached is not None:
-            return JavRankingListOut.model_validate(cached)
+            return with_library(JavRankingListOut.model_validate(cached))
 
     def _store_javranking_list(payload: JavRankingListOut) -> JavRankingListOut:
         response_cache.invalidate(javranking_sections_key())
         response_cache.set_json(
             list_key, payload.model_dump(mode="json"), ttl_seconds=TTL_STATIC
         )
-        return payload
+        return with_library(payload)
+
     cache = JavRankingIndexCache(
         app_runtime.settings.data_dir / "javranking",
         client=app_runtime.http,
@@ -2977,7 +2997,6 @@ async def javranking_list(
         )
         if curated.kind == "videos":
             items = _curated_video_items(curated.videos)
-            _attach_ranking_library(items, repo, app_runtime.settings.data_dir)
         else:
             items = []
             for entry in curated.actors:
@@ -3044,7 +3063,6 @@ async def javranking_list(
                 )
                 for entry in local.items
             ]
-            _attach_ranking_library(items, repo, data_dir)
             return _store_javranking_list(
                 JavRankingListOut(
                     section=section,
@@ -3068,7 +3086,6 @@ async def javranking_list(
                 fetched_at=disk_list.fetched_at,
             )
             items = _curated_video_items(disk_list.videos)
-            _attach_ranking_library(items, repo, data_dir)
             return _store_javranking_list(
                 JavRankingListOut(
                     section=section,
@@ -3114,7 +3131,6 @@ async def javranking_list(
             )
         )
     items.sort(key=lambda item: item.position)
-    _attach_ranking_library(items, repo, app_runtime.settings.data_dir)
     section = JavRankingSectionOut(
         id=f"top250:{slug}",
         title=name,
@@ -4290,13 +4306,13 @@ def list_collections(
 ) -> list[CollectionOut]:
     cache = runtime(request).response_cache
     cache_key = collections_list_key(kind=kind.value if kind else None, q=q)
-    if not seed_if_empty:
-        cached = cache.get_json(cache_key)
-        if cached is not None:
-            return [CollectionOut.model_validate(item) for item in cached]
     if seed_if_empty and not repo.list_collections():
         repo.seed_collections_from_works()
-        cache.invalidate_prefix("collections:")
+    version = library_version(repo._session, "collections")
+    if not seed_if_empty:
+        cached = cache.get_json(cache_key, version=version)
+        if cached is not None:
+            return [CollectionOut.model_validate(item) for item in cached]
     output: list[CollectionOut] = []
     counts = repo.work_counts_by_collection()
     for item in repo.list_collections(kind=kind, q=q):
@@ -4316,7 +4332,7 @@ def list_collections(
     cache.set_json(
         cache_key,
         [item.model_dump(mode="json") for item in output],
-        ttl_seconds=TTL_COLLECTIONS,
+        ttl_seconds=TTL_COLLECTIONS, version=version,
     )
     return output
 
@@ -4339,8 +4355,9 @@ def seed_collections(request: Request, repo: Repo) -> CollectionSeedResultOut:
 @app.get("/api/collections/{collection_id}", response_model=CollectionOut)
 def get_collection(collection_id: str, request: Request, repo: Repo) -> CollectionOut:
     cache = runtime(request).response_cache
+    version = library_version(repo._session, "collections")
     cache_key = collection_detail_key(collection_id)
-    cached = cache.get_json(cache_key)
+    cached = cache.get_json(cache_key, version=version)
     if cached is not None:
         return CollectionOut.model_validate(cached)
     item = repo.get_collection(collection_id)
@@ -4356,7 +4373,7 @@ def get_collection(collection_id: str, request: Request, repo: Repo) -> Collecti
         created_at=item.created_at,
         updated_at=item.updated_at,
     )
-    cache.set_json(cache_key, output.model_dump(mode="json"), ttl_seconds=TTL_COLLECTIONS)
+    cache.set_json(cache_key, output.model_dump(mode="json"), ttl_seconds=TTL_COLLECTIONS, version=version)
     return output
 
 
@@ -4381,6 +4398,7 @@ def list_works(
         sorted({item.strip() for item in (tag or []) if item and item.strip()})
     )
     cache = app_runtime.response_cache
+    version = library_version(repo._session, "works")
     cache_key = works_list_key(
         collection_id=collection_id,
         collection_kind=collection_kind.value if collection_kind else None,
@@ -4389,11 +4407,10 @@ def list_works(
     )
     if compact:
         cache_key = f"works:list:compact:{cache_key}"
-    cached_raw = cache.get_raw(cache_key)
+    cached_raw = cache.get_raw(cache_key, version=version)
     if cached_raw is not None:
         return Response(content=cached_raw, media_type="application/json")
 
-    local_ids = repo.work_ids_with_local_media()
     works = [
         work
         for work in repo.list_works(
@@ -4404,27 +4421,15 @@ def list_works(
         )
         if not selected_tags or work_matches_tags(work.tags, selected_tags)
     ]
-    collections_map = repo.collections_by_work_ids([work.id for work in works])
-    data_dir = app_runtime.settings.data_dir
-    honors = JavRankingIndexCache(data_dir / "javranking").read_honors_map() if works else {}
-    image_urls = resolve_work_display_images(works, data_dir=data_dir)
-    results = (
-        _work_list_out(
-            work,
-            collections=collections_map.get(work.id, []),
-            want_list=False,
-            has_local_media=work.id in local_ids,
-            data_dir=data_dir,
-            ranking=honors.get(ranking_code_key(work.primary_code)) if honors and work.primary_code else None,
-            image_urls=image_urls,
-        )
-        for work in works
+    results = _library_cards(
+        repo, works, app_runtime.settings.data_dir,
+        all_works=not (collection_id or collection_kind or collection or selected_tags),
     )
     payload = [
         _slim_work_card_dict(item.model_dump(mode="json", exclude_defaults=compact)) for item in results
     ]
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
-    cache.set_raw(cache_key, raw, ttl_seconds=TTL_WORKS)
+    cache.set_raw(cache_key, raw, ttl_seconds=TTL_WORKS, version=version)
     return Response(content=raw, media_type="application/json")
 
 
@@ -4441,30 +4446,12 @@ def search_works(
     """Ranked local search over code / title / actor / studio / tags."""
 
     app_runtime = runtime(request)
-    selected_tags = tuple(
-        sorted({item.strip() for item in (tag or []) if item and item.strip()})
+    selected_tags = tuple(sorted({value.strip() for value in tag or () if value.strip()}))
+    ids, total = app_runtime.library_search.search(
+        repo._session, q, category=category, tags=selected_tags, offset=offset, limit=limit,
     )
-    cache = app_runtime.response_cache
-    cache_key = works_list_key(
-        collection_id=None,
-        collection_kind=None,
-        collection=None,
-        tags=selected_tags,
-    )
-    rows = cache.get_json(cache_key)
-    if rows is None:
-        # Populate the same lean list cache used by /api/works.
-        response = list_works(request, repo, tag=list(selected_tags) or None)
-        rows = json.loads(bytes(response.body))
-    if category and category != "all":
-        rows = [row for row in rows if str(row.get("category") or "") == category]
-    page, total = rank_work_dicts(q, rows, limit=limit, offset=offset)
-    prefs = app_runtime.library_prefs_store.load()
-    want = set(prefs.want_list)
-    items = [
-        WorkOut.model_validate({**item, "want_list": item.get("id") in want})
-        for item in page
-    ]
+    cards = _cards_by_id(repo, ids, app_runtime)
+    items = [cards[key] for key in ids if key in cards]
     return WorkSearchOut(items=items, total=total, offset=offset, limit=limit, query=q.strip())
 
 
@@ -4477,8 +4464,9 @@ def list_work_tag_facets(
     """Popular normalized genre tags for the films filter bar."""
 
     cache = runtime(request).response_cache
+    version = library_version(repo._session, "search")
     cache_key = works_tags_key(limit)
-    cached = cache.get_json(cache_key)
+    cached = cache.get_json(cache_key, version=version)
     if cached is not None:
         return WorkTagFacetsOut.model_validate(cached)
     facets = facet_tags(repo.work_tags(), limit=limit)
@@ -4486,7 +4474,7 @@ def list_work_tag_facets(
         tags=[WorkTagFacetOut(id=tag.id, name=tag.name, count=count, aliases=list(tag.aliases))
               for name, count in facets if (tag := resolve_tag(name)) is not None]
     )
-    cache.set_json(cache_key, output.model_dump(mode="json"), ttl_seconds=TTL_TAGS)
+    cache.set_json(cache_key, output.model_dump(mode="json"), ttl_seconds=TTL_TAGS, version=version)
     return output
 
 
@@ -4500,8 +4488,9 @@ def list_categories(
 
     app_runtime = runtime(request)
     cache = app_runtime.response_cache
+    version = library_version(repo._session, "search")
     cache_key = categories_key(only_with_works=only_with_works)
-    cached = cache.get_json(cache_key)
+    cached = cache.get_json(cache_key, version=version)
     if cached is not None:
         return CategoriesOut.model_validate(cached)
     counts = facet_count_map(repo.work_tags())
@@ -4525,7 +4514,7 @@ def list_categories(
             for row in rows
         ]
     )
-    cache.set_json(cache_key, output.model_dump(mode="json"), ttl_seconds=TTL_CATEGORIES)
+    cache.set_json(cache_key, output.model_dump(mode="json"), ttl_seconds=TTL_CATEGORIES, version=version)
     return output
 
 
@@ -4662,71 +4651,15 @@ def get_related_works(
 ) -> WorkRelatedOut:
     """Same-actor and same-genre works for the dedicated detail page strips."""
 
-    work = repo.get_work(work_id)
-    if work is None:
+    app_runtime = runtime(request)
+    related = app_runtime.library_search.related(repo._session, work_id, limit)
+    if related is None:
         raise HTTPException(status_code=404, detail="work not found")
-    prefs = runtime(request).library_prefs_store.load()
-    want = set(prefs.want_list)
-    local_ids = repo.work_ids_with_local_media()
-    actor_keys = {
-        _normalize_person_name(name)
-        for name in (work.actors or [])
-        if name and str(name).strip()
-    }
-    actor_keys.discard("")
-    genre_tags = set(normalize_tags(work.tags))
-
-    actor_scored: list[tuple[int, Work]] = []
-    tag_scored: list[tuple[int, Work]] = []
-    for candidate in repo.list_works(lean=True):
-        if candidate.id == work.id:
-            continue
-        if actor_keys:
-            shared_actors = sum(
-                1
-                for name in (candidate.actors or [])
-                if _normalize_person_name(name) in actor_keys
-            )
-            if shared_actors:
-                actor_scored.append((shared_actors, candidate))
-        if genre_tags:
-            shared_tags = len(genre_tags.intersection(normalize_tags(candidate.tags)))
-            if shared_tags:
-                tag_scored.append((shared_tags, candidate))
-
-    def _rank(rows: list[tuple[int, Work]]) -> list[Work]:
-        rows.sort(
-            key=lambda item: (
-                -item[0],
-                item[1].release_date is None,
-                -(item[1].release_date.toordinal() if item[1].release_date else 0),
-                item[1].title,
-            )
-        )
-        return [item[1] for item in rows[:limit]]
-
-    ranked_actor = _rank(actor_scored)
-    ranked_tags = _rank(tag_scored)
-    image_urls = resolve_work_display_images(
-        [*ranked_actor, *ranked_tags], data_dir=runtime(request).settings.data_dir
-    )
-
-    def _outs(rows: list[Work]) -> list[WorkOut]:
-        collections_map = repo.collections_by_work_ids([item.id for item in rows])
-        return [
-            _work_list_out(
-                item,
-                collections=collections_map.get(item.id, []),
-                want_list=item.id in want,
-                has_local_media=item.id in local_ids,
-                image_urls=image_urls,
-            )
-            for item in rows
-        ]
-
+    actors, tags = related
+    cards = _cards_by_id(repo, [*actors, *tags], app_runtime)
     return WorkRelatedOut(
-        by_actor=_outs(ranked_actor),
-        by_tag=_outs(ranked_tags),
+        by_actor=[cards[key] for key in actors if key in cards],
+        by_tag=[cards[key] for key in tags if key in cards],
     )
 
 
@@ -5687,11 +5620,39 @@ def _detect_image(content: bytes) -> tuple[str, str] | None:
 def _invalidate_library_caches(cache: ResponseCache) -> None:
     """Drop short-lived library list caches after catalog mutations."""
 
-    cache.invalidate_prefix("works:list:")
-    cache.invalidate_prefix("works:tags:")
-    cache.invalidate_prefix("actors:")
-    cache.invalidate_prefix("categories:")
-    cache.invalidate_prefix("javranking:list:")
+    # Ranking list cache entries now only contain the external snapshot.
+    cache.invalidate_prefix("works:list:", "works:tags:", "actors:", "categories:")
+
+
+def _cards_by_id(repo: Repository, ids: list[str], app_runtime: Runtime) -> dict[str, WorkOut]:
+    if not ids:
+        return {}
+    works = repo.list_works(work_ids=ids, lean=True)
+    want = set(app_runtime.library_prefs_store.load().want_list)
+    return {card.id: card for card in _library_cards(repo, works, app_runtime.settings.data_dir, want=want)}
+
+
+def _library_cards(
+    repo: Repository, works: list[Work], data_dir: Path, *,
+    all_works: bool = False, want: set[str] | None = None,
+) -> Iterator[WorkOut]:
+    if not works:
+        return
+    ids = [work.id for work in works]
+    local_ids = repo.work_ids_with_local_media(None if all_works else ids)
+    collections = repo.collections_by_work_ids(ids)
+    honors = JavRankingIndexCache(data_dir / "javranking").read_honors_map()
+    images = resolve_work_display_images(works, data_dir=data_dir)
+    for work in works:
+        yield _work_list_out(
+            work,
+            collections=collections.get(work.id, []),
+            want_list=want is not None and work.id in want,
+            has_local_media=work.id in local_ids,
+            data_dir=data_dir,
+            ranking=honors.get(ranking_code_key(work.primary_code)) if honors and work.primary_code else None,
+            image_urls=images,
+        )
 
 
 def _work_list_out(
