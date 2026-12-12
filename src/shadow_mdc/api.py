@@ -173,7 +173,13 @@ from .db.models import (
     new_id,
     utc_now,
 )
-from .db.repository import LOCKABLE_WORK_FIELDS, TRUSTED_JAV_ACTOR_SOURCES, Database, Repository
+from .db.repository import (
+    LOCKABLE_WORK_FIELDS,
+    TRUSTED_JAV_ACTOR_SOURCES,
+    Database,
+    ProviderIdentityConflict,
+    Repository,
+)
 from .domain import (
     FileOperation,
     IdentityHints,
@@ -195,7 +201,7 @@ from .enums import (
     QueryMode,
     RecognitionScope,
 )
-from .identity import IdentityAliasRules, build_identity_hints, extract_code, normalize_identity_value
+from .identity import IdentityAliasRules, build_identity_hints, normalize_identity_value, parse_catalog_code
 from .intake_core import select_metadata_providers
 from .matching import normalize_title, rank_candidates, score_candidate
 from .media import directory_index
@@ -4489,7 +4495,7 @@ async def lookup_work_by_code(
     else:
         if not payload.code:
             raise HTTPException(status_code=422, detail="code, source_url, or external_ids required")
-        code, family = extract_code(payload.code, MediaCategory.JAPAN)
+        code, family = parse_catalog_code(payload.code, MediaCategory.JAPAN)
         if code is None:
             raise HTTPException(status_code=422, detail="code is not a supported media identity")
         hints = IdentityHints(
@@ -4515,6 +4521,18 @@ async def lookup_work_by_code(
     existing = repo.find_work_by_code(hints.code) if hints.code else None
     if existing is not None:
         accepted = [item for item in accepted if repo.can_merge_provider_record(existing, item.record)]
+    else:
+        # Even without a local code hit, a source can reuse an external ID.
+        # Check the target before an upsert can overwrite a different edition.
+        for index, candidate in enumerate(accepted):
+            try:
+                existing = repo.provider_import_target(candidate.record)
+            except ProviderIdentityConflict:
+                continue
+            accepted = accepted[index:]
+            break
+        else:
+            accepted = []
     if not accepted:
         repo.finish_task_run(
             task,
@@ -4691,7 +4709,7 @@ async def refresh_work_metadata(
     original_code = work.primary_code
     app_runtime = runtime(request)
     selected = select_metadata_providers(app_runtime.providers, payload.providers if payload else None)
-    code, family = extract_code(original_code or "", MediaCategory(work.category))
+    code, family = parse_catalog_code(original_code or "", MediaCategory(work.category))
     if code:
         hints = IdentityHints(
             term=code,
@@ -6063,7 +6081,7 @@ def _strict_jav_organize_candidate(
         or not repo.work_has_verified_evidence(work.id)
     ):
         return False
-    code, family = extract_code(work.primary_code, MediaCategory.JAPAN)
+    code, family = parse_catalog_code(work.primary_code, MediaCategory.JAPAN)
     if code is None or family is not ContentFamily.JAV:
         return False
     hints = IdentityHints.model_validate(asset.hints)

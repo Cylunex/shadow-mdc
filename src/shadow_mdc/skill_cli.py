@@ -163,7 +163,16 @@ def main(argv: list[str] | None = None) -> int:
         def execute(name: str, values: dict[str, JsonValue]) -> JsonValue:
             if config.transport == "ssh":
                 return _ssh_call(config, "call", name, values)
-            return _http_call(config, config_path, json.dumps({"name": name, "arguments": values}).encode())
+            try:
+                body = json.dumps({"name": name, "arguments": values}).encode()
+                return _http_call(config, config_path, body)
+            except HTTPError as exc:
+                if args.command != "batch" or (exc.code not in {408, 422} and exc.code < 500):
+                    raise
+                # Validation failed before dispatch. A timeout or gateway failure
+                # may have occurred after the operation reached the service.
+                exc.close()
+                return {"ok": False, "status": exc.code, "error": {"code": "http_error"}}
 
         if args.command == "prepare":
             if not 0 <= args.source_pages <= 100:

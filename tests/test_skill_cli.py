@@ -165,3 +165,36 @@ def test_cli_batch_executes_over_http_and_resumes_without_duplicate_calls(
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_batch_records_validation_rejection_and_stops_on_gateway_timeout(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    class Responses(Server):
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(422 if body["arguments"]["code"] == "invalid" else 504)
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Responses)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        path = config(tmp_path, f"http://127.0.0.1:{server.server_port}")
+        manifest = tmp_path / "batch.json"
+        receipt = tmp_path / "batch.jsonl"
+        manifest.write_text(json.dumps({
+            "calls": [{"arguments": {"code": code}} for code in ("invalid", "A-001", "B-002")],
+        }))
+        args = [
+            "--config", str(path), "batch", str(manifest), "--receipt", str(receipt), "--pace-seconds", "0",
+        ]
+        assert main(args) == 1
+        assert json.loads(capsys.readouterr().out)["counts"] == {"failed": 1, "unknown": 1, "pending": 1}
+        rows = [json.loads(row) for row in receipt.read_text().splitlines()[1:]]
+        assert rows[-1]["item"]["result"]["status"] == 504
+        assert rows[-1]["item"]["state"] == "unknown" and rows[-1]["index"] == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()

@@ -145,3 +145,77 @@ def test_remote_connection_error_keeps_receipt_unknown_and_blocks_later_items(tm
     assert receipt.read_bytes() == old
     assert run_batch(manifest, receipt, call, retry_failed=True, pace_seconds=0)["counts"] == result["counts"]
     assert calls == ["A-001"]
+
+
+@pytest.mark.parametrize("ambiguous", [
+    None, [], {}, {"ok": "yes"}, {"ok": True, "capability": "other", "result": {}},
+    {"ok": False, "error": {"code": "http_error", "status": 503}},
+    {"ok": False, "status": 408}, {"ok": True, "status": 200},
+])
+def test_uncertain_responses_never_advance_or_replay_batch(tmp_path: Path, ambiguous: JsonValue) -> None:
+    manifest = tmp_path / "batch.json"
+    receipt = tmp_path / "receipt.jsonl"
+    manifest.write_text('{"calls":[{"arguments":{"code":"A-001"}},{"arguments":{"code":"B-002"}}]}')
+    attempts: list[str] = []
+
+    def call(name: str, arguments: dict[str, JsonValue]) -> JsonValue:
+        attempts.append(str(arguments["code"]))
+        return ambiguous
+
+    for retry in (False, True):
+        result = run_batch(manifest, receipt, call, retry_failed=retry, pace_seconds=0)
+        assert result["counts"] == {"unknown": 1, "pending": 1}
+    assert attempts == ["A-001"]
+
+
+@pytest.mark.parametrize(("operation", "lookup", "field", "value"), [
+    ("works.want", "works.detail", "want_list", False),
+    ("works.tags", "works.detail", "tags", ["test"]),
+    ("classifications.fill", "classifications.work", "languages", ["languages:ja"]),
+])
+def test_batch_check_reads_work_evidence_only(
+    tmp_path: Path, operation: str, lookup: str, field: str, value: JsonValue,
+) -> None:
+    manifest = tmp_path / "batch.json"
+    receipt = tmp_path / "receipt.jsonl"
+    manifest.write_text(json.dumps({"calls": [{"name": operation, "arguments": {"work_id": "one"}}]}))
+    run_batch(manifest, receipt, lambda *_: {"status": 503, "ok": False}, pace_seconds=0)
+    before = receipt.read_bytes()
+
+    def read(name: str, arguments: dict[str, JsonValue]) -> JsonValue:
+        assert name == lookup and arguments == {"work_id": "one"}
+        return {"ok": True, "result": {field: value, "magnets": ["private"], "assets": ["private"]}}
+
+    rows = check_batch(manifest, receipt, read)["unknown"]
+    assert isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+    assert rows[0]["evidence"] == {field: value}
+    assert rows[0]["state"] == "unknown" and receipt.read_bytes() == before
+
+
+def test_prepare_collapses_code_spellings_without_merging_editions(tmp_path: Path) -> None:
+    def query(name: str, arguments: dict[str, JsonValue]) -> JsonValue:
+        codes = ["abc–001", "ＡＢＣ＿００１", "abc001", "ABC-001A", "ABC-01"]  # noqa: RUF001
+        return {"ok": True, "result": {"items": [{"code": code} for code in codes]}}
+
+    output = tmp_path / "manifest.json"
+    prepare_batch({}, {}, "intake.item", output, query, source_pages=1)
+    assert [row["arguments"]["code"] for row in json.loads(output.read_text())["calls"]] == [
+        "ABC-001", "ABC-001A", "ABC-01",
+    ]
+
+
+def test_receipt_streaming_and_symlinks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    manifest = tmp_path / "batch.json"
+    receipt = tmp_path / "receipt.jsonl"
+    manifest.write_text('{"calls":[{"arguments":{"code":"A-001"}}]}')
+    run_batch(manifest, receipt, lambda *_: {"ok": True, "result": {"data": "x" * 10000}}, pace_seconds=0)
+    with receipt.open("ab") as stream:
+        stream.write(b'{"index":')
+    alias = tmp_path / "alias"
+    alias.symlink_to(receipt)
+    with pytest.raises(ValueError, match="regular file"):
+        run_batch(manifest, alias, lambda *_: pytest.fail("unexpected replay"), pace_seconds=0)
+    assert receipt.read_bytes().endswith(b'{"index":')
+    monkeypatch.setattr(Path, "read_bytes", lambda *_: pytest.fail("loaded full history"))
+    result = run_batch(manifest, receipt, lambda *_: pytest.fail("unexpected replay"), pace_seconds=0)
+    assert result["ok"] and receipt.read_text().endswith("\n")

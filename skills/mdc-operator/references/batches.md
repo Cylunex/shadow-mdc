@@ -29,6 +29,9 @@ scripts/mdc batch /REPLACE_PRIVATE/intake.json --receipt /REPLACE_PRIVATE/intake
 ```
 
 `prepare` 对候选去重，优先采用真实番号，否则使用来源外部 ID；不复制外部标题作为人工展示名。
+标准番号按全角、大小写和分隔符归一后去重，保留前导零和版本尾字母。明确录入的 `ABC-001A` 与
+`ABC-001` 分别匹配，扫描文件名时仍可按分卷识别。多个来源 ID 指向不同作品时，`intake.item` 返回 409，
+不修改已有作品的标题和标签。
 无番号的来源元数据可建档，自动离线需要真实番号或磁力；不能拿页面 URL 冒充下载链接。
 `rankings.seed` 也可直接执行已有受支持榜单的批量建档，核对 `seeded_count/skipped_count/failure_count` 和逐项结果。
 
@@ -75,7 +78,12 @@ scripts/mdc batch /REPLACE_PRIVATE/classify.json --receipt /REPLACE_PRIVATE/clas
 
 回执是 0600 的追加 JSONL，第一行保存清单摘要和项数，随后按 index 记录每项 `state/outcome/result`。
 每项调用前持久化 `unknown`，回读响应后再保存结果；追加写入使大库维护不必重复重写整份回执。
-同一回执只能由一个批次进程持锁使用，清单变化会拒绝复用。
+同一回执只能由一个批次进程持锁使用，清单变化会拒绝复用。回执应使用普通文件，不接受软链接。
+
+遇到连接中断、网关超时或无法确认的响应，可运行
+`scripts/mdc batch-check /REPLACE_PRIVATE/intake.json --receipt /REPLACE_PRIVATE/intake.receipt.jsonl`。
+命令只回读未知条目的任务、番号或作品状态，不修改回执。想看与标签可核对 `want_list`、`tags`，
+分类可核对各维度的 ID。当前状态不能证明上次写入是否执行，核对后再决定是否重试。
 
 - `created/skipped/failed` 区分建档新建、复用与失败。
 - `submitted/running/hunting/exists` 区分下载提交、执行中、待资源和已有媒体。

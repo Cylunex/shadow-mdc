@@ -490,6 +490,10 @@ def missing_provider_fields(work: Work) -> frozenset[str]:
     return vacant - _protected_provider_fields(work)
 
 
+class ProviderIdentityConflict(ValueError):
+    """A provider ID points at a different catalog work or edition."""
+
+
 @dataclass(frozen=True, slots=True)
 class SubscriptionCredit:
     work_id: str
@@ -1028,6 +1032,18 @@ class Repository:
         self._session.flush()
         return work
 
+    def provider_import_target(self, record: ProviderRecord) -> Work | None:
+        """Resolve a remote lookup before it can modify an existing catalog entry."""
+        provider_owner = self.find_work_by_provider_identity(record.provider, record.external_id, exact=True)
+        code_owner = self.find_work_by_code(record.code) if record.code else None
+        if provider_owner is not None and (
+            (code_owner is not None and provider_owner.id != code_owner.id)
+            or (provider_owner.primary_code and record.code
+                and not is_format_equivalent(provider_owner.primary_code, record.code))
+        ):
+            raise ProviderIdentityConflict("provider identity conflicts with the catalog code")
+        return provider_owner or code_owner
+
     def can_merge_provider_record(self, work: Work, record: ProviderRecord) -> bool:
         """Guard a fixed target against code conflicts and identities owned by another work."""
 
@@ -1497,7 +1513,9 @@ class Repository:
             select(Work).where(Work.primary_code == code).order_by(Work.created_at).limit(1)
         )
 
-    def find_work_by_provider_identity(self, provider: str, value: str) -> Work | None:
+    def find_work_by_provider_identity(
+        self, provider: str, value: str, *, exact: bool = False,
+    ) -> Work | None:
         normalized = normalize_identity_value(value)
         identity = self._session.scalar(
             select(ExternalIdentity).where(
@@ -1506,7 +1524,7 @@ class Repository:
                 ExternalIdentity.normalized_value == normalized,
             )
         )
-        if identity is None:
+        if identity is None and not exact:
             identity = self._session.scalar(
                 select(ExternalIdentity).where(
                     ExternalIdentity.provider == provider,

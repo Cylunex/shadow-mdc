@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .classification import classify_media
 from .domain import IdentityHints
 from .enums import ContentFamily, MediaCategory, QueryMode
+from .normalize_code import catalog_code_key
 from .remaster import parse_remaster_identity
 
 _NOISE = re.compile(
@@ -370,6 +371,23 @@ def extract_code(
             continue
         return f"{prefix}-{digits}", ContentFamily.JAV
     return None, ContentFamily.UNKNOWN
+
+
+def parse_catalog_code(
+    raw: str, category: MediaCategory = MediaCategory.OTHER,
+) -> tuple[str | None, ContentFamily]:
+    """An explicit catalog number may end in an edition letter, unlike a multipart filename."""
+    exact = catalog_code_key(raw)
+    code, family = extract_code(raw.strip(), category)
+    if not exact:
+        return code, family
+    if code is None:
+        code, family = extract_code(exact, category)
+    if exact[-1].isalpha():
+        base, base_family = extract_code(exact[:-1], category)
+        if base and catalog_code_key(base) == exact[:-1]:
+            return exact, base_family
+    return code, family
 
 
 def build_identity_hints(

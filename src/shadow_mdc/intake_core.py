@@ -32,7 +32,7 @@ from .db.models import PanOfflineTask, Work, WorkMagnet
 from .db.repository import Repository
 from .domain import IdentityHints, ProviderRecord
 from .enums import ContentFamily, LibraryPresence, MatchDecision, MediaCategory, OfflineStatus, QueryMode
-from .identity import extract_code
+from .identity import extract_code, parse_catalog_code
 from .matching import rank_candidates
 from .media.magnets import (
     MagnetLink,
@@ -527,7 +527,7 @@ def select_metadata_providers(
 
 
 def normalize_code_or_422(raw: str) -> str:
-    code, _family = extract_code(raw.strip())
+    code, _family = parse_catalog_code(raw)
     if code is None:
         raise HTTPException(status_code=422, detail=f"not a recognised 番号: {raw!r}")
     return code
@@ -665,7 +665,7 @@ def library_state(repo: Repository, code: str, *, want_list: set[str]) -> Librar
 
 
 def _jav_hints(code: str) -> IdentityHints:
-    parsed, family = extract_code(code)
+    parsed, family = parse_catalog_code(code)
     return IdentityHints(
         term=parsed or code,
         mode=QueryMode.CODE,

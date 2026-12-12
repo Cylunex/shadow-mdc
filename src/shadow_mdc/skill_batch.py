@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import os
+import stat
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -12,6 +13,8 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
+
+from .normalize_code import catalog_code_key, normalize_code
 
 
 class BatchCall(BaseModel):
@@ -56,28 +59,59 @@ def _append(path: Path, record: ReceiptHeader | ReceiptEvent) -> None:
 
 
 def _load_receipt(path: Path, digest: str, total: int, *, repair: bool = True) -> BatchReceipt:
-    if path.stat().st_mode & 0o077:
-        raise ValueError("batch receipt must have permissions 0600")
-    data = path.read_bytes()
-    boundary = data.rfind(b"\n") + 1
-    if boundary == 0:
-        raise ValueError("batch receipt header is incomplete")
-    lines = data[:boundary].splitlines()
-    header = ReceiptHeader.model_validate_json(lines[0])
-    if header.digest != digest or header.total != total:
-        raise ValueError("manifest changed; use a separate receipt for a new batch")
-    receipt = BatchReceipt(digest=digest, items=[BatchItem() for _ in range(total)])
-    for line in lines[1:]:
-        event = ReceiptEvent.model_validate_json(line)
-        if event.index >= total:
-            raise ValueError("invalid batch receipt item")
-        receipt.items[event.index] = event.item
-    if repair and boundary < len(data):
-        # The previous complete event is authoritative after an interrupted append.
-        # A result append is always preceded by a durable unknown event.
-        with path.open("r+b") as stream:
-            stream.truncate(boundary)
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("batch receipt must be a regular file")
+    flags = os.O_RDWR if repair else os.O_RDONLY
+    with os.fdopen(os.open(path, flags | os.O_NOFOLLOW), "r+b" if repair else "rb") as stream:
+        if os.fstat(stream.fileno()).st_mode & 0o077:
+            raise ValueError("batch receipt must have permissions 0600")
+        first = stream.readline()
+        if not first.endswith(b"\n"):
+            raise ValueError("batch receipt header is incomplete")
+        header = ReceiptHeader.model_validate_json(first)
+        if header.digest != digest or header.total != total:
+            raise ValueError("manifest changed; use a separate receipt for a new batch")
+        receipt = BatchReceipt(digest=digest, items=[BatchItem() for _ in range(total)])
+        boundary = len(first)
+        for line in stream:
+            if not line.endswith(b"\n"):
+                # Only the writer can repair an interrupted append. The previous
+                # durable event (unknown before dispatch) remains authoritative.
+                if repair:
+                    stream.truncate(boundary)
+                break
+            event = ReceiptEvent.model_validate_json(line)
+            if event.index >= total:
+                raise ValueError("invalid batch receipt item")
+            # Completed results can be large. Keep the evidence on disk and
+            # retain only unresolved responses for batch-check.
+            if event.item.state != "unknown":
+                event.item.result = None
+            receipt.items[event.index] = event.item
+            boundary += len(line)
     return receipt
+
+
+def _uncertain(result: JsonValue, name: str) -> bool:
+    """A write is retryable as a failure only after a definitive response."""
+    if not isinstance(result, dict) or not isinstance(result.get("ok"), bool):
+        return True
+    if result.get("capability", name) != name:
+        return True
+    error = result.get("error")
+    status = result.get("status")
+    if isinstance(error, dict):
+        # SSH wraps the HTTP status inside its CLI error envelope.
+        if error.get("code") in ("connection_error", "invalid_input_or_config"):
+            return True
+        if status is None:
+            status = error.get("status")
+    if status is not None and (
+        not isinstance(status, int) or status < 200 or status == 408 or status >= 500
+        or (status >= 300 and result["ok"])
+    ):
+        return True
+    return result["ok"] is True and "result" not in result
 
 
 def check_batch(
@@ -101,11 +135,20 @@ def check_batch(
         job_id = (job.get("job_id") or job.get("id")) if isinstance(job, dict) else None
         task_id = body.get("task_id") if isinstance(body, dict) else None
         code = operation.arguments.get("code")
+        work_id = operation.arguments.get("work_id")
         target: dict[str, JsonValue]
         if isinstance(job_id, str) and job_id:
             lookup, target = "intake.job", {"job_id": job_id}
         elif isinstance(task_id, str) and task_id:
             lookup, target = "tasks.get", {"task_id": task_id}
+        elif isinstance(work_id, str) and work_id and operation.name in {
+            "works.want", "works.tags", "works.update", "works.fill",
+            "classifications.fill", "classifications.assign",
+        }:
+            lookup = (
+                "classifications.work" if operation.name.startswith("classifications.") else "works.detail"
+            )
+            target = {"work_id": work_id}
         elif isinstance(code, str) and code:
             lookup, target = "intake.status", {"code": code}
         else:
@@ -118,10 +161,14 @@ def check_batch(
             result = call(lookup, target)
             value = result.get("result") if isinstance(result, dict) and result.get("ok") is True else None
             if isinstance(value, dict):
-                public_fields = (
+                public_fields: tuple[str, ...] = (
                     "id", "job_id", "code", "status", "state", "stage",
                     "work_id", "in_catalog", "in_library", "subtitle",
                 )
+                if lookup == "classifications.work":
+                    public_fields += ("contents", "types", "forms", "languages", "regions", "release_year")
+                elif lookup == "works.detail":
+                    public_fields += ("want_list", "tags", "primary_code", "field_locks")
                 evidence = {key: value[key] for key in public_fields if key in value}
                 jobs = value.get("jobs")
                 if isinstance(jobs, list):
@@ -157,7 +204,7 @@ def run_batch(
     with os.fdopen(lock_fd, "w") as lock:
         os.fchmod(lock.fileno(), 0o600)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if receipt_path.exists():
+        if receipt_path.exists() or receipt_path.is_symlink():
             receipt = _load_receipt(receipt_path, digest, len(manifest.calls))
         else:
             receipt = BatchReceipt(digest=digest, items=[BatchItem() for _ in manifest.calls])
@@ -167,21 +214,17 @@ def run_batch(
                 continue
             if item.state == "unknown" and not retry_unknown:
                 break
-            item.state, item.outcome = "unknown", "unknown"
+            item.state, item.outcome, item.result = "unknown", "unknown", None
             _append(receipt_path, ReceiptEvent(index=index, item=item))
             # Exceptions deliberately leave the checkpoint unknown; never blindly replay writes.
             result = call(operation.name, operation.arguments)
             item.result = result
             body = result.get("result") if isinstance(result, dict) else None
-            error = result.get("error") if isinstance(result, dict) else None
-            status = result.get("status") if isinstance(result, dict) else None
-            if (isinstance(status, int) and status >= 500) or (
-                isinstance(error, dict) and error.get("code") == "connection_error"
-            ):
+            if _uncertain(result, operation.name):
                 _append(receipt_path, ReceiptEvent(index=index, item=item))
                 break
             if (isinstance(result, dict) and result.get("ok") is False) or (
-                isinstance(body, dict) and body.get("outcome") in {"failed", "error"}
+                isinstance(body, dict) and body.get("outcome") in ("failed", "error")
             ):
                 item.state, item.outcome = "failed", "failed"
             else:
@@ -192,7 +235,8 @@ def run_batch(
                     else "completed"
                 )
             _append(receipt_path, ReceiptEvent(index=index, item=item))
-            if pace_seconds:
+            item.result = None
+            if pace_seconds and index + 1 < len(manifest.calls):
                 time.sleep(pace_seconds)
         counts = Counter(item.outcome for item in receipt.items)
         return {
@@ -239,17 +283,19 @@ def prepare_batch(
                 code = item.get("code")
                 external_id = item.get("external_id")
                 provider = item.get("provider") or query.get("provider", "javdb")
-                if isinstance(code, str) and code:
-                    identity = code.casefold()
-                    args: dict[str, JsonValue] = {**arguments, "code": code}
-                elif isinstance(external_id, str) and isinstance(provider, str):
-                    identity = provider + ":" + external_id
+                if isinstance(code, str) and code.strip():
+                    canonical = catalog_code_key(code)
+                    identity = "code:" + (canonical or normalize_code(code))
+                    args: dict[str, JsonValue] = {**arguments, "code": canonical or code.strip()}
+                elif (isinstance(external_id, str) and external_id.strip()
+                      and isinstance(provider, str) and provider.strip()):
+                    identity = "provider:" + provider + ":" + external_id
                     args = {**arguments, "external_ids": {provider: external_id}}
                 else:
                     raise ValueError("discover item has no supported identity")
             else:
                 work_id = item.get("id")
-                if not isinstance(work_id, str):
+                if not isinstance(work_id, str) or not work_id.strip():
                     raise ValueError("catalog item has no work ID")
                 identity = work_id
                 args = {**arguments, "work_id": work_id}

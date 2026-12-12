@@ -670,3 +670,105 @@ def test_fill_rejects_conflicting_source_identity(
     ).json()
     assert result["ok"] is False and result["result"]["changed"] == []
     assert call(client, "works.detail", {"work_id": work_id})["plot"] is None
+
+
+def test_intake_refuses_mixed_owners_before_any_edits(client: TestClient) -> None:
+    first = call(client, "intake.item", {"code": "SSIS-123"})
+    with app.state.runtime.database.session() as session:
+        second = Repository(session).upsert_provider_record(
+            record().model_copy(update={
+                "provider": "fixture-second", "external_id": "another", "code": "OTHER-999",
+            }),
+            overwrite=False,
+        )
+        assert first["work_id"] != second.id
+    result = client.post("/api/skill/v1/call", json={
+        "name": "intake.item",
+        "arguments": {
+            "external_ids": {"javdb": "fixture", "fixture-second": "another"},
+            "title": "Wrong title", "tags": ["wrong-tag"],
+        },
+    }).json()
+    assert not result["ok"] and result["status"] == 409
+    for work_id in (first["work_id"], second.id):
+        detail = call(client, "works.detail", {"work_id": work_id})
+        assert detail["title"] == "Fixture title"
+        assert isinstance(detail["tags"], list) and "wrong-tag" not in detail["tags"]
+
+
+def test_intake_rejects_reused_provider_id_with_different_code(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = call(client, "intake.item", {"code": "SSIS-123"})
+    other = record().model_copy(update={"code": "SSIS-456", "plot": "belongs elsewhere"})
+    monkeypatch.setattr(
+        app.state.runtime.providers, "search",
+        AsyncMock(return_value=SearchBatch(records=(other,), failures=())),
+    )
+    result = client.post("/api/skill/v1/call", json={
+        "name": "intake.item", "arguments": {"code": "SSIS-456", "title": "Wrong title"},
+    }).json()
+    assert not result["ok"] and result["status"] == 409
+    detail = call(client, "works.detail", {"work_id": first["work_id"]})
+    assert detail["title"] == "Fixture title" and detail["plot"] is None
+
+
+def test_skill_batch_writes_refresh_cards_without_evicting_unrelated_cache(client: TestClient) -> None:
+    cache = app.state.runtime.response_cache
+    cache.set_json("javranking:sections:fixture", {"items": ["retained"]})
+    assert client.get("/api/works").json() == []
+    work_id = call(client, "intake.item", {"code": "SSIS-123"})["work_id"]
+    assert client.get("/api/works").json()[0]["id"] == work_id
+    call(client, "works.tags", {"work_id": work_id, "add": ["Amateur"]})
+    assert client.get("/api/works", params={"tag": "tag:amateur"}).json()[0]["id"] == work_id
+    call(client, "classifications.fill", {"work_id": work_id, "languages": ["languages:en"]})
+    call(client, "works.fill", {"work_id": work_id, "fields": ["actors"]})
+    assert cache.get_json("javranking:sections:fixture") == {"items": ["retained"]}
+
+
+def test_fill_reports_invalid_legacy_code_as_unresolved(client: TestClient) -> None:
+    work_id = str(call(client, "intake.item", {"code": "SSIS-123"})["work_id"])
+    with app.state.runtime.database.session() as session:
+        work = Repository(session).get_work(work_id)
+        assert work is not None
+        work.primary_code = "legacy"
+    result = client.post("/api/skill/v1/call", json={
+        "name": "works.fill", "arguments": {"work_id": work_id, "fields": ["plot"]},
+    }).json()
+    assert not result["ok"] and result["result"]["outcome"] == "failed"
+    assert result["result"]["errors"] and result["result"]["changed"] == []
+    app.state.runtime.providers.search.assert_awaited_once()
+
+
+def test_explicit_edition_code_never_edits_the_base_work(client: TestClient) -> None:
+    first = call(client, "intake.item", {"code": "SSIS-123"})
+    result = client.post("/api/skill/v1/call", json={
+        "name": "intake.item", "arguments": {"code": "SSIS-123A", "title": "Only applies to A"},
+    }).json()
+    assert result["ok"] is False
+    assert call(client, "works.detail", {"work_id": first["work_id"]})["title"] == "Fixture title"
+    with app.state.runtime.database.session() as session:
+        edition = Repository(session).upsert_provider_record(
+            record().model_copy(update={"code": "SSIS-123A", "external_id": "edition"}), overwrite=False,
+        )
+    result = call(client, "intake.item", {"code": "ssis\u2013123a", "title": "Only applies to A"})
+    assert result["work_id"] == edition.id
+    assert call(client, "works.detail", {"work_id": edition.id})["title"] == "Only applies to A"
+    assert call(client, "works.detail", {"work_id": first["work_id"]})["title"] == "Fixture title"
+    assert call(client, "intake.status", {"code": "ssis123a"})["work_id"] == edition.id
+
+
+def test_lookup_rejects_code_conflict_with_existing_provider_owner(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = call(client, "intake.item", {"code": "SSIS-123"})
+    other = record().model_copy(update={"code": "SSIS-456", "title": "Wrong title"})
+    monkeypatch.setattr(
+        app.state.runtime.providers, "search",
+        AsyncMock(return_value=SearchBatch(records=(other,), failures=())),
+    )
+    result = client.post("/api/skill/v1/call", json={
+        "name": "works.lookup", "arguments": {"code": "SSIS-456"},
+    }).json()
+    assert not result["ok"]
+    assert call(client, "works.detail", {"work_id": first["work_id"]})["title"] == "Fixture title"

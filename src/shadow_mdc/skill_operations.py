@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Set
+from itertools import batched
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import and_, case, delete, exists, func, or_, select
+from sqlalchemy import and_, case, delete, exists, func, or_, select, tuple_
 
 from .api_models import OfflineDirectory
 from .catalog_gaps import gap_conditions
@@ -30,10 +31,10 @@ from .db.models import (
     WorkMagnet,
     WorkTaxonomy,
 )
-from .db.repository import Repository, fill_missing_cover
+from .db.repository import ProviderIdentityConflict, Repository, fill_missing_cover
 from .domain import IdentityHints
-from .enums import MatchDecision, MediaCategory, QueryMode
-from .identity import extract_code
+from .enums import IdentityKind, MatchDecision, MediaCategory, QueryMode
+from .identity import normalize_identity_value, parse_catalog_code
 from .intake_core import (
     MAGNET_INGEST_PROVIDER,
     MAGNET_INGEST_TAGS,
@@ -145,6 +146,25 @@ class IntakeItem(OperationInput):
         if self.directory_id is not None and not self.download:
             raise ValueError("directory_id requires download=true")
         return self
+
+
+def _external_target(repo: Repository, identities: dict[str, str]) -> Work | None:
+    """Never apply user edits to the first hit of a contradictory provider list."""
+    keys = [
+        (provider, IdentityKind.PROVIDER_ID.value, normalize_identity_value(value))
+        for provider, value in identities.items()
+    ]
+    if any(not provider.strip() or not value for provider, _, value in keys):
+        raise HTTPException(422, "invalid provider identity")
+    columns = (ExternalIdentity.provider, ExternalIdentity.kind, ExternalIdentity.normalized_value)
+    owners: set[str] = set()
+    for batch in batched(keys, 300):
+        owners.update(repo._session.scalars(
+            select(ExternalIdentity.work_id).where(tuple_(*columns).in_(batch))
+        ))
+        if len(owners) > 1:
+            raise HTTPException(409, "provider identities refer to different works")
+    return repo.get_work(owners.pop()) if owners else None
 
 
 def _missing_metadata_fields(work: Work, fields: Set[str]) -> set[str]:
@@ -299,14 +319,14 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             for model in (PanOfflineTask, WorkMagnet, ExternalIdentity, SourceSnapshot, WorkActor):
                 session.execute(delete(model).where(model.work_id == work.id))
             repo.delete_work(work.id)
-        app_runtime.response_cache.clear()
         return {**result, "outcome": "removed"}
 
+    # Library caches check the SQLite revision on read. Operator batches must
+    # not scan the whole Redis namespace or evict independent rankings per item.
     @router.post("/tags")
     def tags(payload: TagsEdit, request: Request) -> dict[str, object]:
         with runtime(request).database.session() as session:
             result = apply_tags(Repository(session), payload.work_id, payload.add, payload.remove)
-        runtime(request).response_cache.clear()
         return {"work_id": payload.work_id, "tags": result}
 
     @router.post("/classifications/fill")
@@ -340,7 +360,6 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                     for identity in dict.fromkeys(identities)
                 )
                 changed.append(dimension)
-        runtime(request).response_cache.clear()
         return {
             "work_id": payload.work_id,
             "changed": changed,
@@ -366,8 +385,10 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                         "missing fields need a refreshable code; provide verified fields with works.update"
                     )
                 else:
-                    code, family = extract_code(work.primary_code, MediaCategory(work.category))
-                    if code:
+                    code, family = parse_catalog_code(work.primary_code, MediaCategory(work.category))
+                    if not code:
+                        errors.append("unrecognized catalog code; provide verified fields with works.update")
+                    else:
                         hints = IdentityHints(
                             term=code,
                             code=code,
@@ -450,7 +471,6 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                     changed.append("artwork:cache")
                 if result.failed:
                     errors.append(f"artwork downloads failed: {result.failed}")
-        app_runtime.response_cache.clear()
         return {
             "work_id": payload.work_id,
             "changed": changed,
@@ -557,12 +577,11 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                     work = repo.get_work(result.work_id)
                     if work is not None and payload.title and payload.title != work.title:
                         repo.update_work_fields(work, title=payload.title)
-                app_runtime.response_cache.clear()
                 return {"outcome": result.action, **result.model_dump(mode="json")}
             selected = select_metadata_providers(app_runtime.providers, payload.providers)
             if payload.code:
                 code = normalize_code_or_422(payload.code)
-                _, family = extract_code(code)
+                _, family = parse_catalog_code(code)
                 work = repo.find_work_by_code(code)
                 hints = IdentityHints(
                     term=code, code=code, mode=QueryMode.CODE,
@@ -574,14 +593,7 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                     term=payload.source_url, source_url=payload.source_url, mode=QueryMode.URL
                 )
             else:
-                work = next(
-                    (
-                        repo.find_work_by_provider_identity(provider, identity)
-                        for provider, identity in payload.external_ids.items()
-                        if repo.find_work_by_provider_identity(provider, identity) is not None
-                    ),
-                    None,
-                )
+                work = _external_target(repo, payload.external_ids)
                 hints = IdentityHints(
                     term=next(iter(payload.external_ids.values())),
                     external_ids=payload.external_ids,
@@ -602,16 +614,19 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                         "outcome": "failed", "reason": "no accepted metadata",
                         "failures": [item.model_dump(mode="json") for item in batch.failures],
                     }
-                existing = repo.find_work_by_provider_identity(record.provider, record.external_id)
-                if existing is None and record.code:
-                    existing = repo.find_work_by_code(record.code)
-                created = existing is None
-                work = repo.upsert_provider_record(record, overwrite=False, ranked_cast=True)
+                try:
+                    target = repo.provider_import_target(record)
+                except ProviderIdentityConflict as exc:
+                    raise HTTPException(409, str(exc)) from exc
+                created = target is None
+                if target is None:
+                    work = repo.upsert_provider_record(record, overwrite=False, ranked_cast=True)
+                else:
+                    work = repo.merge_provider_into_work(target, record, overwrite=False, ranked_cast=True)
                 source = record.provider
             apply_tags(repo, work.id, payload.tags, [])
             if payload.title and payload.title != work.title:
                 repo.update_work_fields(work, title=payload.title)
-            app_runtime.response_cache.clear()
             return {
                 "outcome": "created" if created else "skipped",
                 "work_id": work.id,
