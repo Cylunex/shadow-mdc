@@ -4,6 +4,7 @@ import tempfile
 import unicodedata
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -429,28 +430,58 @@ def _merge_plot_fields(
         work.plot = incoming
         sources["plot"] = provider
 
+
+def _provider_presence(source: Work | ProviderRecord) -> dict[str, bool]:
+    synopsis = (source.plot or "").strip()
+    if isinstance(source, Work):
+        original_plot = (source.original_plot or "").strip()
+        cover = source.has_cover
+    else:
+        original_plot = synopsis if source.language == "ja" or _looks_japanese(synopsis) else ""
+        cover = any(image.kind.lower() != "sample" for image in source.artwork)
+    present = {
+        "title": (source.title or "").strip(),
+        "original_title": (source.original_title or "").strip(),
+        "release_date": source.release_date,
+        "runtime_seconds": (source.runtime_seconds or 0) > 0,
+        "studio": (source.studio or "").strip(),
+        "label": (source.label or "").strip(),
+        "series": (source.series or "").strip(),
+        "plot": synopsis,
+        "original_plot": original_plot,
+        "actors": _named_actor_list(source.actors),
+        "directors": any(isinstance(name, str) and name.strip() for name in source.directors or ()),
+        "tags": any(isinstance(name, str) and name.strip() for name in source.tags or ()),
+        "artwork": cover,
+    }
+    return {name: bool(value) for name, value in present.items()}
+
+
+def _protected_provider_fields(work: Work) -> frozenset[str]:
+    return frozenset(work.field_locks or ()) | frozenset(
+        name for name, source in (work.field_sources or {}).items() if source in {"manual", "local-manual"}
+    )
+
+
+@dataclass(frozen=True)
+class ProviderFillPlan:
+    fields: frozenset[str]
+    protected: frozenset[str]
+
+
+def provider_fill_plan(work: Work, record: ProviderRecord) -> ProviderFillPlan:
+    existing = _provider_presence(work)
+    offered = frozenset(
+        name for name, value in _provider_presence(record).items() if value and not existing[name]
+    )
+    protected = offered & _protected_provider_fields(work)
+    return ProviderFillPlan(offered - protected, protected)
+
+
 def missing_provider_fields(work: Work) -> frozenset[str]:
     """Return vacant catalog fields that a metadata provider may fill."""
-    present = {
-        "title": bool((work.title or "").strip()),
-        "original_title": bool((work.original_title or "").strip()),
-        "release_date": work.release_date is not None,
-        "runtime_seconds": bool(work.runtime_seconds),
-        "studio": bool((work.studio or "").strip()),
-        "label": bool((work.label or "").strip()),
-        "series": bool((work.series or "").strip()),
-        "plot": bool((work.plot or "").strip()),
-        "original_plot": bool((work.original_plot or "").strip()),
-        "actors": bool(_named_actor_list(work.actors)),
-        "directors": bool(work.directors),
-        "tags": bool(work.tags),
-        "artwork": work.has_cover,
-    }
-    sources = work.field_sources or {}
-    return frozenset(
-        name for name, filled in present.items()
-        if not filled and not _field_locked(work, name) and sources.get(name) not in {"manual", "local-manual"}
-    )
+    vacant = frozenset(name for name, value in _provider_presence(work).items() if not value)
+    return vacant - _protected_provider_fields(work)
 
 
 class Repository:
@@ -688,6 +719,18 @@ class Repository:
     def get_asset_by_path(self, path: str) -> MediaAsset | None:
         absolute = str(Path(path).resolve())
         return self._session.scalar(select(MediaAsset).where(MediaAsset.path == absolute))
+
+    def scan_assets_by_path(self, paths: list[Path]) -> dict[Path, MediaAsset]:
+        """Read one discovered batch. The scanner already resolved the root and skipped links."""
+        if not paths:
+            return {}
+        statement = select(MediaAsset).where(MediaAsset.path.in_([str(path) for path in paths])).options(
+            load_only(
+                MediaAsset.path, MediaAsset.size, MediaAsset.modified_ns, MediaAsset.state,
+                MediaAsset.work_id, MediaAsset.sidecar_state,
+            )
+        )
+        return {Path(asset.path): asset for asset in self._session.scalars(statement)}
 
     def list_assets(self, *, state: str | None = None) -> list[MediaAsset]:
         statement = select(MediaAsset)
@@ -2039,7 +2082,7 @@ class Repository:
         only_missing: bool = False,
     ) -> None:
         sources = dict(work.field_sources or {})
-        missing = missing_provider_fields(work) if only_missing else frozenset()
+        missing = provider_fill_plan(work, record).fields if only_missing else frozenset()
 
         def can_write(field: str, default: bool = True) -> bool:
             return field in missing if only_missing else default and not _field_locked(work, field)
@@ -2585,7 +2628,7 @@ def _record_field_sources(record: ProviderRecord) -> dict[str, str]:
 
 
 def _merge_unique(current: list[str], incoming: tuple[str, ...], *, replace: bool) -> list[str]:
-    values = [] if replace else list(current)
+    values = [] if replace else [value for value in current if isinstance(value, str) and value.strip()]
     seen = {value.casefold() for value in values}
     for value in incoming:
         key = value.casefold()

@@ -147,6 +147,9 @@ def test_enrich_update_only_does_not_create_works(tmp_path: Path) -> None:
         session.add(
             Work(
                 title="Existing gap",
+                tags=["Existing"],
+                field_locks=["runtime_seconds", "original_plot"],
+                field_sources={"release_date": "manual"},
                 primary_code="SSIS-123",
                 family=ContentFamily.JAV.value,
                 actors=[],
@@ -155,7 +158,13 @@ def test_enrich_update_only_does_not_create_works(tmp_path: Path) -> None:
         )
         session.commit()
     before = count_jav_catalog_gaps_from_database(database)
+    preview = enrich_existing_jav_from_dump(settings, dry_run=True)
+    assert preview.matched == preview.planned == 1 and preview.updated == 0 and not preview.filled
+    assert count_jav_catalog_gaps_from_database(database) == before
+    assert "runtime_seconds" not in preview.would_fill and "release_date" not in preview.would_fill
     outcome = enrich_existing_jav_from_dump(settings)
+    assert preview.would_fill == outcome.filled and preview.protected == outcome.protected
+    assert not enrich_existing_jav_from_dump(settings, dry_run=True).planned
     after = count_jav_catalog_gaps_from_database(database)
     assert outcome.matched >= 1
     assert after.jav_total == before.jav_total == 1
@@ -163,6 +172,8 @@ def test_enrich_update_only_does_not_create_works(tmp_path: Path) -> None:
     with database.session() as session:
         work = session.scalars(select(Work)).one()
         assert work.studio or work.actors
+        assert work.tags == ["Existing"] and work.release_date is None
+        assert work.runtime_seconds is None and work.original_plot is None
 
 
 def test_import_script_stall_unbound_without_refresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

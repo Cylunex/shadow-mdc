@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, appUrl } from "../api";
 import { CoverImage } from "../components/CoverImage";
@@ -63,6 +63,37 @@ function rankWorks(works: readonly Work[]): Work[] {
 function tubeKey(item: TubeItem): string {
   return `${item.site}::${item.id}`;
 }
+
+const TubeCard = memo(function TubeCard({ item, index, sources, resolving, report }: {
+  item: TubeItem;
+  index: number;
+  sources?: PlayerSource[];
+  resolving: boolean;
+  report: Props["report"];
+}) {
+  return (
+    <article className="swipe-card" data-swipe-key={tubeKey(item)} data-index={index}>
+      <div className="swipe-card-stage">
+        {sources?.length ? (
+          <InAppPlayer embedded title={item.title} sources={sources} onReport={report} />
+        ) : item.cover ? (
+          <CoverImage src={item.cover} className="swipe-card-cover" loading={index < 3 ? "eager" : "lazy"} />
+        ) : (
+          <div className="poster-fallback swipe-card-fallback" aria-hidden />
+        )}
+        <div className="swipe-card-gradient" aria-hidden />
+        <div className="swipe-card-hud">
+          <div className="swipe-card-code">{item.site}</div>
+          <h2 className="swipe-card-title">{item.title || item.id}</h2>
+          <p className="swipe-card-meta">
+            {[item.duration, item.views].filter(Boolean).join(" · ")}
+            {resolving ? " · 解析中…" : ""}
+          </p>
+        </div>
+      </div>
+    </article>
+  );
+});
 
 function sourcesFromResolve(payload: Record<string, unknown>, pageUrl?: string): PlayerSource[] {
   const out: PlayerSource[] = [];
@@ -196,11 +227,9 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
     setPageError("");
     setFilter(value);
   }
-  const activeTubeItem = useMemo(
-    () => tubeItems.find((item) => tubeKey(item) === activeTubeKey),
-    [tubeItems, activeTubeKey],
-  );
-  const tubeSources = tubePlayback?.key === activeTubeKey ? tubePlayback.sources : [];
+  const tubeByKey = useMemo(() => new Map(tubeItems.map(item => [tubeKey(item), item])), [tubeItems]);
+  const activeTubeItem = activeTubeKey ? tubeByKey.get(activeTubeKey) : undefined;
+  const tubeSources = tubePlayback?.key === activeTubeKey ? tubePlayback.sources : undefined;
 
   const stopLibraryPlay = useCallback(() => {
     libraryRequest.current?.controller.abort();
@@ -241,7 +270,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
           .map((row) => {
             const r = row as Record<string, unknown>;
             const site = String(r.site || r.plugin || "");
-            const id = String(r.id || r.videoId || r.vid || "");
+            const id = String(r.id === 0 ? 0 : r.id || r.videoId || r.vid || "");
             if (!site || !id) return null;
             return {
               site,
@@ -381,8 +410,9 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
           .filter((e) => e.isIntersecting && e.intersectionRatio >= 0.55)
           .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
         if (!visible) return;
-        const key = (visible.target as HTMLElement).dataset.swipeKey || null;
-        const index = cards.findIndex((card) => card.dataset.swipeKey === key);
+        const { swipeKey, index: cardIndex } = (visible.target as HTMLElement).dataset;
+        const key = swipeKey || null;
+        const index = Number(cardIndex);
         if (mode === "tube") {
           setActiveTubeKey(key);
           if (index >= cards.length - 3 && tubeHasMore && !tubeLoading && !tubeError) {
@@ -619,33 +649,15 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
           ? tubeItems.map((item, index) => {
               const key = tubeKey(item);
               const active = activeTubeKey === key;
-              const thumb = item.cover || "";
               return (
-                <article key={key} className="swipe-card" data-swipe-key={key} data-index={index}>
-                  <div className="swipe-card-stage">
-                    {active && tubeSources.length ? (
-                      <InAppPlayer
-                        embedded
-                        title={item.title}
-                        sources={tubeSources}
-                        onReport={report}
-                      />
-                    ) : thumb ? (
-                      <CoverImage src={thumb} className="swipe-card-cover" loading={index < 3 ? "eager" : "lazy"} />
-                    ) : (
-                      <div className="poster-fallback swipe-card-fallback" aria-hidden />
-                    )}
-                    <div className="swipe-card-gradient" aria-hidden />
-                    <div className="swipe-card-hud">
-                      <div className="swipe-card-code">{item.site}</div>
-                      <h2 className="swipe-card-title">{item.title || item.id}</h2>
-                      <p className="swipe-card-meta">
-                        {[item.duration, item.views].filter(Boolean).join(" · ")}
-                        {active && tubeResolving ? " · 解析中…" : ""}
-                      </p>
-                    </div>
-                  </div>
-                </article>
+                <TubeCard
+                  key={key}
+                  item={item}
+                  index={index}
+                  sources={active ? tubeSources : undefined}
+                  resolving={active && tubeResolving}
+                  report={report}
+                />
               );
             })
           : libraryFeed.map((work, index) => {

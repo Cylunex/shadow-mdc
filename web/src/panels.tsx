@@ -1510,6 +1510,16 @@ export function Libraries(props: {
     const text = `${library.name} ${library.root_path}`.toLocaleLowerCase();
     return scopeMatches && (!normalizedDisplayQuery || text.includes(normalizedDisplayQuery));
   });
+  function scan(library: Library, onlyNew: boolean) {
+    void props.run(`scan-${library.id}`, async () => {
+      const task = await api.scan(library.id, { only_new: onlyNew });
+      const mode = onlyNew ? "增量扫描" : "全量扫描";
+      const active = task.status === "running" || (typeof task.summary.only_new === "boolean"
+        && task.summary.only_new !== onlyNew);
+      props.report(active ? "该库已有扫描任务，请在任务中心查看" : `${mode}已提交，进度可在任务中心查看`);
+    }, "tasks");
+  }
+
   function submit(event: FormEvent) {
     event.preventDefault();
     void props.run("create-library", async () => {
@@ -1591,11 +1601,15 @@ export function Libraries(props: {
             </div>
             <button
               disabled={props.busy === `scan-${library.id}`}
-              onClick={() => void props.run(`scan-${library.id}`, async () => {
-                await api.scan(library.id, { only_new: false });
-                props.report("扫描已提交，进度可在任务中心查看");
-              }, "tasks")}
-            >扫描</button>
+              title="检查新增和变化的媒体、NFO、海报及背景图"
+              onClick={() => scan(library, true)}
+            >增量扫描</button>
+            <button
+              className="secondary"
+              disabled={props.busy === `scan-${library.id}`}
+              title="重新读取全部文件的识别线索，适用于文件名规则调整后"
+              onClick={() => scan(library, false)}
+            >全量扫描</button>
             <button
               className="secondary"
               disabled={props.busy === `identify-${library.id}`}

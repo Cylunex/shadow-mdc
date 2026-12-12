@@ -226,7 +226,9 @@ button.danger { border-color: #6d3333; color: #ffb1b1; }
 .library-form { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; display: grid; gap: 10px; grid-template-columns: .7fr 1.5fr .7fr auto; padding: 16px; }
 .library-list { display: grid; gap: 10px; margin-top: 18px; }
 .library-list article { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
-.library-head { align-items: center; display: flex; justify-content: space-between; }
+.library-head { align-items: center; display: flex; flex-wrap: wrap; gap: 10px; }
+.library-head > div:first-child { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.library-head > button { flex-shrink: 0; }
 .library-head label { align-items: center; display: flex; gap: 8px; margin-top: 8px; }
 .library-head label span { color: var(--muted); font-size: 12px; }
 .library-list h2 { font-size: 17px; margin-bottom: 5px; }
@@ -2907,6 +2909,10 @@ a.javranking-badge:hover { border-color: #6ec8b8; color: #fff; }
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+.task-errors { margin-top: 10px; overflow-wrap: anywhere; font-size: 13px; }
+.task-errors summary { color: #f9bc88; cursor: pointer; }
+.task-errors ul { margin: 8px 0 0; padding-left: 18px; line-height: 1.6; }
+.task-errors li + li { margin-top: 6px; }
 .task-summary-pills {
   display: flex;
   flex-wrap: wrap;

@@ -16,13 +16,29 @@ type Props = {
 };
 
 const STATUS_LABELS: Record<string, string> = {
-  running: "进行中", cancel_requested: "正在取消", succeeded: "已完成", partial: "部分完成",
+  queued: "排队中", running: "进行中", cancel_requested: "正在取消", succeeded: "已完成", partial: "部分完成",
   failed: "失败", cancelled: "已取消", interrupted: "已中断", paused: "已暂停",
 };
 
 const SUMMARY_LABELS: Record<string, string> = {
   scanned: "扫描",
   discovered: "新发现",
+  updated: "已更新",
+  sidecars_updated: "其中仅旁车变化",
+  queued: "待识别",
+  filtered: "已过滤",
+  errors: "错误",
+  provider_failures: "来源失败",
+  remaining_identities: "剩余身份",
+  attempted_assets: "已处理文件",
+  catalog_reused: "复用片库",
+  online_identified: "在线识别",
+  local_optimized: "本地优化",
+  unresolved: "待确认",
+  queried_identities: "已查询身份",
+  code_queries: "番号查询",
+  title_queries: "标题查询",
+  scope_skipped: "范围外跳过",
   unchanged: "未变化",
   identified: "已识别",
   candidates: "候选",
@@ -33,15 +49,38 @@ const SUMMARY_LABELS: Record<string, string> = {
   cached: "已缓存",
 };
 
-function formatSummaryPills(summary: Record<string, unknown>): Array<{ key: string; label: string }> {
+function formatSummaryPills(summary: Record<string, unknown>, libraryTask: boolean): Array<{ key: string; label: string }> {
   const pills: Array<{ key: string; label: string }> = [];
   for (const [key, value] of Object.entries(summary)) {
     if (key === "progress_current" || key === "progress_total" || value == null || value === "") continue;
+    if (libraryTask && ["only_new", "background", "retried_from", "error_examples", "phase"].includes(key)) continue;
+    if (key === "sidecars_updated" && value === 0) continue;
     if (typeof value === "number" || typeof value === "string" || typeof value === "boolean") {
       pills.push({ key, label: `${SUMMARY_LABELS[key] ?? key}: ${String(value)}` });
     }
   }
   return pills;
+}
+
+function taskName(kind: string, onlyNew?: unknown) {
+  if (kind === "identify:library") return "媒体库识别";
+  if (kind !== "scan") return kind;
+  if (typeof onlyNew !== "boolean") return "媒体库扫描";
+  return onlyNew ? "增量扫描" : "全量扫描";
+}
+
+function TaskErrors({ summary }: { summary: TaskRun["summary"] }) {
+  const messages = Array.isArray(summary.error_examples)
+    ? summary.error_examples.filter((message): message is string => typeof message === "string" && !!message)
+    : [];
+  if (!messages.length) return null;
+  const truncated = Number(summary.errors) > messages.length;
+  return (
+    <details className="task-errors">
+      <summary>查看{truncated ? "前" : ""} {messages.length} 条错误</summary>
+      <ul>{messages.map((message, index) => <li key={index}>{message}</li>)}</ul>
+    </details>
+  );
 }
 
 export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: Props) {
@@ -151,7 +190,7 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
         <label>
           类型
           <select value={kindFilter} onChange={(e) => setKindFilter(e.target.value)} aria-label="按任务类型筛选">
-            {kinds.map((kind) => <option key={kind} value={kind}>{kind === "all" ? "全部类型" : kind}</option>)}
+            {kinds.map((kind) => <option key={kind} value={kind}>{kind === "all" ? "全部类型" : taskName(kind)}</option>)}
           </select>
         </label>
         <label>状态
@@ -174,15 +213,17 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
           const current = Number(summary.progress_current ?? 0);
           const total = Number(summary.progress_total ?? 0);
           const pct = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : null;
-          const pills = formatSummaryPills(summary);
+          const libraryTask = task.kind === "scan" || task.kind === "identify:library";
+          const pills = formatSummaryPills(summary, libraryTask);
           const cancelKey = `cancel-${task.id}`;
           const retryKey = `retry-${task.id}`;
           return (
             <article key={task.id}>
               <div>
                 <span className={`task-state ${task.status}`}>{STATUS_LABELS[task.status] ?? task.status}</span>
-                <h2>{task.kind}</h2>
+                <h2>{taskName(task.kind, summary.only_new)}</h2>
                 <p>{task.scope}</p>
+                {!task.finished_at && summary.phase === "discover" && <p>正在读取目录…</p>}
                 {task.error && <p className="task-error-banner" role="alert">{task.error}</p>}
                 {pct !== null && (
                   <div className="task-progress" aria-label="progress">
@@ -198,9 +239,8 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
                   <div className="task-summary-pills">
                     {pills.map((pill) => <span key={pill.key}>{pill.label}</span>)}
                   </div>
-                ) : (
-                  <code>{JSON.stringify(summary)}</code>
-                )}
+                ) : !libraryTask && <code>{JSON.stringify(summary)}</code>}
+                <TaskErrors summary={summary} />
               </div>
               <div className="task-actions">
                 {!task.finished_at && (
@@ -225,7 +265,7 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
                     {taskAction === cancelKey ? "取消中…" : "取消"}
                   </button>
                 )}
-                {task.finished_at && ["scan", "identify:library"].includes(task.kind) &&
+                {task.finished_at && libraryTask &&
                   ["failed", "partial", "cancelled", "interrupted"].includes(task.status) && (
                   <button
                     type="button"

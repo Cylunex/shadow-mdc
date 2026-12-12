@@ -124,10 +124,14 @@ async def test_backfill_dry_run_and_partial_failure_preserve_manual_fields(tmp_p
     try:
         preview = await enrich_existing_jav_from_service(database, provider, dry_run=True, limit=100)
         assert preview.candidates == 100 and preview.matched == 1 and preview.updated == 0
+        assert preview.planned == 1 and not preview.filled
+        assert preview.protected == {"plot": 1}
+        assert preview.would_fill["original_plot"] == 1 and "artwork" not in preview.would_fill
         with database.session() as session:
             assert session.scalar(select(func.count()).select_from(SourceSnapshot)) == 0
         outcome = await enrich_existing_jav_from_service(database, provider, run_id="test-run")
         assert outcome.candidates == 101 and outcome.batches_completed == 1
+        assert outcome.filled == preview.would_fill and outcome.protected == preview.protected
         assert outcome.error and "503" in outcome.error
         assert outcome.conflicts == 1
         assert outcome.matched == outcome.updated == 1 and outcome.not_found == 98
@@ -180,6 +184,7 @@ async def test_backfill_counts_only_new_covers_and_preserves_samples(tmp_path: P
     try:
         outcome = await enrich_existing_jav_from_service(database, provider)
         assert outcome.filled["artwork"] == 1
+        assert outcome.protected["artwork"] == 1
         repeated = await enrich_existing_jav_from_service(database, provider)
         assert repeated.filled.get("artwork", 0) == 0
     finally:

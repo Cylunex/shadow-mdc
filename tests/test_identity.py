@@ -28,6 +28,18 @@ from shadow_mdc.identity import IdentityAliasRules, build_identity_hints, clean_
         ("MDSR-001.mp4", "MDSR-001", ContentFamily.CHINESE),
         ("StudioName.24.01.02.Performer.mp4", "studioname.24.01.02", ContentFamily.WESTERN),
         ("H264-1080.mp4", None, ContentFamily.UNKNOWN),
+        ("sis001@IPX-535.mp4", "IPX-535", ContentFamily.JAV),
+        ("SSIS-123@IPX-535.mp4", "SSIS-123", ContentFamily.JAV),
+        ("3DSVR-0123.mkv", "3DSVR-0123", ContentFamily.JAV),
+        ("IMG-001.SSIS-123.strm", "SSIS-123", ContentFamily.JAV),
+        ("[ＳＳＩＳ－１２３] 标题.mp4", "SSIS-123", ContentFamily.JAV),  # noqa: RUF001
+        ("[SSIS-123] [IPX-535] 标题.mp4", None, ContentFamily.UNKNOWN),
+        ("[IPX-535] SSIS-123.mp4", "SSIS-123", ContentFamily.JAV),
+        ("[HD-1080] 标题.mp4", None, ContentFamily.UNKNOWN),
+        ("movie.2024.04.15.mp4", None, ContentFamily.UNKNOWN),
+        ("IMG.2025.02.28.mp4", None, ContentFamily.UNKNOWN),
+        ("Studio.2023.02.29.mp4", None, ContentFamily.UNKNOWN),
+        ("Studio.2024.02.29.mp4", "studio.24.02.29", ContentFamily.WESTERN),
         ("没有稳定编号的作品.mkv", None, ContentFamily.UNKNOWN),
     ],
 )

@@ -13,12 +13,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..db.models import Work
-from ..db.repository import Database, Repository
+from ..db.repository import Database, Repository, missing_provider_fields
 from ..enums import ContentFamily
 from ..identity import extract_code
 from .r18_dump import ImportStats, R18DumpStore, import_dump_to_sqlite
@@ -29,6 +29,7 @@ from .r18_dump_download import (
     R18DumpDownloadResult,
     download_latest_dump,
 )
+from .r18_enrich import R18EnrichOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -67,12 +68,7 @@ class R18DumpRefreshOutcome:
     import_stats: ImportStats | None
 
 
-@dataclass(frozen=True)
-class R18DumpEnrichOutcome:
-    candidates: int
-    matched: int
-    updated: int
-    skipped: int
+R18DumpEnrichOutcome = R18EnrichOutcome
 
 
 def dump_dir(settings: Settings) -> Path:
@@ -204,117 +200,70 @@ def enrich_existing_jav_from_dump(
     offset: int = 0,
     dry_run: bool = False,
     commit_every: int = 50,
+    codes: frozenset[str] = frozenset(),
+    year: int | None = None,
+    include_complete: bool = False,
 ) -> R18DumpEnrichOutcome:
     """Update existing JAV works from the dump SQLite. Never creates works."""
-
-    settings.ensure_directories()
+    if limit < 0 or offset < 0 or commit_every < 1:
+        raise ValueError("limit and offset must be nonnegative and commit_every must be positive")
     dump_sqlite = Path(sqlite_path) if sqlite_path is not None else settings.resolved_r18_dump_db()
     if not dump_sqlite.is_file():
         raise FileNotFoundError(f"r18 dump sqlite missing: {dump_sqlite}")
 
     database = Database(settings.database_url)
-    database.initialize()
-    matched = 0
-    updated = 0
-    skipped = 0
-    track_fields = (
-        "title",
-        "original_title",
-        "actors",
-        "release_date",
-        "runtime_seconds",
-        "studio",
-        "label",
-        "series",
-        "plot",
-        "original_plot",
-        "tags",
-        "artwork",
-    )
-
-    def field_present(work: Work, name: str) -> bool:
-        if name == "title":
-            return bool((work.title or "").strip())
-        if name == "original_title":
-            return bool((work.original_title or "").strip())
-        if name == "actors":
-            return bool(work.actors)
-        if name == "release_date":
-            return work.release_date is not None
-        if name == "runtime_seconds":
-            return bool(work.runtime_seconds)
-        if name == "studio":
-            return bool(work.studio)
-        if name == "label":
-            return bool(work.label)
-        if name == "series":
-            return bool(work.series)
-        if name == "plot":
-            return bool((work.plot or "").strip())
-        if name == "original_plot":
-            return bool((work.original_plot or "").strip())
-        if name == "tags":
-            return bool(work.tags)
-        if name == "artwork":
-            return work.has_cover
-        return False
-
-    def gaps(work: Work) -> list[str]:
-        return [name for name in track_fields if not field_present(work, name)]
-
+    if not dry_run:
+        settings.ensure_directories()
+        database.initialize()
+    outcome = R18DumpEnrichOutcome()
     logger.info("r18 dump enrich start sqlite=%s dry_run=%s", dump_sqlite, dry_run)
     with database.session() as session, R18DumpStore(dump_sqlite) as store:
         repo = Repository(session)
-        works = [work for work in repo.list_works() if work.family == ContentFamily.JAV.value]
-        works = [work for work in works if gaps(work)]
-        if offset:
-            works = works[offset:]
-        if limit:
-            works = works[:limit]
-        candidates = len(works)
-        pending_commit = 0
-        for work in works:
-            raw_code = work.primary_code or ""
+        statement = select(Work).where(Work.family == ContentFamily.JAV.value)
+        if codes:
+            statement = statement.where(func.upper(Work.primary_code).in_(codes))
+        if year is not None:
+            statement = statement.order_by(case(
+                (func.strftime("%Y", Work.release_date) == str(year), 0),
+                (Work.release_date.is_(None), 1), else_=2,
+            ))
+        statement = statement.order_by(Work.created_at.desc(), Work.id)
+        # Freeze the original selection across commits; reload each target before writing.
+        targets: list[tuple[str, str]] = []
+        for work in session.scalars(statement.execution_options(yield_per=256)):
+            if not (codes or include_complete or missing_provider_fields(work)):
+                continue
+            if offset:
+                offset -= 1
+                continue
+            targets.append((work.id, work.primary_code or ""))
+            if limit and len(targets) >= limit:
+                break
+        outcome.candidates = len(targets)
+        for work_id, raw_code in targets:
             code, family = extract_code(raw_code)
             if code is None or family is not ContentFamily.JAV:
-                skipped += 1
+                outcome.skipped += 1
                 continue
-            before = set(gaps(work))
             record = store.build_record(code)
             if record is None:
-                skipped += 1
+                outcome.skipped += 1
                 continue
-            matched += 1
-            if dry_run:
+            outcome.matched += 1
+            current = session.get(Work, work_id, populate_existing=True)
+            if (current is None or current.primary_code != raw_code
+                    or current.family != ContentFamily.JAV.value):
+                outcome.skipped += 1
                 continue
-            repo.merge_provider_into_work(work, record, overwrite=False)
-            if not (work.original_plot or "").strip() and record.plot and record.language == "ja":
-                work.original_plot = record.plot
-                sources = dict(work.field_sources or {})
-                sources.setdefault("original_plot", record.provider)
-                work.field_sources = sources
-            after = set(gaps(work))
-            if before - after:
-                updated += 1
-            pending_commit += 1
-            if pending_commit >= max(1, commit_every):
+            outcome.apply_match(repo, current, record, dry_run=dry_run)
+            if not dry_run and outcome.matched % commit_every == 0:
                 session.commit()
-                pending_commit = 0
-        if pending_commit and not dry_run:
-            session.commit()
     logger.info(
-        "r18 dump enrich success candidates=%s matched=%s updated=%s skipped=%s",
-        candidates,
-        matched,
-        updated,
-        skipped,
+        "r18 dump enrich success candidates=%s matched=%s planned=%s updated=%s skipped=%s conflicts=%s",
+        outcome.candidates, outcome.matched, outcome.planned, outcome.updated,
+        outcome.skipped, outcome.conflicts,
     )
-    return R18DumpEnrichOutcome(
-        candidates=candidates,
-        matched=matched,
-        updated=updated,
-        skipped=skipped,
-    )
+    return outcome
 
 
 def assert_enrich_did_not_grow_catalog(

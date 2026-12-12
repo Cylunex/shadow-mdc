@@ -1,5 +1,6 @@
 import re
 import unicodedata
+from datetime import date
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -47,7 +48,7 @@ _TOKYO_HOT_N = re.compile(r"(?i)(?<![A-Z0-9])(N\d{4})(?![A-Z0-9])")
 _CHINESE = re.compile(r"(?i)\b((?:MD|MDSR|MDWP|MDCM|MKY-[A-Z]+)[-_]?[A-Z]*\d{3,6})\b")
 _WESTERN_DATE = re.compile(r"(?i)\b([a-z][a-z0-9-]{1,30})[._ -](?:20)?(\d{2})[._ -](\d{2})[._ -](\d{2})\b")
 _JAV = re.compile(
-    r"(?i)(?<![A-Z0-9])((?:\d{2,5})?[A-Z]{2,10})([-_. ]?)(\d{2,6})"
+    r"(?i)(?<![A-Z0-9])((?:\d{2,5}|[23](?=D[A-Z]{2,}[-_. ]))?[A-Z]{2,10})([-_. ]?)(\d{2,6})"
     r"(?:[-_. ]?(?:CD|DISC|PART)?[A-D])?(?![A-Z0-9])"
 )
 # Uncensored studio codes — JAV.bundle / Emby JavIdRecognizer naming.
@@ -236,7 +237,19 @@ def clean_stem(path_or_name: str | Path) -> str:
     stem = Path(path_or_name).stem
     normalized = unicodedata.normalize("NFKC", stem)
     normalized = _DOMAIN.sub(" ", normalized)
-    normalized = _BRACKETS.sub(" ", normalized)
+    # Keep a unique, explicitly delimited catalogue ID when it is the only
+    # identity in a release name. Avoid treating every bracketed tag as an ID.
+    plain = _BRACKETS.sub(" ", normalized)
+    if plain != normalized and not _JAV.search(plain):
+        codes = set()
+        for block in _BRACKETS.finditer(normalized):
+            label = block.group()[1:-1].strip()
+            match = _JAV.fullmatch(label)
+            if match and match[2] in {"-", "_"} and match[1].upper() in _KNOWN_JAV_PREFIXES:
+                codes.add(label.upper().replace("_", "-"))
+        if len(codes) == 1:
+            plain = f"{codes.pop()} {plain}"
+    normalized = plain
     normalized = _NOISE.sub(" ", normalized)
     normalized = _SEPARATORS.sub(" ", normalized)
     return " ".join(normalized.split()).strip(" -_.")
@@ -325,12 +338,26 @@ def extract_code(
         return value.replace("--", "-"), ContentFamily.CHINESE
     if match := _WESTERN_DATE.search(normalized):
         studio, year, month, day = match.groups()
-        return f"{studio.lower()}.{year}.{month}.{day}", ContentFamily.WESTERN
-    if match := _JAV.search(normalized):
+        try:
+            date(2000 + int(year), int(month), int(day))
+        except ValueError:
+            pass
+        else:
+            if studio.upper() not in _DISALLOWED_PREFIXES and not _GENERIC_STEM.fullmatch(studio):
+                return f"{studio.lower()}.{year}.{month}.{day}", ContentFamily.WESTERN
+        # A rejected date must not be reinterpreted as a studio-number pair.
+        normalized = normalized[:match.start()] + " " + normalized[match.end():]
+    for match in _JAV.finditer(normalized):
         prefix, separator, digits = match.groups()
         prefix = prefix.upper()
         if prefix in _DISALLOWED_PREFIXES or (not separator and len(prefix) > 6):
-            return None, ContentFamily.UNKNOWN
+            continue
+        # A fused site tag before @ can resemble an ID. Prefer the delimited
+        # code on the right, but preserve a known catalogue prefix on the left.
+        if not separator and prefix not in _KNOWN_JAV_PREFIXES and normalized.startswith("@", match.end()):
+            following = _JAV.match(normalized, match.end() + 1)
+            if following and following[2] and following[1].upper() in _KNOWN_JAV_PREFIXES:
+                continue
         if (
             category
             in {
@@ -340,7 +367,7 @@ def extract_code(
             }
             and prefix not in _KNOWN_JAV_PREFIXES
         ):
-            return None, ContentFamily.UNKNOWN
+            continue
         return f"{prefix}-{digits}", ContentFamily.JAV
     return None, ContentFamily.UNKNOWN
 

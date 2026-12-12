@@ -424,6 +424,7 @@ class ProviderDiagnoseOut(BaseModel):
 class ScanOut(BaseModel):
     discovered: int
     updated: int
+    sidecars_updated: int = 0
     queued: int
     identified: int
     filtered: int

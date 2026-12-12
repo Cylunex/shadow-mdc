@@ -177,3 +177,33 @@ def test_identify_does_not_share_same_title_results_across_different_cast(
         queued = client.post(path + "/identify/jobs", json={}).json()
         assert _wait_task(client, queued["id"])["status"] == "succeeded"
         assert set(searched) == {("Performer A",), ("Performer B",)}
+
+
+def test_retry_processes_only_the_failed_nfo_and_finishes_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _env(tmp_path, monkeypatch)
+    folder = tmp_path / "library"
+    folder.mkdir()
+    for code in ("SSIS-123", "SSIS-456"):
+        (folder / f"{code}.strm").write_text("https://example.com/video")
+    nfo = folder / "SSIS-123.nfo"
+    nfo.write_text("<movie><num>SSIS-456</num><title>Wrong</title></movie>")
+    with TestClient(app) as client:
+        library = client.post("/api/libraries", json={"name": "Test", "root_path": str(folder)}).json()
+        library_id = library["id"]
+        path = f"/api/libraries/{library_id}"
+        task = client.post(path + "/scan/jobs", json={"only_new": True}).json()
+        report = _wait_task(client, task["id"])
+        summary = report["summary"]
+        assert report["status"] == "partial" and isinstance(summary, dict)
+        assert "NFO code conflict" in summary["error_examples"][0]
+        assert summary["only_new"] is True and summary["progress_current"] == summary["progress_total"] == 3
+        nfo.write_text("<movie><num>SSIS-123</num><title>Correct</title></movie>")
+        retry = client.post(f"/api/tasks/{task['id']}/retry").json()
+        report = _wait_task(client, retry["id"])
+        summary = report["summary"]
+        assert report["status"] == "succeeded" and isinstance(summary, dict)
+        assert summary["sidecars_updated"] == summary["updated"] == summary["identified"] == 1
+        assert summary["errors"] == 0 and not summary["error_examples"]
+        assert client.post(path + "/scan", json={"only_new": True}).json()["updated"] == 0

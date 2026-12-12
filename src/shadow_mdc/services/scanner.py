@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from PIL import Image
 from pydantic import BaseModel, ConfigDict
 
 from ..db.models import Library, MediaAsset, Work
@@ -65,6 +66,7 @@ VIDEO_EXTENSIONS = frozenset(
     }
 )
 MEDIA_EXTENSIONS = VIDEO_EXTENSIONS | {".strm"}
+_SCAN_BATCH_SIZE = 25
 IGNORED_DIRECTORY_NAMES = frozenset(
     {
         "__macosx",
@@ -96,6 +98,7 @@ class ScanResult(BaseModel):
 
     discovered: int
     updated: int
+    sidecars_updated: int = 0
     queued: int
     identified: int
     filtered: int
@@ -109,6 +112,11 @@ class ScanProbe:
     locator: str | None
     media_info: MediaTechnicalInfo
     oshash: str | None
+
+
+def _sidecar_revision(path: Path) -> str:
+    stat = path.stat()
+    return f"{path.name}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
 
 
 @dataclass(frozen=True)
@@ -126,12 +134,7 @@ class _AssetSidecars:
         files = dict(images)
         if nfo is not None:
             files["nfo"] = nfo
-        revisions = {}
-        for kind, file in files.items():
-            stat = file.stat()
-            revisions[kind] = (
-                f"{file.name}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
-            )
+        revisions = {kind: _sidecar_revision(file) for kind, file in files.items()}
         return cls(nfo, images, revisions)
 
     def state(self, asset: MediaAsset) -> dict[str, str]:
@@ -173,6 +176,7 @@ class Scanner:
         root = _resolve_library_root(library.root_path)
         discovered = 0
         updated = 0
+        sidecars_updated = 0
         queued = 0
         identified = 0
         filtered = 0
@@ -187,15 +191,22 @@ class Scanner:
             root, recursive=library.recursive, errors=errors, cancelled=cancelled
         )
         total = len(paths)
-        for index, path in enumerate(paths, start=1):
+        unchanged: dict[Path, MediaAsset] = {}
+        for index, path in enumerate(paths):
             if cancelled is not None and cancelled():
                 break
-            if progress is not None and (index - 1) % 25 == 0:
-                progress({"progress_current": index - 1, "progress_total": total, "phase": "scan"})
-            if release_writes is not None and (index - 1) % 25 == 0:
-                release_writes()
+            if index % _SCAN_BATCH_SIZE == 0:
+                if progress is not None:
+                    progress({"progress_current": index, "progress_total": total, "phase": "scan"})
+                if release_writes is not None:
+                    release_writes()
                 self._probes.clear()
-                for candidate in paths[index - 1:index + 24]:
+                unchanged.clear()
+                batch = paths[index:index + _SCAN_BATCH_SIZE]
+                known = self._repository.scan_assets_by_path([
+                    item for item in batch if item.suffix.casefold() in MEDIA_EXTENSIONS
+                ]) if only_new else {}
+                for candidate in batch:
                     if (candidate.suffix.casefold() not in MEDIA_EXTENSIONS or candidate.name.startswith("._")
                             or self._path_filter.match(candidate, root)
                             or (completed is not None and completed(candidate))):
@@ -203,7 +214,13 @@ class Scanner:
                     if cancelled is not None and cancelled():
                         break
                     try:
-                        if not only_new or self._unchanged_asset(candidate) is None:
+                        existing = known.get(candidate)
+                        if existing is not None:
+                            stat = candidate.stat()
+                            if existing.size == stat.st_size and existing.modified_ns == stat.st_mtime_ns:
+                                unchanged[candidate] = existing
+                                continue
+                        if release_writes is not None:
                             self._probes[candidate] = self._probe_asset(candidate)
                     except (OSError, ValueError) as exc:
                         self._probes[candidate] = exc
@@ -231,7 +248,8 @@ class Scanner:
                 continue
             try:
                 directory = directories[path.parent]
-                existing = self._unchanged_asset(path) if only_new else None
+                previous_errors = len(errors)
+                existing = unchanged.get(path)
                 obsolete: tuple[str, ...]
                 if existing is not None:
                     if existing.state == AssetState.IGNORED.value:
@@ -241,8 +259,14 @@ class Scanner:
                     if files.state(existing) == existing.sidecar_state:
                         skipped += 1
                         continue
+                    # Earlier items in the batch may have taken time to probe. Check
+                    # that the sidecar still belongs to the same unchanged media.
+                    stat = path.stat()
+                    if existing.size != stat.st_size or existing.modified_ns != stat.st_mtime_ns:
+                        raise ValueError("file changed during scan")
                     if not self._apply_sidecars(existing, directory, files, errors):
                         continue
+                    sidecars_updated += 1
                     created, newly_queued, obsolete = False, False, ()
                     identified += int(existing.work_id is not None)
                 else:
@@ -257,27 +281,23 @@ class Scanner:
             except (OSError, ValueError) as exc:
                 errors.append(f"{path}: {exc}")
             else:
-                if checkpoint is not None:
+                if checkpoint is not None and len(errors) == previous_errors:
                     checkpoint(path, tuple(obsolete))
+        else:
+            if progress is not None and (cancelled is None or not cancelled()):
+                progress({"progress_current": total, "progress_total": total, "phase": "scan"})
         self._probes.clear()
         self.last_obsolete_codes = tuple(dict.fromkeys(obsolete_codes))
         return ScanResult(
             discovered=discovered,
             updated=updated,
+            sidecars_updated=sidecars_updated,
             queued=queued,
             identified=identified,
             filtered=filtered,
             skipped=skipped,
             errors=tuple(errors),
         )
-
-    def _unchanged_asset(self, path: Path) -> MediaAsset | None:
-        asset = self._repository.get_asset_by_path(str(path))
-        if asset is not None:
-            stat = path.stat()
-            if asset.size == stat.st_size and asset.modified_ns == stat.st_mtime_ns:
-                return asset
-        return None
 
     def _probe_asset(self, path: Path) -> ScanProbe:
         stat = path.stat()
@@ -432,6 +452,8 @@ class Scanner:
                 importer = NfoImporter(self._repository, policy=NfoImportPolicy(mode="trust"))
                 result = importer.import_library_assets([asset], directories={files.nfo.parent: directory})
                 warnings = result.errors
+                if not warnings and not result.trusted:
+                    raise ValueError(f"{files.nfo}: NFO unavailable during scan")
             else:
                 warning = _adopt_nfo_manual_fields(self._repository, asset.work_id, files.nfo)
                 warnings = (warning,) if warning else ()
@@ -631,6 +653,16 @@ def _adopt_sibling_artwork(work: Work, asset: MediaAsset, artwork_dir: Path, fil
             temporary = Path(stream.name)
         try:
             shutil.copy2(source, temporary)
+            if _sidecar_revision(source) != files.revisions[kind]:
+                raise ValueError(f"{source}: image changed during scan")
+            if cached is not None:
+                # A sync client may still be writing the image. Decode the
+                # staged bytes before replacing an existing cache entry.
+                try:
+                    with Image.open(temporary) as image:
+                        image.load()
+                except (OSError, ValueError, Image.DecompressionBombError) as exc:
+                    raise ValueError(f"{source}: invalid replacement image") from exc
             temporary.replace(destination)
         finally:
             temporary.unlink(missing_ok=True)

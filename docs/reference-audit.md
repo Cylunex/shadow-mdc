@@ -3,6 +3,24 @@
 本审计基于本地参考仓库中的 JavSP、JavSP-Web、MDCX、MDC-NG、Amane 与 Peach。
 Shadow MDC 只吸收行为、边界和使用流程，所有代码、模型、接口与测试均独立实现。
 
+## 2026-12-12 增量扫描、补全预览与连续浏览
+
+本轮查阅以下项目的公开文档，将其中的行为转成 MDC 的独立实现和回归用例。
+
+| 场景 | 参考行为 | MDC 实现与验证 |
+| --- | --- | --- |
+| 大库扫描 | 文件索引可先比较修改时间和大小，复用未变化文件的结果。[Syncthing](https://docs.syncthing.net/v1.0.0/users/syncing.html) · [Borg](https://borgbackup.readthedocs.io/en/2.0.0b23/internals/data-structures.html) | 每批最多 25 个路径，仅读取判断变化所需的资产列。52 个未变化媒体用 3 次查询，新增、修改与旁车变化分别验证。[扫描回归](../tests/test_strm_and_scanner.py) |
+| 扫描范围 | 外部文件修改后重新扫描，按变化决定分析范围，目录标记可排除子树。[Immich](https://docs.immich.app/features/libraries/) · [Komga](https://komga.org/docs/guides/scan-analysis-refresh/) · [Navidrome](https://www.navidrome.org/docs/usage/configuration/options/) | 媒体库提供增量和全量入口，识别规则有变化时可全量重读。保留既有目录排除规则和旁车归属判断。[媒体库操作](../web/src/panels.tsx) |
+| 文件名 | 将编号、分隔符、括号内容和发布噪声分开判断。[JAV-Info](https://github.com/gitqwerty777/JAV-Info) · [Anitomy](https://github.com/erengy/anitomy) | 使用已有前缀规则，仅采纳唯一、明确的括号编号。测试覆盖站点前缀、全角字符、双编号和无效日期。[文件名用例](../tests/test_identity.py) |
+| 损坏文件和重试 | 从库内错误定位到具体文件，分别检查原件和缩略图状态。[PhotoPrism](https://docs.photoprism.app/getting-started/troubleshooting/) · [Paperless-ngx](https://docs.paperless-ngx.com/administration/) | 任务中心显示前 10 条错误。NFO 冲突可修正后重试。替换图片前解码临时副本，失败时保留原缓存及缩略图。[重试测试](../tests/test_library_jobs.py) · [海报测试](../tests/test_sidecar_directory.py) |
+| 补全预览 | 报告操作将产生的变化。[Ansible](https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_checkmode.html) · [ExifTool](https://exiftool.org/TagNames.pdf#page=824) | R18 服务和本地转储按来源实际提供的字段计算可补项。分别统计预计补全和人工保护，测试在固定响应下对照实际写入。[服务回归](../tests/test_r18_service_enrich.py) · [转储回归](../tests/test_r18_dump_refresh.py) |
+| 连续刷片 | 复用列表项渲染结果，减少长列表切换时的重复工作。[Swiper](https://swiperjs.com/swiper-api#virtual-slides) · [React memo](https://react.dev/reference/react/memo) | 按稳定的卡片标识查找当前条目，复用未变化的卡片。用连续 49 张卡片再回到首张验证播放源缓存淘汰。[刷片测试](../web/src/views/SwipeFeedView.test.tsx) |
+
+在本机临时 SQLite 库中预先登记 2,000 个 STRM，媒体文件均未变化，目录无旁车。
+使用 `Scanner.scan(only_new=True, release_writes=repo.commit)`，每版预热一次后取三次中位数。
+相对 `cc92d33`，每轮查询资产表由 4,000 次降至 80 次，耗时约从 431 毫秒降至 96 毫秒。
+此测量只覆盖扫描器，NAS 延迟、后台任务进度写入和远程来源请求另计。
+
 ## 2026-11-24 Miyabi 的字幕、片商元数据与海报
 
 - SubtitleCat 按番号及剪辑标记筛选。MDC 优先从 STRM 旁车读取原视频文件名，按版本分别缓存查无结果。单个 STRM 有 NFO 片长时记录明显的时间轴差异，继续保存结构合法的字幕。 [Miyabi 字幕候选](https://github.com/ppxb/miyabi/blob/79400db461bac3618ff0ab3ab4a04596130e26d2/internal/subtitle/candidate.go) · [字幕预览](https://github.com/ppxb/miyabi/blob/79400db461bac3618ff0ab3ab4a04596130e26d2/internal/subtitle/preview.go)

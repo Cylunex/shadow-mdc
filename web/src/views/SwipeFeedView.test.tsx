@@ -168,7 +168,7 @@ describe("SwipeFeedView request lifecycle", () => {
 
   it("bounds cached media links during a long session", async () => {
     vi.mocked(api.swipeFeed).mockResolvedValue({
-      items: Array.from({ length: 49 }, (_, id) => ({ site: "fixture", id: String(id) })),
+      items: Array.from({ length: 49 }, (_, id) => ({ site: "fixture", id })),
       hasMore: false,
     });
     await render();

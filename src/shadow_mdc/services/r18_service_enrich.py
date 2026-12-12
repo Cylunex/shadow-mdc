@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from itertools import batched
 
 from pydantic import BaseModel, TypeAdapter
@@ -12,11 +11,11 @@ from sqlalchemy.orm import Session
 
 from ..db.models import JobCheckpoint, Work
 from ..db.repository import Database, Repository, missing_provider_fields
-from ..domain import ProviderRecord
 from ..enums import ContentFamily
 from ..identity import extract_code
 from ..providers.base import ProviderError
 from ..providers.r18_dump import R18_BATCH_LIMIT, R18ServiceProvider
+from .r18_enrich import R18EnrichOutcome
 
 _CHECKPOINT_KIND = "r18-service-enrich"
 
@@ -28,16 +27,10 @@ class _Target(BaseModel):
 
 
 @dataclass
-class R18ServiceEnrichOutcome:
-    candidates: int = 0
-    matched: int = 0
+class R18ServiceEnrichOutcome(R18EnrichOutcome):
     not_found: int = 0
-    updated: int = 0
-    skipped: int = 0
     unsupported_codes: int = 0
-    conflicts: int = 0
     batches_completed: int = 0
-    filled: dict[str, int] = field(default_factory=dict)
     processed: int = 0
     run_id: str | None = None
     error: str | None = None
@@ -128,7 +121,6 @@ async def enrich_existing_jav_from_service(
                     cursor={"targets": [item.model_dump() for item in targets]}, stats=asdict(outcome),
                 )
 
-    filled = Counter(outcome.filled)
     # Retain the original batch boundaries even after a crash partway through a batch.
     while outcome.processed < len(targets):
         batch_end = min((outcome.processed // R18_BATCH_LIMIT + 1) * R18_BATCH_LIMIT, len(targets))
@@ -158,11 +150,16 @@ async def enrich_existing_jav_from_service(
                         outcome.not_found += 1
                     else:
                         outcome.matched += 1
-                        if not dry_run:
-                            _merge_target(session, repo, target, match.record, outcome, filled)
+                        work = session.get(Work, target.work_id, with_for_update=not dry_run)
+                        if (
+                            work is None or work.primary_code != target.primary_code
+                            or work.family != ContentFamily.JAV.value or not missing_provider_fields(work)
+                        ):
+                            outcome.skipped += 1
+                            continue
+                        outcome.apply_match(repo, work, match.record, dry_run=dry_run)
                 outcome.processed += len(group)
                 outcome.batches_completed += int(outcome.processed == batch_end)
-                outcome.filled = dict(filled)
                 if key:
                     repo.save_checkpoint(
                         key, kind=_CHECKPOINT_KIND,
@@ -170,25 +167,3 @@ async def enrich_existing_jav_from_service(
                         stats=asdict(outcome),
                     )
     return outcome
-
-
-def _merge_target(
-    session: Session, repo: Repository, target: _Target, record: ProviderRecord,
-    outcome: R18ServiceEnrichOutcome, filled: Counter[str],
-) -> None:
-    work = session.get(Work, target.work_id, with_for_update=True)
-    if (
-        work is None or work.primary_code != target.primary_code
-        or work.family != ContentFamily.JAV.value
-        or not (before := missing_provider_fields(work))
-    ):
-        outcome.skipped += 1
-        return
-    if not repo.can_merge_provider_record(work, record):
-        outcome.conflicts += 1
-        return
-    repo.merge_provider_into_work(work, record, only_missing=True)
-    newly_filled = before - missing_provider_fields(work)
-    if newly_filled:
-        outcome.updated += 1
-        filled.update(newly_filled)

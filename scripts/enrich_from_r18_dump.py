@@ -17,7 +17,6 @@ import argparse
 import asyncio
 import json
 import sys
-from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -27,67 +26,14 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from shadow_mdc.config import Settings  # noqa: E402
-from shadow_mdc.db.models import Work  # noqa: E402
-from shadow_mdc.db.repository import Database, Repository  # noqa: E402
+from shadow_mdc.db.repository import Database  # noqa: E402
 from shadow_mdc.enums import ContentFamily  # noqa: E402
 from shadow_mdc.identity import extract_code  # noqa: E402
 from shadow_mdc.providers.r18_dump import R18ServiceProvider, build_r18_provider  # noqa: E402
 from shadow_mdc.services.actress_names import normalize_actress_key  # noqa: E402
 from shadow_mdc.services.r18_dump import R18DumpStore  # noqa: E402
+from shadow_mdc.services.r18_dump_refresh import enrich_existing_jav_from_dump  # noqa: E402
 from shadow_mdc.services.r18_service_enrich import enrich_existing_jav_from_service  # noqa: E402
-
-TRACK_FIELDS = (
-    "title",
-    "original_title",
-    "actors",
-    "release_date",
-    "runtime_seconds",
-    "studio",
-    "label",
-    "series",
-    "plot",
-    "original_plot",
-    "tags",
-    "artwork",
-)
-
-
-def _field_present(work: Work, name: str) -> bool:
-    if name == "title":
-        return bool((work.title or "").strip())
-    if name == "original_title":
-        return bool((work.original_title or "").strip())
-    if name == "actors":
-        return bool(work.actors)
-    if name == "release_date":
-        return work.release_date is not None
-    if name == "runtime_seconds":
-        return bool(work.runtime_seconds)
-    if name == "studio":
-        return bool(work.studio)
-    if name == "label":
-        return bool(work.label)
-    if name == "series":
-        return bool(work.series)
-    if name == "plot":
-        return bool((work.plot or "").strip())
-    if name == "original_plot":
-        return bool((work.original_plot or "").strip())
-    if name == "tags":
-        return bool(work.tags)
-    if name == "artwork":
-        return work.has_cover
-    return False
-
-
-def _gaps(work: Work) -> list[str]:
-    return [name for name in TRACK_FIELDS if not _field_present(work, name)]
-
-
-def _work_year(work: Work) -> int | None:
-    if work.release_date is None:
-        return None
-    return int(work.release_date.year)
 
 
 async def _enrich_from_service(settings: Settings, arguments: argparse.Namespace) -> int:
@@ -162,80 +108,16 @@ def main() -> int:
         print("Run scripts/import_r18_dump.py first.", file=sys.stderr)
         return 2
 
-    database = Database(settings.database_url)
-    database.initialize()
-    filled = Counter()
-    matched = 0
-    updated = 0
-    skipped = 0
-    forced_codes = {part.strip().upper() for part in arguments.codes.split(",") if part.strip()}
-
-    with database.session() as session, R18DumpStore(sqlite_path) as store:
-        repo = Repository(session)
-        works = [
-            work
-            for work in repo.list_works()
-            if work.family == ContentFamily.JAV.value
-        ]
-        if forced_codes:
-            selected = []
-            for work in works:
-                code = (work.primary_code or "").upper()
-                if code in forced_codes:
-                    selected.append(work)
-            works = selected
-        else:
-            if not arguments.include_complete:
-                works = [work for work in works if _gaps(work)]
-            if arguments.year is not None:
-                year_hits = [work for work in works if _work_year(work) == arguments.year]
-                year_unknown = [work for work in works if _work_year(work) is None]
-                # Prefer exact year, then undated (often the 2021 gap set), then rest.
-                rest = [work for work in works if work not in year_hits and work not in year_unknown]
-                works = year_hits + year_unknown + rest
-            if arguments.offset:
-                works = works[arguments.offset :]
-            if arguments.limit:
-                works = works[: arguments.limit]
-
-        print(f"Candidates: {len(works)} (dump={sqlite_path})")
-        pending_commit = 0
-        for index, work in enumerate(works, start=1):
-            raw_code = work.primary_code or ""
-            code, family = extract_code(raw_code)
-            if code is None or family is not ContentFamily.JAV:
-                skipped += 1
-                continue
-            before = set(_gaps(work))
-            record = store.build_record(code)
-            if record is None:
-                skipped += 1
-                continue
-            matched += 1
-            if arguments.dry_run:
-                print(f"[dry-run] {code} gaps={sorted(before)}")
-                continue
-            repo.merge_provider_into_work(work, record, overwrite=False)
-            # Prefer Japanese plot as original_plot when empty.
-            if not (work.original_plot or "").strip() and record.plot and record.language == "ja":
-                work.original_plot = record.plot
-                sources = dict(work.field_sources or {})
-                sources.setdefault("original_plot", record.provider)
-                work.field_sources = sources
-            after = set(_gaps(work))
-            newly = before - after
-            if newly:
-                updated += 1
-                for name in newly:
-                    filled[name] += 1
-            pending_commit += 1
-            if pending_commit >= max(1, arguments.commit_every):
-                session.commit()
-                pending_commit = 0
-            if index % 100 == 0:
-                print(f"  … {index}/{len(works)} matched={matched} updated={updated}")
-
-        if arguments.update_actress_aliases and not arguments.dry_run:
+    codes = frozenset(part.strip().upper() for part in arguments.codes.split(",") if part.strip())
+    if arguments.codes and not codes:
+        parser.error("--codes requires at least one code")
+    outcome = enrich_existing_jav_from_dump(
+        settings, sqlite_path=sqlite_path, limit=arguments.limit, offset=arguments.offset,
+        dry_run=arguments.dry_run, commit_every=arguments.commit_every,
+        codes=codes, year=arguments.year, include_complete=arguments.include_complete,
+    )
+    if arguments.update_actress_aliases and not arguments.dry_run:
+        with R18DumpStore(sqlite_path) as store:
             alias_path = settings.data_dir / "r18-dumps" / "actress_aliases_from_dump.json"
             existing: dict[str, str] = {}
             if alias_path.is_file():
@@ -253,22 +135,7 @@ def main() -> int:
             )
             print(f"Actress aliases written: +{added} → {alias_path} (total {len(existing)})")
 
-        if pending_commit and not arguments.dry_run:
-            session.commit()
-
-    print(
-        json.dumps(
-            {
-                "candidates": len(works),
-                "matched": matched,
-                "updated": updated,
-                "skipped": skipped,
-                "filled": dict(filled),
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-    )
+    print(json.dumps(asdict(outcome), ensure_ascii=False, indent=2))
     return 0
 
 

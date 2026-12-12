@@ -6,6 +6,7 @@ import { api } from "./api";
 import { InAppPlayer } from "./components/InAppPlayer";
 import { copyToClipboard } from "./lib/clipboard";
 import { libraryPrefsSchema } from "./model";
+import { Libraries } from "./panels";
 import { queryClient } from "./query/client";
 import { memoryStorage } from "./test/storage";
 import { SubscriptionsView } from "./views/SubscriptionsView";
@@ -14,6 +15,7 @@ vi.mock("./api", () => ({
   appUrl: (path: string) => path,
   api: {
     libraryPrefs: vi.fn(),
+    scan: vi.fn(),
     subscriptionWatchStatus: vi.fn(),
     upsertSubscription: vi.fn(),
     patchQueueItem: vi.fn(),
@@ -65,6 +67,24 @@ describe("frontend UX optimizations", () => {
     container.remove();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("submits incremental and full scans from the library controls", async () => {
+    vi.mocked(api.scan).mockResolvedValue({
+      id: "task", kind: "scan", scope: "example", status: "queued", summary: {},
+      error: null, created_at: "", finished_at: null,
+    });
+    const report = vi.fn();
+    await act(async () => root.render(<Libraries libraries={[{
+      id: "lib", name: "Fixture", root_path: "/example", category: "Other",
+      recursive: true, recognition_scope: "all", organize_template: "{title}", created_at: "",
+    }]} busy={null} run={async (_key, action) => action()} report={report} />));
+    for (const label of ["增量扫描", "全量扫描"]) {
+      const action = [...container.querySelectorAll("button")].find(node => node.textContent === label)!;
+      await act(async () => action.click());
+      expect(api.scan).toHaveBeenLastCalledWith("lib", { only_new: label === "增量扫描" });
+      expect(report).toHaveBeenLastCalledWith(expect.stringContaining(label));
+    }
   });
 
   it("falls back to execCommand copy over LAN HTTP when navigator.clipboard is unavailable", async () => {

@@ -52,3 +52,23 @@ it("combines task type and status filters and clears empty results", async () =>
   await act(async () => [...container.querySelectorAll("button")].find(node => node.textContent === "清除筛选")!.click());
   expect(container.querySelectorAll(".task-list article")).toHaveLength(3);
 });
+
+
+it("shows the scan mode, completed progress and readable failure examples", async () => {
+  const summary = {
+    only_new: true, background: true, progress_current: 10, progress_total: 10, updated: 3,
+    sidecars_updated: 2, errors: 3, error_examples: ["Film.nfo: invalid NFO", "Other.nfo: NFO code conflict"],
+  };
+  await act(async () => root.render(<TaskCenter tasks={[{
+    id: "task", kind: "scan", scope: "fixture", status: "partial", summary,
+    error: null, created_at: "", finished_at: "done",
+  }]} busy={null} onChanged={vi.fn()} report={vi.fn()} />));
+  const row = container.querySelector(".task-list article")!;
+  expect(row.querySelector("h2")?.textContent).toBe("增量扫描");
+  expect(row.textContent).toContain("10/10 (100%)");
+  expect(row.textContent).toContain("其中仅旁车变化: 2");
+  expect(row.textContent).not.toContain("background");
+  expect(row.querySelector("summary")?.textContent).toBe("查看前 2 条错误");
+  expect([...row.querySelectorAll("li")].map(li => li.textContent)).toEqual(summary.error_examples);
+  expect(row.textContent).toContain("重试");
+});

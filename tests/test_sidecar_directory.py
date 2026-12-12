@@ -186,6 +186,12 @@ def test_incremental_scan_detects_owned_sidecars_after_database_upgrade(tmp_path
             unchanged = scanner.scan(library, only_new=True, release_writes=repo.commit)
             assert unchanged.updated == 0 and not unchanged.errors
 
+            poster.write_bytes(b"partial image")
+            failed = scanner.scan(library, only_new=True, release_writes=repo.commit)
+            assert failed.updated == 0 and "invalid replacement image" in failed.errors[0]
+            assert thumb.read_bytes() == first_thumb and cached.read_bytes() != poster.read_bytes()
+            assert not list(cached.parent.glob(".sidecar-*"))
+
             # Old scanner records had only these three fields.
             work.artwork = [{key: work.artwork[0][key] for key in ("url", "kind", "local_path")}]
             repo.update_work_fields(work, title="My edit")

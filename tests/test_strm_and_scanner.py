@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -301,3 +302,30 @@ def test_scanner_ignores_metadata_and_recycle_directories(tmp_path: Path) -> Non
         result = Scanner(repository).scan(library)
 
     assert result.discovered == 1
+
+
+def test_incremental_scan_batches_unchanged_assets(tmp_path: Path) -> None:
+    folder = tmp_path / "library"
+    folder.mkdir()
+    for index in range(52):
+        (folder / f"SSIS-{100 + index}.strm").write_text("https://example.com/video")
+    database = Database(f"sqlite:///{tmp_path / 'library.db'}")
+    database.initialize()
+    with database.session() as session:
+        repo = Repository(session)
+        library = repo.create_library(
+            name="test", root_path=str(folder), recursive=True, organize_template="{title}",
+        )
+        scanner = Scanner(repo)
+        assert scanner.scan(library).discovered == 52
+        with (
+            patch.object(repo, "get_asset_by_path", side_effect=AssertionError("per-file query")),
+            patch.object(scanner, "_probe_asset", side_effect=AssertionError("unexpected media probe")),
+            patch.object(repo, "scan_assets_by_path", wraps=repo.scan_assets_by_path) as batches,
+        ):
+            result = scanner.scan(library, only_new=True, release_writes=repo.commit)
+            assert not result.errors and result.skipped == 52 and batches.call_count == 3
+        (folder / "SSIS-125.strm").write_text("https://example.com/changed-video")
+        (folder / "SSIS-199.strm").write_text("https://example.com/new-video")
+        result = scanner.scan(library, only_new=True, release_writes=repo.commit)
+        assert result.updated == result.discovered == 1 and result.skipped == 51 and not result.errors

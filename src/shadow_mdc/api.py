@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event, Lock
+from time import monotonic
 from typing import Annotated
 
 import httpx
@@ -3469,6 +3470,8 @@ def _admit_library_task(
         if background:
             task.status = "queued"
             task.summary = {"phase": "queued", "background": True, "retried_from": retried_from}
+            if state.operation == "scan":
+                task.summary["only_new"] = state.scan.only_new
             repo.save_checkpoint(
                 CHECKPOINT_PREFIX + task.id, kind=kind, status="queued",
                 cursor=state.model_dump(mode="json"), task_id=task.id,
@@ -3514,6 +3517,22 @@ def _execute_scan(
             with app_runtime.database.session() as catalog_session:
                 effective_alias_rules = enrich_catalog_aliases(catalog_session, effective_alias_rules)
             non_jav_actor_catalog = app_runtime.non_jav_actor_store.load()
+
+        # Discovery and probe loops call this several times per path. Keep the
+        # stop signal immediate and bound database polling on large libraries.
+        next_poll = 0.0
+        cancel_requested = False
+
+        def scan_cancelled() -> bool:
+            nonlocal next_poll, cancel_requested
+            if background and app_runtime.library_workers_stopping.is_set():
+                raise LibraryWorkerStopped
+            now = monotonic()
+            if not cancel_requested and now >= next_poll:
+                cancel_requested = repo.is_task_cancel_requested(task.id)
+                next_poll = now + 0.1
+            return cancel_requested
+
         def _scan_progress(summary: dict[str, object]) -> None:
             repo.update_task_progress(task, summary)
             if summary.get("phase") == "discover":
@@ -3532,8 +3551,8 @@ def _execute_scan(
             library,
             only_new=options.only_new,
             progress=_scan_progress,
-            cancelled=lambda: _task_cancelled(app_runtime, repo, task.id, background=background),
-            completed=(lambda path: path_key(path) in completed_paths) if background else None,
+            cancelled=scan_cancelled,
+            completed=(lambda path: path_key(path) in completed_paths) if completed_paths else None,
             checkpoint=save_file if background else None,
             release_writes=repo.commit,
         )
@@ -3549,14 +3568,16 @@ def _execute_scan(
         summary={
             **task.summary,
             "discovered": result.discovered,
+            "only_new": options.only_new,
             "updated": result.updated,
+            "sidecars_updated": result.sidecars_updated,
             "queued": result.queued,
             "identified": result.identified,
             "filtered": result.filtered,
             "skipped": result.skipped,
             "errors": len(result.errors),
             "obsolete_codes": sorted(obsolete_codes),
-            "error_examples": list(result.errors[:2]),
+            "error_examples": list(result.errors[:10]),
             "background": background,
         },
     )
