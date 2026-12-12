@@ -1,15 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { api, appUrl } from "../api";
 import { applyCatalogFiltersToUrl, EMPTY_CATALOG_FILTERS, filtersSchema, metadataGapNames, readCatalogFilters, type Filters } from "../lib/catalogFilters";
 import {
-  CatalogPeopleEditor, CatalogOrganizations, CatalogSeriesEditor, CatalogPlaylists, PersonPicker, catalogRequest,
+  CatalogPeopleEditor, PersonPicker, catalogRequest,
   usePeopleCards, usePersonLabels, type ManagedPerson
 } from "./CatalogManagement";
 import { workSchema } from "../model";
+import { CatalogSearch, QuickFilters, useLibraryLayout } from "./CatalogToolbar";
+import { Icon } from "../components/Icon";
+import { workPositions } from "../components/playbackProgress";
 import { WorkCard } from "../components/WorkCard";
-import { CatalogLibraryTools, CatalogPersonActions, useCatalogActions } from "./CatalogActions";
+import { CatalogPersonActions, useCatalogActions } from "./CatalogActions";
 import { CoverImage } from "../components/CoverImage";
 import { CatalogTags, matchesTag } from "./CatalogTags";
 import { Pagination } from "../components/Pagination";
@@ -18,18 +21,27 @@ import { CLASSIFICATION_KEYS, CLASSIFICATION_NAMES, migrateSavedClassifications 
 import { queryClient } from "../query/client";
 import { resources } from "../query/resources";
 import { TaxonomyEditor } from "./TaxonomyEditor";
-import { TagManagement } from "./TagManagement";
 import { DURATION_OPTIONS, EMPTY_DURATION, durationLabel, durationOption } from "../lib/catalogDuration";
-import { ClassificationManagement } from "./ClassificationManagement";
-import { effectiveAvailability, effectiveWanted, mediaAvailabilitySchema } from "../lib/catalogTypes";
+import { effectiveAvailability, effectiveWanted, mediaAvailabilitySchema, mediaCategoryNames } from "../lib/catalogTypes";
 
-type Card = { id: string; title: string; year: number | null; actors: string[]; tags: string[]; poster: string; studio: string | null; code?: string | null; category?: string; release_date?: string | null; has_local_media?: boolean; rating_value?: number | null; rating_max?: number | null; javranking_rank?: number | null; javranking_score?: number | null };
+type Card = { id: string; title: string; year: number | null; duration_ms?: number | null; actors: string[]; tags: string[]; poster: string; studio: string | null; code?: string | null; category?: string; release_date?: string | null; has_local_media?: boolean; rating_value?: number | null; rating_max?: number | null; javranking_rank?: number | null; javranking_score?: number | null };
 type Person = ManagedPerson;
 type Facet = { id: string; name: string; count: number; role: string; aliases?: string[]; group?: string; parent_id?: string | null; redirect_ids?: string[] };
 export type { Filters } from "../lib/catalogFilters";
 export type CatalogFeedStart = { filters: Filters; items: Card[]; nextCursor: string | null; index?: number };
 const MetadataGapFilter = lazy(() => import("./MetadataGapFilter"));
+const CatalogTools = lazy(() => import("./CatalogTools"));
 const empty = EMPTY_CATALOG_FILTERS;
+// URLs omit cleared controls. Use the query API's defaults and schema order for both snapshots.
+function snapshotScope(filters: Filters): string {
+  return JSON.stringify(filtersSchema.parse({
+    ...filters, category: filters.category ?? "all", collection: filters.collection ?? "",
+    actor_name: filters.actor_name ?? "", studio_name: filters.studio_name ?? "",
+    series_name: filters.series_name ?? "", organization_role: filters.organization_role ?? "",
+  }));
+}
+const savedFiltersSchema = z.array(z.object({ name: z.string(), filters: filtersSchema }));
+
 const actorBrowsingSchema = z.object({
   search: z.string().max(300), sort: z.enum(["works", "name"]), followed: z.boolean(),
   page: z.number().int().min(1), pageSize: z.union([z.literal(24), z.literal(48), z.literal(96)]),
@@ -58,8 +70,10 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
   const [showTags, setShowTags] = useState(false);
   const [loadingFacets, setLoadingFacets] = useState(false);
   const [showMore, setShowMore] = useState(false);
+  const [toolsMounted, setToolsMounted] = useState(false);
   const [actorBrowsing, setActorBrowsing] = useSessionState("mdc:actor-browsing", actorBrowsingSchema, actorDefaults);
   const actorHeading = useRef<HTMLDivElement>(null);
+  const results = useRef<HTMLDivElement>(null);
   const actorOffset = (actorBrowsing.page - 1) * actorBrowsing.pageSize;
   const activePersonRef = initialPersonRef;
   const [personError, setPersonError] = useState("");
@@ -85,7 +99,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
   const actorNames = usePersonLabels(filters.actors);
   const [selectedPerson, setSelectedPerson] = useState<Person | null>(null);
   const [saved, setSaved] = useState<{ name: string; filters: Filters }[]>(() => {
-    try { return JSON.parse(localStorage.getItem("mdc:saved-filters") ?? "[]"); } catch { return []; }
+    try { return savedFiltersSchema.parse(JSON.parse(localStorage.getItem("mdc:saved-filters") ?? "[]")); } catch { return []; }
   });
   const [migratingSaved, setMigratingSaved] = useState(saved.length > 0);
   useEffect(() => {
@@ -110,7 +124,16 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
   }, []);
   const [editing, setEditing] = useState<Card | null>(null);
   const [revision, setRevision] = useState(0);
-  const actions = useCatalogActions(() => setRevision(value => value + 1));
+  const actions = useCatalogActions(() => setRevision(value => value + 1), effectiveWanted(filters) !== undefined);
+  const { layout, picker } = useLibraryLayout();
+  const [positions] = useState(workPositions);
+  const wantedIds = useMemo(() => new Set(actions.prefs?.want_list), [actions.prefs?.want_list]);
+  const cards = useMemo(() => rows.map(row => workSchema.parse({
+      ...row, family: "", category: row.category ?? "Other", created_at: "", updated_at: "",
+      primary_code: row.code, image_url: row.poster,
+      runtime_seconds: row.duration_ms ? row.duration_ms / 1000 : null,
+      release_date: row.release_date ?? (row.year ? String(row.year) : null),
+    })), [rows]);
   const showingWorks = mode !== "actors" || Boolean(initialPersonRef);
   const categoryQuery = useQuery({ ...resources.categories(), enabled: showingWorks &&
     (filters.tags.length > 0 || filters.exclude_tags.length > 0) }, queryClient);
@@ -130,11 +153,18 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
   const [saveName, setSaveName] = useState("");
   const [workRetry, setWorkRetry] = useState(0);
   const [facetRetry, setFacetRetry] = useState(0);
-  const [composing, setComposing] = useState(false);
-  const [qDraft, setQDraft] = useState("");
   const [actorComposing, setActorComposing] = useState(false);
   const [actorQDraft, setActorQDraft] = useState("");
   const patch = (value: Partial<Filters>) => setFilters(previous => ({ ...previous, ...value }));
+  const applySaved = (value: Filters) => {
+    const next = filtersSchema.parse(value);
+    if (selectedPerson) next.actors = [...new Set([selectedPerson.id, ...next.actors])];
+    setFilters(next);
+  };
+  const reset = (keepSearch = false) => setFilters({
+    ...empty, actors: selectedPerson ? [selectedPerson.id] : [],
+    ...(keepSearch ? { q: filters.q, sort: filters.sort, seed: filters.seed } : {}),
+  });
   const availability = effectiveAvailability(filters);
   const wanted = effectiveWanted(filters);
   useEffect(() => {
@@ -174,9 +204,13 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
     workRequest.current = controller;
     const { signal } = controller;
     setWorkError(""); setAppendFailed(false);
-    let snapshot: { filters: Filters; rows: Card[]; cursor: string | null; total: number; scroll: number; at: number } | null = null;
-    try { snapshot = JSON.parse(sessionStorage.getItem("mdc:catalog-return") ?? "null"); } catch { /* Optional cache. */ }
-    if (snapshot && !filters.missing_metadata && Date.now() - snapshot.at < 300000 && JSON.stringify(snapshot.filters) === JSON.stringify(filters)) {
+    let snapshot: {
+      scope: string; rows: Card[]; cursor: string | null; total: number; scroll: number; at: number;
+    } | null = null;
+    if ((filters === initialFilters.current || !loadedFilters.current) && !filters.missing_metadata) {
+      try { snapshot = JSON.parse(sessionStorage.getItem("mdc:catalog-return") ?? "null"); } catch { /* Optional cache. */ }
+    }
+    if (snapshot && Array.isArray(snapshot.rows) && Date.now() - snapshot.at < 300000 && snapshot.scope === snapshotScope(filters)) {
       loadedFilters.current = filters;
       setRows(snapshot.rows); setCursor(snapshot.cursor); setTotal(snapshot.total); setLoading(false);
       const position = snapshot.scroll;
@@ -238,15 +272,23 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
     } catch (e) { if (!signal.aborted) setWorkError(String(e)); }
     finally { loadingMore.current = false; if (!signal.aborted) setLoading(false); }
   }
+  function rememberList() {
+    if (!hasCurrentRows) return;
+    try {
+      sessionStorage.setItem("mdc:catalog-return", JSON.stringify({
+        scope: snapshotScope(filters), filterByWant: wanted !== undefined,
+        rows, cursor, total, scroll: window.scrollY, at: Date.now(),
+      }));
+    } catch { /* Navigation remains available without storage. */ }
+  }
   function openWork(id: string) {
-    if (hasCurrentRows) {
-      try {
-        sessionStorage.setItem("mdc:catalog-return", JSON.stringify({
-          filters, rows, cursor, total, scroll: window.scrollY, at: Date.now()
-        }));
-      } catch { /* Navigation remains available without storage. */ }
-    }
+    rememberList();
     onOpenWork(id);
+  }
+  function startFeed(index: number) {
+    if (!onStartFeed || !hasCurrentRows || loading || !rows[index]) return;
+    rememberList();
+    onStartFeed({ filters, items: rows, nextCursor: cursor, index });
   }
   function save() {
     if (!saveName.trim()) return;
@@ -255,17 +297,20 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
   }
   return <section className="panel-section unified-catalog">
     <div className="catalog-heading">
-    <div><h1>{mode === "actors" ? selectedPerson?.name ?? "演员库" : "作品库"}</h1>
-    <p className="muted">{showingWorks ? `${total} 部作品` : people ? `${people.total} 位演员 · 查看档案与参演作品` : "演员档案与参演作品"}</p></div>
-    {showingWorks && onStartFeed && <button type="button" disabled={!hasCurrentRows || rows.length === 0 || loading} onClick={() => {
-      try { sessionStorage.setItem("mdc:catalog-return", JSON.stringify({
-        filters, rows, cursor, total, scroll: window.scrollY, at: Date.now()
-      })); } catch { /* Storage is optional. */ }
-      onStartFeed({ filters, items: rows, nextCursor: cursor, index: 0 });
-    }}>按当前筛选刷片</button>}
+      <div className="catalog-title">
+        <h1>{mode === "actors" ? selectedPerson?.name ?? "演员库" : "作品库"}</h1>
+        <p className="muted">{showingWorks ? `${total.toLocaleString()} 部作品`
+          : people ? `${people.total} 位演员` : "演员档案与参演作品"}</p>
+      </div>
+      {showingWorks && <div className="library-actions">
+        {picker}
+        {onStartFeed && <button type="button" className="library-play"
+          aria-label="按当前筛选刷片" title="按当前筛选刷片" disabled={!hasCurrentRows || rows.length === 0 || loading}
+          onClick={() => startFeed(0)}><Icon name="play" size={16} filled />刷片</button>}
+      </div>}
     </div>
 
-    {actions.message && <p role="status">{actions.message}</p>}
+    {actions.message && <p className="library-feedback" role="status">{actions.message}</p>}
     {error && <p role="alert">{error}</p>}
     {workError && <div className="catalog-error" role="alert"><span>{workError}</span>
       <button type="button" className="ghost" disabled={loading} onClick={() => appendFailed ? void more() : setWorkRetry(value => value + 1)}>重试作品</button></div>}
@@ -306,7 +351,9 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
           <p>试试姓名或别名，或关闭“仅已关注”。</p></div>}
         <div className="actor-grid" aria-label="演员列表" aria-busy={peopleLoading}>{people?.items.map(p =>
           <button type="button" key={p.id} className="actor-card" onClick={() => onOpenActor(p.id)}>
-            <CoverImage src={appUrl(p.image_url) ?? ""} /><strong>{p.name}</strong>
+            <div className="actor-thumb" data-initial={p.name.slice(0, 1)}>
+              <CoverImage src={appUrl(p.image_url) ?? ""} />
+            </div><strong>{p.name}</strong>
             {p.same_name && <span>档案 {p.id.slice(-6)}</span>}
             {p.aliases.length > 0 && <span className="actor-card-aliases" title={p.aliases.join(" / ")}>{p.aliases.join(" / ")}</span>}
             <span className="actor-card-count">{p.work_count} 部作品</span>
@@ -347,32 +394,21 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
       }} />
     </>}
     {showingWorks && !waitingForPerson && <>
-    <div className="catalog-search">
-      <input id="shadow-mdc-search" value={composing ? qDraft : filters.q} maxLength={200} aria-label="检索作品"
-        placeholder="片名、番号、演员、片商"
-        onCompositionStart={() => { setQDraft(filters.q); setComposing(true); }}
-        onCompositionEnd={e => { setComposing(false); patch({ q: e.currentTarget.value }); }}
-        onChange={e => {
-          const nextValue = e.target.value;
-          if (composing) setQDraft(nextValue);
-          else patch({ q: nextValue });
-        }} />
-      <select aria-label="排序" value={filters.sort} onChange={e => patch({ sort: e.target.value as Filters["sort"], seed: e.target.value === "random" ? Math.floor(Math.random() * 1000000) : undefined })}><option value="added">最近入库</option><option value="newest">最新发行</option><option value="oldest">最早发行</option><option value="title">片名</option><option value="code">番号</option><option value="ranked">榜单热度</option><option value="random">随机</option></select>
-      <button type="button" className="ghost" aria-expanded={showFilters} onClick={() => setShowFilters(value => !value)}>{showFilters ? "收起筛选" : "分类与筛选"}</button>
-    </div>
+    <CatalogSearch filters={filters} patch={patch} expanded={showFilters} onToggle={() => setShowFilters(value => !value)} />
     {showFilters && <div className="works-extra-filters">
       <label>地区<select aria-label="筛选地区分类" value={filters.category ?? "all"} onChange={e => patch({ category: e.target.value as Filters["category"] })}>
-        <option value="all">全部地区</option><option value="Japan">JAV</option><option value="China">国产</option><option value="Korea">韩国</option><option value="Europe">欧美</option><option value="Other">其他</option>
+        <option value="all">全部地区</option>{Object.entries(mediaCategoryNames).map(([id, label]) =>
+          <option key={id} value={id}>{label}</option>)}
       </select></label>
       <Suspense fallback={<label>资料待补<select disabled><option>正在加载…</option></select></label>}>
         <MetadataGapFilter filters={filters} revision={revision} refresh={refresh}
           onSelect={missing_metadata => patch({ missing_metadata })} />
       </Suspense>
       <label>系列<select aria-label="筛选系列" value={filters.series[0] ?? ""} onChange={e => patch({ series: e.target.value ? [e.target.value] : [], collection: "", series_name: "" })}><option value="">全部系列</option>{(facets.series ?? []).map(f => <option key={f.id} value={f.id}>{f.name} · {f.count}</option>)}</select></label>
-      <select aria-label="年代" value={filters.unknown_year ? "unknown" : filters.year_from && filters.year_to === filters.year_from + 9 ? String(filters.year_from) : ""} onChange={e => patch(e.target.value === "unknown" ? { unknown_year: true, year_from: undefined, year_to: undefined } : { unknown_year: false, year_from: e.target.value ? Number(e.target.value) : undefined, year_to: e.target.value ? Number(e.target.value) + 9 : undefined })}>
+      <label>年代<select aria-label="年代" value={filters.unknown_year ? "unknown" : filters.year_from && filters.year_to === filters.year_from + 9 ? String(filters.year_from) : ""} onChange={e => patch(e.target.value === "unknown" ? { unknown_year: true, year_from: undefined, year_to: undefined } : { unknown_year: false, year_from: e.target.value ? Number(e.target.value) : undefined, year_to: e.target.value ? Number(e.target.value) + 9 : undefined })}>
         <option value="">全部年代</option>{(facets.decades ?? []).map(f => <option key={f.id} value={f.id}>{f.id === "unknown" ? "年份待补" : f.name + " 年代"} · {f.count}</option>)}
-      </select>
-      <select aria-label="发行年份" value={filters.year_from === filters.year_to ? String(filters.year_from ?? "") : ""} onChange={e => patch({ unknown_year: false, year_from: e.target.value ? Number(e.target.value) : undefined, year_to: e.target.value ? Number(e.target.value) : undefined })}><option value="">全部年份</option>{(facets.years ?? []).filter(f => f.id !== "unknown").map(f => <option key={f.id} value={f.id}>{f.name} · {f.count}</option>)}</select>
+      </select></label>
+      <label>发行年份<select aria-label="发行年份" value={filters.year_from === filters.year_to ? String(filters.year_from ?? "") : ""} onChange={e => patch({ unknown_year: false, year_from: e.target.value ? Number(e.target.value) : undefined, year_to: e.target.value ? Number(e.target.value) : undefined })}><option value="">全部年份</option>{(facets.years ?? []).filter(f => f.id !== "unknown").map(f => <option key={f.id} value={f.id}>{f.name} · {f.count}</option>)}</select></label>
       <label>制作机构<select aria-label="筛选制作机构" value={filters.organizations[0] ?? ""} onChange={e => patch({ organizations: e.target.value ? [e.target.value] : [], organization_role: "" })}><option value="">全部片商及工作室</option>{(facets.organizations ?? []).map(f => <option key={f.id} value={f.id}>{f.name} · {f.role === "studio" ? "工作室" : "片商 / 公司"} · {f.count}</option>)}</select></label>
       {(["labels", "platforms"] as const).map(field => <label key={field}>{field === "labels" ? "厂牌" : "发布平台"}<select
         aria-label={field === "labels" ? "筛选厂牌" : "筛选发布平台"} value={filters[field][0] ?? ""}
@@ -397,13 +433,19 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
         patch({ actors: [...new Set([...filters.actors, person.id])] })} />
       <label><input type="checkbox" checked={filters.actors_all} onChange={e => patch({ actors_all: e.target.checked })} />共同出演</label>
       <label><input type="checkbox" checked={filters.tags_all} onChange={e => patch({ tags_all: e.target.checked })} />全部标签</label>
-      <select aria-label="排除标签" value="" onChange={e => { if (e.target.value) patch({ exclude_tags: [...new Set([...filters.exclude_tags, e.target.value])] }); }}>
+      <label>排除标签<select aria-label="排除标签" value="" onChange={e => { if (e.target.value) patch({ exclude_tags: [...new Set([...filters.exclude_tags, e.target.value])] }); }}>
         <option value="">排除某标签</option>{(facets.tags ?? []).map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
-      </select>
-      <button type="button" onClick={() => setFilters({ ...empty, actors: selectedPerson ? [selectedPerson.id] : [] })}>清除条件</button>
+      </select></label>
+      <div className="filter-actions">
+        <button type="button" className="ghost" onClick={() => reset()}>清除条件</button>
+        <button type="button" onClick={() => {
+          setShowFilters(false);
+          results.current?.focus({ preventScroll: true });
+        }}>查看结果</button>
+      </div>
     </div>}
-    <div className="active-filter-chips">
-      {filters.category && filters.category !== "all" && <button type="button" className="active-filter-chip" onClick={() => patch({ category: "all" })}>{({ Japan: "JAV", China: "国产", Korea: "韩国", Europe: "欧美", Other: "其他" })[filters.category]} ×</button>}
+    <div className="filter-summary"><div className="active-filter-chips">
+      {filters.category && filters.category !== "all" && <button type="button" className="active-filter-chip" onClick={() => patch({ category: "all" })}>{mediaCategoryNames[filters.category]} ×</button>}
       {filters.missing_metadata && <button type="button" className="active-filter-chip" onClick={() => patch({ missing_metadata: undefined })}>
         {metadataGapNames[filters.missing_metadata]} ×</button>}
       {filters.collection && <button type="button" className="active-filter-chip" onClick={() => patch({ collection: "" })}>{filters.collection} ×</button>}
@@ -417,51 +459,76 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
         onClick={() => patch({ [field]: filters[field].filter(value => value !== id) })}>{field === "genres" ? "题材" : "历史字幕"}：{facets[field]?.find(value => value.id === id)?.name ?? id} ×</button>))}
       {([...CLASSIFICATION_KEYS, "organizations"] as const).flatMap(field => filters[field].map(id =>
         <button type="button" className="active-filter-chip" key={field + id} onClick={() => patch({ [field]: filters[field].filter(value => value !== id) })}>{facets[field]?.find(value => value.id === id)?.name ?? id} ×</button>))}
-      {(filters.year_from || filters.unknown_year) && <button type="button" className="active-filter-chip" onClick={() => patch({ year_from: undefined, year_to: undefined, unknown_year: false })}>{filters.unknown_year ? "年份待补" : filters.year_from === filters.year_to ? filters.year_from : `${filters.year_from}–${filters.year_to}`} ×</button>}
+      {(filters.year_from || filters.year_to || filters.unknown_year) && <button type="button" className="active-filter-chip" onClick={() => patch({ year_from: undefined, year_to: undefined, unknown_year: false })}>{filters.unknown_year ? "年份待补" : filters.year_from === filters.year_to ? filters.year_from : `${filters.year_from ?? "不限"}–${filters.year_to ?? "不限"}`} ×</button>}
       {(filters.duration_min !== undefined || filters.duration_max !== undefined || filters.unknown_duration) && <button type="button" className="active-filter-chip" onClick={() => patch(EMPTY_DURATION)}>{durationLabel(filters)} ×</button>}
       {availability !== "all" && <button type="button" className="active-filter-chip" onClick={() => patch({ status: "all", availability: "all", wanted })}>{({ emby: "已关联 Emby", files: "有关联文件", metadata: "仅资料", undownloaded: "无关联文件" })[availability]} ×</button>}
       {wanted !== undefined && <button type="button" className="active-filter-chip" onClick={() => patch({ status: "all", availability, wanted: undefined })}>{wanted ? "想看" : "未标记想看"} ×</button>}
       {filters.exclude_tags.map(id => <button type="button" className="active-filter-chip" key={id}
-      onClick={() => patch({ exclude_tags: filters.exclude_tags.filter(t => t !== id) })}>排除 {tagLabel(id)} ×</button>)}{filters.actors.filter(id => id !== selectedPerson?.id).map(id => <button type="button" className="active-filter-chip" key={id} onClick={() => patch({ actors: filters.actors.filter(a => a !== id) })}>{actorNames?.[id] ?? id} ×</button>)}</div>
+      onClick={() => patch({ exclude_tags: filters.exclude_tags.filter(t => t !== id) })}>排除 {tagLabel(id)} ×</button>)}{filters.actors.filter(id => id !== selectedPerson?.id).map(id => <button type="button" className="active-filter-chip" key={id} onClick={() => patch({ actors: filters.actors.filter(a => a !== id) })}>{actorNames?.[id] ?? id} ×</button>)}
+      </div>
+      <button type="button" className="clear-chips" onClick={() => reset(true)}>清空筛选</button>
+    </div>
     <div className="catalog-controls">
+    <QuickFilters filters={filters} patch={patch} />
     <CatalogTags tags={facets.tags ?? []} selected={filters.tags} preview={false} onOpenChange={setShowTags} loading={loadingFacets && needFacets}
       onToggle={id => {
         const tag = facets.tags?.find(value => value.id === id);
         const selected = tag ? filters.tags.some(value => matchesTag(tag, value)) : filters.tags.includes(id);
         patch({ tags: selected ? filters.tags.filter(value => tag ? !matchesTag(tag, value) : value !== id) : [...filters.tags, id] });
       }} />
-    <details className="catalog-management"><summary>片单与资料工具</summary><div className="catalog-tools">
-    <CatalogLibraryTools actions={actions} />
-    <TagManagement onSaved={() => {
-      try { sessionStorage.removeItem("mdc:catalog-return"); } catch { /* Optional cache. */ }
-      setRevision(value => value + 1);
-    }} />
-    <ClassificationManagement />
-    <CatalogOrganizations works={rows} onFilter={(id, role) => patch({ organizations: [id], organization_role: role ?? "" })} />
-    <CatalogSeriesEditor works={rows} onFilter={id => patch({ series: [id], collection: "", series_name: "" })} />
-    <CatalogPlaylists works={hasCurrentRows ? rows : []} onOpenWork={openWork} filters={filters}
-      onApplyFilters={value => setFilters(filtersSchema.parse(value))} />
-    </div></details>
-    <details><summary>保存的筛选</summary>{saved.map(item => <button type="button" key={item.name} disabled={migratingSaved} onClick={() => setFilters(filtersSchema.parse(item.filters))}>{item.name}</button>)}<input value={saveName} onChange={e => setSaveName(e.target.value)} placeholder="筛选名称" /><button type="button" disabled={migratingSaved} onClick={save}>保存到本机</button></details>
+    <details className="catalog-management" onToggle={event => {
+      // Leave editors mounted on collapse so unsaved input survives.
+      if (event.currentTarget.open) setToolsMounted(true);
+    }}>
+      <summary><Icon name="folder" size={16} />片单与资料工具</summary>
+      {toolsMounted && <Suspense fallback={<p role="status">正在读取资料工具…</p>}>
+        <CatalogTools actions={actions} works={hasCurrentRows ? rows : []} onOpenWork={openWork}
+          filters={filters} patch={patch} onApplyFilters={applySaved} onSaved={() => {
+            try { sessionStorage.removeItem("mdc:catalog-return"); } catch { /* Optional cache. */ }
+            setRevision(value => value + 1);
+          }} />
+      </Suspense>}
+    </details>
+    <details className="catalog-saved"><summary><Icon name="save" size={16} />保存的筛选</summary>
+      {saved.map(item => <button type="button" key={item.name} className="ghost" disabled={migratingSaved}
+        onClick={() => applySaved(item.filters)}>{item.name}</button>)}
+      <form onSubmit={event => { event.preventDefault(); save(); }}>
+        <input value={saveName} aria-label="筛选名称" onChange={e => setSaveName(e.target.value)} placeholder="筛选名称" />
+        <button type="submit" disabled={migratingSaved || !saveName.trim()}>保存到本机</button>
+      </form>
+    </details>
     </div>
-    {loading && !workError && !error && <p role="status">正在读取…</p>}
-    <div className="work-grid" aria-label="作品列表" aria-busy={loading}>{rows.map(row => <WorkCard key={row.id} work={workSchema.parse({
-      ...row, family: "", category: row.category ?? "Other", created_at: "", updated_at: "",
-      primary_code: row.code, image_url: row.poster, want_list: actions.prefs?.want_list.includes(row.id) ?? false,
-      release_date: row.release_date ?? (row.year ? String(row.year) : null),
-    })} onSelect={openWork} busy={actions.busy} onToggleWant={actions.toggleWant}
-      onRefresh={actions.refreshWork} onFilterCast={name => patch({ actor_name: name })}
-      onFilterStudio={name => patch({ studio_name: name })}
-      actions={<button type="button" className="ghost" onClick={() => setEditing(row)}>编辑分类</button>} />)}</div>
+    {loading && !workError && !error && <span className="visually-hidden" role="status">正在读取…</span>}
+    <div className="work-grid" data-layout={layout} role="region" ref={results} tabIndex={-1}
+      aria-label="作品列表" aria-busy={loading || (!hasCurrentRows && !workError)}>
+      {loading && !rows.length && Array.from({ length: 8 }, (_, index) =>
+        <div key={index} className="work-placeholder" aria-hidden="true"><i /><span /></div>)}
+      {cards.map((work, index) => <WorkCard key={work.id}
+        work={wantedIds.has(work.id) ? { ...work, want_list: true } : work} position={positions.get(work.id)}
+        onSelect={openWork} onPlay={onStartFeed && hasCurrentRows && !loading ? () => startFeed(index) : undefined}
+        busy={actions.busy} onToggleWant={actions.toggleWant}
+        onRefresh={actions.refreshWork} onFilterCast={name => patch({ actor_name: name })}
+        onFilterStudio={name => patch({ studio_name: name })}
+        actions={<button type="button" className="ghost" onClick={() => setEditing(rows[index] ?? null)}>编辑分类</button>} />)}
+    </div>
     {editing && <TaxonomyEditor key={editing.id} work={editing} onClose={() => setEditing(null)} onSaved={() => {
-      sessionStorage.removeItem("mdc:catalog-return"); setEditing(null); setRevision(value => value + 1);
+      try { sessionStorage.removeItem("mdc:catalog-return"); } catch { /* Optional cache. */ }
+      setEditing(null); setRevision(value => value + 1);
     }} />}
 
-    {!loading && !workError && rows.length === 0 && <p>没有符合条件的作品，可移除部分条件后再试。</p>}
+    {!loading && !workError && rows.length === 0 && <div className="library-empty">
+      <Icon name="search" size={30} />
+      <h2>没有符合条件的作品</h2>
+      <p>试试其他片名或番号，或移除部分筛选条件。</p>
+      <button type="button" className="ghost" onClick={() => reset()}>重置筛选与搜索</button>
+    </div>}
     <div className="catalog-load-more">
       <span className="muted" role="status">已显示 {rows.length} / {total} 部作品</span>
       {cursor ? <button type="button" disabled={!hasCurrentRows || loading} onClick={() => void more()}>{loading ? "正在加载…" : "加载下一页"}</button>
         : !loading && rows.length > 0 && !workError && <span className="muted">已显示全部作品</span>}
+      {rows.length > 0 && <button type="button" className="ghost back-to-catalog"
+        onClick={() => document.getElementById("shadow-mdc-search")?.scrollIntoView({ block: "center" })}>
+        <Icon name="up" size={15} />返回筛选</button>}
     </div>
     </>}
   </section>;

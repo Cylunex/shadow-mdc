@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Icon } from "../components/Icon";
 import { tagTreeRows, type TreeNode } from "../lib/tagTree";
 
 type Tag = TreeNode & { count: number; group?: string };
@@ -37,7 +38,7 @@ export function CatalogTags({ tags, selected, preview, onToggle, onOpenChange, l
         aria-pressed={isSelected(tag)} onClick={() => onToggle(tag.id)}>{tag.name} · {tag.count}</button>)}
     </div>}
     <details className="catalog-tags" onToggle={event => onOpenChange?.(event.currentTarget.open)}>
-    <summary>标签树{tags.length > 0 ? ` · ${tags.length}` : ""}</summary>
+    <summary><Icon name="tag" size={16} />标签树{tags.length > 0 ? ` · ${tags.length}` : ""}</summary>
     <input aria-label="搜索分类标签" placeholder="搜索标签及其上级" value={search}
       onChange={event => { setSearch(event.target.value); setLimit(PAGE_SIZE); }} />
     <ul className="catalog-tag-tree" aria-label="标签树">

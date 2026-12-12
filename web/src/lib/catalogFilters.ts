@@ -91,7 +91,7 @@ export function applyCatalogFiltersToUrl(url: URL, filters: Filters): void {
     for (const value of filters[field as keyof typeof lists]) if (value) url.searchParams.append(key, value);
   }
   if (filters.category && filters.category !== "all") url.searchParams.set("cat", filters.category);
-  if (filters.sort === "random" && filters.seed) url.searchParams.set("seed", String(filters.seed));
+  if (filters.sort === "random" && filters.seed !== undefined) url.searchParams.set("seed", String(filters.seed));
   if (filters.actors.length && filters.actors_all) url.searchParams.set("cast_all", "1");
   if (filters.tags.length && !filters.tags_all) url.searchParams.set("match", "any");
   if (filters.unknown_year) url.searchParams.set("year", "unknown");
@@ -107,4 +107,12 @@ export function applyCatalogFiltersToUrl(url: URL, filters: Filters): void {
   if (filters.duration_min !== undefined) url.searchParams.set("duration_min", String(filters.duration_min));
   if (filters.duration_max !== undefined) url.searchParams.set("duration_max", String(filters.duration_max));
   if (filters.unknown_duration) url.searchParams.set("duration_unknown", "1");
+}
+
+/** Other views can change watchlist membership while a filtered catalog is cached. */
+export function invalidateWantedReturn(): void {
+  try {
+    const stored = sessionStorage.getItem("mdc:catalog-return");
+    if (stored && JSON.parse(stored)?.filterByWant) sessionStorage.removeItem("mdc:catalog-return");
+  } catch { /* A blocked or malformed cache must never fail a preference change. */ }
 }

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { memoryStorage } from "../test/storage";
-import { trackPlaybackProgress } from "./playbackProgress";
+import { playbackTime, trackPlaybackProgress, workPositions } from "./playbackProgress";
 
 function media(duration = 300): HTMLVideoElement {
   const video = document.createElement("video");
@@ -169,5 +169,25 @@ describe("browser playback progress", () => {
     window.dispatchEvent(new Event("pagehide"));
     stop();
     expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows recent library positions, including legacy entries with no duration", () => {
+    const now = Date.now();
+    localStorage.setItem("shadow-mdc:playback:v1", JSON.stringify([
+      { key: "work:a:version:cut", seconds: 63, updatedAt: now },
+      { key: "work:a:version:old", seconds: 91, duration: 180, updatedAt: now - 100 },
+      { key: "tvbox:a", seconds: 55, updatedAt: now },
+      { key: "work:b", seconds: 200, duration: 100, updatedAt: now },
+      { key: "work:c", seconds: 1, updatedAt: now },
+      { key: "work:d", seconds: 10, updatedAt: 1 },
+    ]));
+    expect([...workPositions()]).toEqual([["a", { seconds: 63 }], ["b", { seconds: 200 }]]);
+    expect(playbackTime(63.5)).toBe("01:03");
+    expect(playbackTime(3661)).toBe("01:01:01");
+  });
+
+  it("stores the actual duration, independent of library metadata", () => {
+    remember("work:abc:version:long", 180);
+    expect(workPositions().get("abc")).toEqual({ seconds: 180, fraction: 0.6 });
   });
 });

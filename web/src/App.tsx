@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "./api";
+import { invalidateWantedReturn } from "./lib/catalogFilters";
 import { invalidateLibrary, queryClient, queryKeys } from "./query/client";
 import { resources } from "./query/resources";
 import { TaskCenter } from "./components/TaskCenter";
@@ -177,7 +178,10 @@ export function App() {
   const nonJavActors = nonJavQuery.data ?? EMPTY_ROWS;
   const tasks = tasksQuery.data ?? EMPTY_ROWS;
   const prefs = prefsQuery.data ?? EMPTY_PREFS;
-  const setPrefs = useCallback((next: LibraryPrefs) => { queryClient.setQueryData(queryKeys.prefs, next); }, []);
+  const setPrefs = useCallback((next: LibraryPrefs) => {
+    invalidateWantedReturn();
+    queryClient.setQueryData(queryKeys.prefs, next);
+  }, []);
   const setTasks = useCallback((next: TaskRun[]) => {
     void queryClient.cancelQueries({ queryKey: queryKeys.tasks });
     queryClient.setQueryData(queryKeys.tasks, next);
@@ -197,7 +201,7 @@ export function App() {
   }, [tasksQuery.data, refreshCatalog]);
   const [candidates, setCandidates] = useState<Record<string, Candidate[]>>({});
   const [busy, setBusy] = useState<string | null>(null);
-  const [message, setMessageState] = useState("正在连接 Shadow MDC…");
+  const [message, setMessageState] = useState("");
   const [messageError, setMessageError] = useState(false);
   const [toast, setToast] = useState<{ text: string; isError: boolean } | null>(null);
   const toastTimer = useRef<number | null>(null);
@@ -254,7 +258,7 @@ export function App() {
       nonJavQuery.error, inboxQuery.error, tasksQuery.error].find(Boolean);
     if (error) setMessage(errorMessage(error), true);
     else if (prefsQuery.data) {
-      setMessageState("数据已同步");
+      setMessageState("");
       setMessageError(false);
     }
   }, [prefsQuery.error, prefsQuery.data, libraryQuery.error, actorsQuery.error,
@@ -464,41 +468,34 @@ export function App() {
           setSelectedActorRef(null);
           setCatalogFeed(null);
           setView(next);
-          const labels: Partial<Record<AppView, string>> = {
-            actors: "演员库", works: "作品库", categories: "分类浏览", rankings: "榜单",
-            swipe: "刷流", tvbox: "影视仓", subscriptions: "订阅", tasks: "任务", settings: "设置",
-          };
-          if (labels[next]) {
-            setMessageState(`已切换到${labels[next]}`);
-            setMessageError(false);
-          }
+          if (!messageError) setMessageState("");
           if (next !== "work-detail" && next !== "actor-detail") writeViewToUrl(next, "push");
           if (next === "tasks" && inbox.length > 0) setTaskTab("inbox");
         }}
         badges={badges}
+        status={prefsQuery.isError ? "同步异常" : prefsQuery.isFetching ? "同步中…" : prefsQuery.data ? "已同步" : "连接中…"}
+        error={prefsQuery.isError}
+        onRefresh={() => {
+          void (async () => {
+            try {
+              refreshCatalog();
+              await queryClient.cancelQueries({ queryKey: queryKeys.all });
+              await queryClient.invalidateQueries({ queryKey: queryKeys.all }, { throwOnError: true });
+              setMessage("已强制刷新", false);
+            } catch (error) {
+              setMessage(errorMessage(error), true);
+            }
+          })();
+        }}
       />
       <main className="app-main">
-        <div className={messageError ? "status-bar is-error" : "status-bar"} role="status" aria-live="polite">
-          <span>{message}</span>
-          <button
-            type="button"
-            className="ghost"
-            onClick={() => {
-              void (async () => {
-                try {
-                  refreshCatalog();
-                  await queryClient.cancelQueries({ queryKey: queryKeys.all });
-                  await queryClient.invalidateQueries({ queryKey: queryKeys.all }, { throwOnError: true });
-                  setMessage("已强制刷新", false);
-                } catch (error) {
-                  setMessage(errorMessage(error), true);
-                }
-              })();
-            }}
-          >
-            刷新
-          </button>
-        </div>
+        {message &&
+          <div className={messageError ? "status-bar is-error" : "status-bar"} role="status">
+            <span>{message}</span>
+            <button type="button" className="ghost" aria-label="关闭提示" onClick={() => {
+              setMessageState(""); setMessageError(false);
+            }}>×</button>
+          </div>}
 
         {view === "works" && window.history.state?.categoryReturn && <div className="category-return">
           <a href={window.history.state.categoryReturn.href} onClick={event => {

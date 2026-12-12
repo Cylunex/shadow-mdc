@@ -83,6 +83,13 @@ describe("page load request budget", () => {
     vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
     await act(async () => root.render(<App />));
     expect(container.textContent).toContain("作品库");
+    const tools = container.querySelector<HTMLDetailsElement>(".catalog-controls > details.catalog-management")!;
+    expect(localStorage.getItem("mdc:catalog-owner")).toBeNull();
+    await act(async () => {
+      tools.open = true;
+      tools.dispatchEvent(new Event("toggle"));
+    });
+    await act(async () => { await import("./views/CatalogTools"); });
     expect(container.querySelector('input[aria-label="片单标识"]')).not.toBeNull();
     expect(localStorage.getItem("mdc:catalog-owner")).toBeTruthy();
   });

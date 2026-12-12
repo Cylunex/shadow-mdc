@@ -21,9 +21,9 @@ export function Pagination({ label, position = "顶部", page, pageSize, total, 
   return <nav className="catalog-pagination" aria-label={`${label}分页（${position}）`} aria-busy={busy}>
     <span className="catalog-page-count" role="status">
       {total === 0 ? "共 0 项" : `${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, total)} / ${total} 项`}
-      {` · 第 ${page} / ${pages} 页`}
+      {pages > 1 && ` · 第 ${page} / ${pages} 页`}
     </span>
-    <div className="catalog-page-buttons">
+    <div className="catalog-page-buttons" hidden={pages <= 1}>
       <button type="button" className="ghost" aria-label={`上一页${label}`} disabled={busy || page <= 1}
         onClick={() => onPageChange(page - 1)}>上一页</button>
       {numbers.map((number, index) => <span className="catalog-page-number" key={number}>

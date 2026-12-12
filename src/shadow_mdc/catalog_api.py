@@ -727,10 +727,10 @@ def build_catalog_router(
             missing_cover = gap_conditions()[MetadataGap.COVER]
             local = exists(select(1).select_from(MediaAsset).where(MediaAsset.work_id == Work.id))
             bucket = case((missing_cover, "2"), else_="0").op("||")(case((local, "0"), else_="1"))
-            order_column = cast(bucket, String) + func.substr(Work.id, filters.seed % 24 + 1)
+            order_column = cast(bucket, String) + func.mdc_shuffle_key(Work.id, filters.seed)
             ascending = True
         elif filters.sort == "random":
-            order_column = func.substr(Work.id, filters.seed % 24 + 1)
+            order_column = func.mdc_shuffle_key(Work.id, filters.seed)
             ascending = True
         elif filters.sort == "code":
             order_column = func.coalesce(Work.primary_code, "")
@@ -769,7 +769,11 @@ def build_catalog_router(
         scope_fields = {"cursor", "limit"}
         if filters.missing_metadata is None:
             scope_fields.add("missing_metadata")
-        scope = hashlib.sha256(filters.model_dump_json(exclude=scope_fields).encode()).hexdigest()
+        scope_data = filters.model_dump_json(exclude=scope_fields).encode()
+        if filters.sort in ("random", "swipe"):
+            # A cursor from the former ID-suffix ordering cannot resume this sequence.
+            scope_data = b"shuffle-v2:" + scope_data
+        scope = hashlib.sha256(scope_data).hexdigest()
         if filters.cursor:
             try:
                 cursor_scope, value, last_id = json.loads(base64.urlsafe_b64decode(filters.cursor))

@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
+import { invalidateWantedReturn } from "../lib/catalogFilters";
 import { queryClient, queryKeys } from "../query/client";
 import { resources } from "../query/resources";
 import type { Work } from "../model";
 import { catalogRequest, type ManagedPerson } from "./CatalogManagement";
 
-export function useCatalogActions(onChanged: () => void) {
+export function useCatalogActions(onChanged: () => void, filterByWant: boolean) {
   const { data: prefs } = useQuery(resources.prefs(), queryClient);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState("");
@@ -26,9 +27,11 @@ export function useCatalogActions(onChanged: () => void) {
     prefs, busy, message, run,
     toggleWant: (work: Work) => run(`want-${work.id}`, async () => {
       const next = await api.setWantList(work.id, !work.want_list);
+      invalidateWantedReturn();
       queryClient.setQueryData(queryKeys.prefs, next);
+      // Unfiltered lists already display the updated preference. Keep appended pages intact.
       return work.want_list ? "已移出想看" : "已加入想看";
-    }),
+    }, filterByWant),
     refreshWork: (work: Work) => run(`work-${work.id}`, async () => {
       const result = await api.refreshWork(work.id);
       return result.accepted_work_id ? "在线元数据已更新" : "未找到可自动接受的在线结果";

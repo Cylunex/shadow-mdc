@@ -3,6 +3,28 @@
 本审计基于本地参考仓库中的 JavSP、JavSP-Web、MDCX、MDC-NG、Amane 与 Peach。
 Shadow MDC 只吸收行为、边界和使用流程，所有代码、模型、接口与测试均独立实现。
 
+## 2026-12-12 作品库、详情与随机浏览
+
+| 使用场景 | 公开参考 | MDC 的实现 |
+| --- | --- | --- |
+| 选片、筛选和核对番号 | [Plex](https://support.plex.tv/articles/200392126-using-the-library-view/) 将常用筛选、排序、结果数放在片库上方。[Nextcloud](https://docs.nextcloud.com/server/stable/user_manual/en/files/access_webgui.html) 可以在列表与缩略图之间切换。 | [作品库工具栏](../web/src/views/CatalogToolbar.tsx) 将文件状态和想看做成可组合的选项。海报和列表复用同一批结果，切换时无需请求作品。资料工具首次展开时加载，收起保留草稿。 |
+| 让封面和常用操作同时可见 | [digiKam](https://docs.digikam.org/en/setup_application/views_settings.html) 把状态和快捷操作放在缩略图上，标题、评分等信息放在图下。 | [作品卡片](../web/src/components/WorkCard.tsx) 在封面显示想看、文件和时长，图下列出番号、评分、片名、片商和演员。鼠标、触屏和键盘均可从指定作品开始刷片。 |
+| 找回上次看到的位置 | [Infuse](https://support.firecore.com/hc/en-us/articles/115000070773-iCloud-Sync) 在待播列表中保留未看完的作品和播放位置。 | 卡片与[详情页](../web/src/views/WorkDetailView.tsx) 读取本浏览器的[分版本记录](../web/src/components/playbackProgress.ts)。进度条只使用播放器测得的版本时长。 |
+| 换一批和稳定分页 | [Elasticsearch](https://www.elastic.co/docs/reference/query-languages/query-dsl/query-dsl-function-score-query) 允许用种子和字段值生成可复现的随机分数。 | [SQLite 排序键](../src/shadow_mdc/db/repository.py) 对种子和完整作品 ID 计算 BLAKE2s 摘要。[查询接口](../src/shadow_mdc/catalog_api.py) 保留刷流分组和作品 ID 次序作为平分时的依据。旧随机和刷流游标需重新从首页查询，普通排序游标兼容。 |
+
+### 本机对照
+
+以 `d273dd5` 为基线。Chrome 使用 45 条虚构作品和模拟接口，首批返回 24 条。默认海报视图中，首张封面上缘离视口顶部的距离和每行列数如下。
+
+| 视口（CSS 像素） | 原版 | 本轮 |
+| --- | --- | --- |
+| 390 × 844 | 550 像素，1 列 | 261 像素，2 列 |
+| 1440 × 920 | 463 像素，4 列 | 249 像素，5 列 |
+
+从随机排序追加到 45 部，打开最后一部详情再返回，仍显示 45 部。普通列表中切换想看也保留后续页。当筛选依赖想看状态时重新查询。[浏览回归测试](../web/src/views/CatalogBrowsing.test.tsx)
+
+另用临时 SQLite 库和 FastAPI TestClient 测试随机接口。对 `w0` 至 `w11` 使用种子 0 至 47，原版得到 2 种排列，本轮得到 48 种。扩充至 10,000 部后固定种子 23，取前 12 部，预热一次后测 7 次。请求耗时中位数从 2.97 毫秒升至 5.61 毫秒，增加的计算换来更丰富的排列。该结果仅代表本机合成数据。[分页与种子测试](../tests/test_catalog_api.py)
+
 ## 2026-12-12 本地播放、多轨字幕与续播
 
 本轮对照播放器、字幕工具和媒体库的公开资料，复查从目录配对到浏览器换源的完整流程。

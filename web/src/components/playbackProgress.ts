@@ -4,7 +4,8 @@ const MAX_ENTRIES = 200;
 const MAX_AGE = 90 * 24 * 60 * 60 * 1000;
 const WRITE_INTERVAL = 5000;
 
-type Position = { key: string; seconds: number; updatedAt: number };
+type Position = { key: string; seconds: number; updatedAt: number; duration?: number };
+export type WorkPosition = { seconds: number; fraction?: number };
 
 function readPositions(): Position[] {
   try {
@@ -23,10 +24,30 @@ function readPositions(): Position[] {
   }
 }
 
-function storePosition(key: string, seconds: number): void {
+/** Read the bounded local history once per library view. Use the actual cut's duration only. */
+export function workPositions(): Map<string, WorkPosition> {
+  const positions = new Map<string, WorkPosition>();
+  for (const item of readPositions().sort((a, b) => a.updatedAt - b.updatedAt)) {
+    if (!item.key.startsWith("work:") || item.seconds < 5) continue;
+    const id = item.key.slice(5).split(":version:")[0];
+    if (!id) continue;
+    const fraction = typeof item.duration === "number" && Number.isFinite(item.duration) && item.duration > item.seconds
+      ? item.seconds / item.duration : undefined;
+    positions.set(id, { seconds: item.seconds, fraction });
+  }
+  return positions;
+}
+
+export function playbackTime(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  return [Math.floor(minutes / 60) || null, minutes % 60, Math.floor(seconds % 60)]
+    .filter(part => part !== null).map(part => String(part).padStart(2, "0")).join(":");
+}
+
+function storePosition(key: string, seconds: number, duration?: number): void {
   try {
     const positions = readPositions().filter((item) => item.key !== key);
-    if (seconds >= 5) positions.push({ key, seconds, updatedAt: Date.now() });
+    if (seconds >= 5) positions.push({ key, seconds, duration, updatedAt: Date.now() });
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(positions.slice(-MAX_ENTRIES)));
   } catch {
     // Private browsing, disabled storage and quota errors must not stop playback.
@@ -74,7 +95,7 @@ export function trackPlaybackProgress(video: HTMLVideoElement, key?: string, sou
     if (seconds < 5 && !seek && lastSaved >= 5) return;
     const value = seconds < 5 || duration - seconds <= 10 ? 0 : seconds;
     if (value === lastSaved || (!force && Date.now() - lastWrite < WRITE_INTERVAL)) return;
-    storePosition(key, value);
+    storePosition(key, value, duration);
     lastSaved = value;
     lastWrite = Date.now();
   };

@@ -381,6 +381,29 @@ def test_dynamic_playlist_reuses_mobile_contract_and_tracks_new_works(
         assert client.get(path, headers=mobile).status_code == 404
 
 
+@pytest.mark.parametrize("sort", ["random", "swipe"])
+def test_shuffled_short_ids_keep_page_order_and_use_the_whole_seed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sort: str,
+) -> None:
+    monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'catalog.db'}")
+    with TestClient(app) as client:
+        ids = [f"w{i}" for i in range(12)]
+        with app.state.runtime.database.session() as session:
+            session.add_all(Work(id=key, title=key) for key in ids)
+        url = "/api/catalog/works/query"
+        filters = {"sort": sort, "seed": 23}
+        expected = client.post(url, json=filters).json()["items"]
+        assert sorted(item["id"] for item in expected) == sorted(ids)
+        assert client.post(url, json={**filters, "seed": 47}).json()["items"] != expected
+        first = client.post(url, json={**filters, "limit": 4}).json()
+        cursor = first["next_cursor"]
+        assert cursor is not None
+        assert client.post(url, json={**filters, "seed": 47, "cursor": cursor}).status_code == 400
+        second = client.post(url, json={**filters, "cursor": cursor}).json()
+        assert first["items"] + second["items"] == expected
+
+
 def test_web_catalog_uses_existing_artwork_and_legacy_filters(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

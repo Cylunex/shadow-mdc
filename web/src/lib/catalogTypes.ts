@@ -3,6 +3,9 @@ import { z } from "zod";
 /** Legacy source/library partitions; they are not production regions or work languages. */
 export const mediaCategorySchema = z.enum(["Japan", "China", "Korea", "Europe", "Other"]);
 export type MediaCategory = z.infer<typeof mediaCategorySchema>;
+export const mediaCategoryNames: Record<MediaCategory, string> = {
+  Japan: "JAV", China: "国产", Korea: "韩国", Europe: "欧美", Other: "其他",
+};
 export const catalogCategorySchema = z.enum(["all", ...mediaCategorySchema.options]);
 export type CatalogCategory = z.infer<typeof catalogCategorySchema>;
 export const catalogSortSchema = z.enum(["added", "newest", "oldest", "title", "code", "ranked", "random"]);

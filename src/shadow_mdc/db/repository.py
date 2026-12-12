@@ -1,3 +1,4 @@
+import hashlib
 import re
 import shutil
 import tempfile
@@ -124,6 +125,11 @@ _SQLITE_CONNECTION_PRAGMAS: tuple[str, ...] = (
 )
 
 
+def _shuffle_key(work_id: str, seed: int) -> str:
+    """The same full ID and seed sort consistently across pages and connections."""
+    return hashlib.blake2s(f"{seed}:{work_id}".encode(), digest_size=8).hexdigest()
+
+
 def _apply_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> None:
     """Apply connection-scoped SQLite tuning on every pooled connection.
 
@@ -134,6 +140,7 @@ def _apply_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> Non
     """
 
     dbapi_connection.create_function("mdc_code_key", 1, catalog_code_key, deterministic=True)
+    dbapi_connection.create_function("mdc_shuffle_key", 2, _shuffle_key, deterministic=True)
     dbapi_connection.create_function("mdc_casefold", 1, str.casefold, deterministic=True)
     dbapi_connection.create_function("mdc_canonical_tag", 1, canonicalize_tag, deterministic=True)
     dbapi_connection.create_function("mdc_tag_id", 1, tag_id, deterministic=True)

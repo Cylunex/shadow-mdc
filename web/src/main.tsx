@@ -5,6 +5,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { App } from "./App";
 import { queryClient } from "./query/client";
 import "./styles.css";
+import "./library.css";
 
 const root = document.getElementById("root");
 if (root === null) {

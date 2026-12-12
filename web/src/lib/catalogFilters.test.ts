@@ -112,3 +112,9 @@ it("keeps JSON filters alongside legacy sorting and nullable year fields", () =>
 it.each(["?catalog=bad-json", "?catalog=null", '?catalog={"actors":null}', ""])("safely resets invalid or absent filters: %s", search => {
   expect(readCatalogFilters(search)).toEqual(EMPTY_CATALOG_FILTERS);
 });
+
+it("retains the zero seed across a random playlist round trip", () => {
+  const url = new URL("https://example.com/?sort=random&seed=0");
+  applyCatalogFiltersToUrl(url, readCatalogFilters(url.search));
+  expect(readCatalogFilters(url.search).seed).toBe(0);
+});

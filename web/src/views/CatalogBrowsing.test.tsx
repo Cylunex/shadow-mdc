@@ -6,12 +6,12 @@ import { api } from "../api";
 import { libraryPrefsSchema } from "../model";
 import { queryClient } from "../query/client";
 import { memoryStorage } from "../test/storage";
-import { EMPTY_CATALOG_FILTERS, readCatalogFilters } from "../lib/catalogFilters";
+import { EMPTY_CATALOG_FILTERS, invalidateWantedReturn, readCatalogFilters } from "../lib/catalogFilters";
 import { CategoriesView } from "./CategoriesView";
 import { UnifiedCatalogView } from "./UnifiedCatalogView";
 
 vi.mock("../api", () => ({ appUrl: (path: string | null) => path, api: {
-  categories: vi.fn(), classifications: vi.fn(), createClassification: vi.fn(), libraryPrefs: vi.fn(),
+  categories: vi.fn(), classifications: vi.fn(), createClassification: vi.fn(), libraryPrefs: vi.fn(), setWantList: vi.fn(),
 } }));
 let root: Root;
 let container: HTMLDivElement;
@@ -261,10 +261,10 @@ it("keeps a legacy tag selection readable and removes it when toggling the new I
     details.open = true;
     details.dispatchEvent(new Event("toggle"));
   });
-  const tag = container.querySelector<HTMLButtonElement>('[aria-pressed="true"]')!;
+  const tag = container.querySelector<HTMLButtonElement>('.catalog-tags [aria-pressed="true"]')!;
   await act(async () => tag.click());
   expect(new URLSearchParams(window.location.search).has("tag")).toBe(false);
-  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-pressed]')!.click());
+  await act(async () => container.querySelector<HTMLButtonElement>('.catalog-tags button[aria-pressed]')!.click());
   expect(new URLSearchParams(window.location.search).get("tag")).toBe("tag:amateur");
   expect(container.querySelector(".active-filter-chips")?.textContent).toContain("爱好者 ×");
 });
@@ -418,4 +418,126 @@ it("retains works on a failed next page, retries the same cursor, and removes du
   expect(attempt).toBe(2);
   expect(container.querySelectorAll(".work-grid .work")).toHaveLength(2);
   expect(container.textContent).toContain("已显示全部作品");
+});
+
+function mockTwoPages() {
+  const fetch = vi.fn(async (_path: string, init?: RequestInit) => {
+    const second = Boolean(JSON.parse(String(init?.body)).cursor);
+    const id = second ? "b" : "a";
+    return Response.json({ items: [{ id, title: "Title " + id, actors: [], tags: [], poster: "",
+      code: "TEST-" + id, duration_ms: 3731000 }], total: 2, next_cursor: second ? null : "next" });
+  });
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+const renderLibrary = () => root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />);
+
+it("loads catalog tools on demand and preserves a draft across collapse", async () => {
+  mockTwoPages();
+  await act(async () => renderLibrary());
+  const panel = container.querySelector<HTMLDetailsElement>(".catalog-controls > details.catalog-management")!;
+  const field = () => panel.querySelector<HTMLInputElement>('input[aria-label="番号或来源地址"]');
+  const toggle = (open: boolean) => act(async () => {
+    panel.open = open;
+    panel.dispatchEvent(new Event("toggle"));
+  });
+  expect(field()).toBeNull();
+  await toggle(true);
+  await act(async () => { await import("./CatalogTools"); });
+  await change("番号或来源地址", "TEST-123");
+  await toggle(false);
+  await toggle(true);
+  expect(field()?.value).toBe("TEST-123");
+});
+
+it("remembers the layout and shows the last position without fetching again", async () => {
+  const fetch = mockTwoPages();
+  localStorage.setItem("shadow-mdc:playback:v1", JSON.stringify([
+    { key: "work:a:version:cut", seconds: 735, duration: 1470, updatedAt: Date.now() },
+  ]));
+  await act(async () => renderLibrary());
+  const card = container.querySelector(".work-tile");
+  expect(card?.textContent).toContain("已看 12:15");
+  expect(card?.querySelector<HTMLElement>(".watched-track > div")?.style.width).toBe("50%");
+  await act(async () => button("列表视图").click());
+  expect(container.querySelector(".work-tile")).toBe(card);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(window.location.search).toBe("");
+  await act(async () => root.render(null));
+  await act(async () => renderLibrary());
+  expect(button("列表视图").getAttribute("aria-pressed")).toBe("true");
+  expect(container.querySelector(".work-grid")?.getAttribute("data-layout")).toBe("list");
+});
+
+it("starts a feed at the selected card without opening details, including via the action menu", async () => {
+  mockTwoPages();
+  const feed = vi.fn(), open = vi.fn();
+  await act(async () => root.render(<UnifiedCatalogView mode="works" onStartFeed={feed}
+    onOpenWork={open} onOpenActor={vi.fn()} />));
+  await act(async () => button("加载下一页").click());
+  expect(container.querySelectorAll(".work-tile")[1]?.textContent).toContain("01:02:11");
+  await act(async () => button("从《Title b》开始刷片").click());
+  expect(feed).toHaveBeenCalledWith(expect.objectContaining({ index: 1, nextCursor: null }));
+  await act(async () => button("管理 TEST-a").click());
+  await act(async () => button("从这部开始刷片").click());
+  expect(feed).toHaveBeenLastCalledWith(expect.objectContaining({ index: 0 }));
+  expect(button("管理 TEST-a").getAttribute("aria-expanded")).toBe("false");
+  expect(open).not.toHaveBeenCalled();
+});
+
+it("updates only the preference after loading another page in an unfiltered list", async () => {
+  const fetch = mockTwoPages();
+  vi.mocked(api.setWantList).mockResolvedValue(libraryPrefsSchema.parse({ want_list: ["b"] }));
+  await act(async () => renderLibrary());
+  await act(async () => button("加载下一页").click());
+  await act(async () => container.querySelectorAll<HTMLButtonElement>(".poster-want")[1]!.click());
+  expect(api.setWantList).toHaveBeenCalledWith("b", true);
+  expect(container.querySelectorAll(".work-tile")).toHaveLength(2);
+  expect(container.querySelectorAll(".poster-want")[1]?.getAttribute("aria-pressed")).toBe("true");
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("combines shortcuts with the search and clears only the search on Escape", async () => {
+  window.history.replaceState({}, "", "/?q=keyword&status=want");
+  mockTwoPages();
+  await act(async () => renderLibrary());
+  await act(async () => button("有文件").click());
+  expect(readCatalogFilters(window.location.search)).toMatchObject({ q: "keyword", wanted: true, availability: "files" });
+  const field = container.querySelector("input[aria-label=检索作品]")!;
+  await act(async () => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(readCatalogFilters(window.location.search)).toMatchObject({ q: "", wanted: true, availability: "files" });
+  await act(async () => button("清空筛选").click());
+  expect(window.location.search).toBe("");
+});
+
+it("restores the appended sequence after clearing a cast filter and changing the random seed", async () => {
+  window.history.replaceState({}, "", "/?cast=Example");
+  const fetch = mockTwoPages();
+  await act(async () => renderLibrary());
+  await act(async () => button("Example ×").click());
+  await change("排序", "random");
+  const first = readCatalogFilters(window.location.search).seed;
+  await act(async () => button("换一批").click());
+  const seed = readCatalogFilters(window.location.search).seed;
+  expect(seed).not.toEqual(first);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 220)); });
+  await act(async () => button("加载下一页").click());
+  expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toMatchObject({ seed, cursor: "next" });
+  await act(async () => button("Title b").click());
+  const count = fetch.mock.calls.length;
+  await act(async () => root.render(null));
+  await act(async () => renderLibrary());
+  expect(container.querySelectorAll(".work-tile")).toHaveLength(2);
+  expect(fetch).toHaveBeenCalledTimes(count);
+});
+
+it("expires a saved watchlist result when preference changes in another view", async () => {
+  mockTwoPages();
+  window.history.replaceState({}, "", "/?wanted=1");
+  await act(async () => renderLibrary());
+  await act(async () => button("Title a").click());
+  expect(sessionStorage.getItem("mdc:catalog-return")).toBeTruthy();
+  invalidateWantedReturn();
+  expect(sessionStorage.getItem("mdc:catalog-return")).toBeNull();
 });

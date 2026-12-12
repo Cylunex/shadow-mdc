@@ -1,3 +1,7 @@
+import { ActionMenu } from "../components/ActionMenu";
+import { Icon } from "../components/Icon";
+import { playbackTime, workPositions } from "../components/playbackProgress";
+import { mediaCategoryNames } from "../lib/catalogTypes";
 import { orderedSources } from "../lib/playbackSources";
 import { ClassificationDetails } from "./ClassificationDetails";
 import { CatalogWorkCredits } from "./CatalogManagement";
@@ -166,6 +170,8 @@ export function WorkDetailView(props: {
   }, [editOpen]);
   const [offlineMagnet, setOfflineMagnet] = useState<{ workId: string; id: string; name: string } | null>(null);
   const [playerOpen, setPlayerOpen] = useState(false);
+  const lastPosition = useMemo(() => playerOpen ? undefined : workPositions().get(props.workId),
+    [props.workId, playerOpen]);
   const [playerSources, setPlayerSources] = useState<PlayerSource[]>([]);
   const [playerTitle, setPlayerTitle] = useState("");
   const playbackRequest = useRef<AbortController | null>(null);
@@ -173,6 +179,7 @@ export function WorkDetailView(props: {
   const [samplesBusy, setSamplesBusy] = useState(false);
   const [titleMode, setTitleMode] = useState<LangMode>("translated");
   const [plotMode, setPlotMode] = useState<LangMode>("translated");
+  const [coverIndex, setCoverIndex] = useState<number | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
 
   useEffect(() => {
@@ -340,6 +347,7 @@ export function WorkDetailView(props: {
     );
   }
 
+  const covers = [...new Set([fanartUrl, posterUrl].filter((url): url is string => !!url))];
   const displayTags = work.display_tags ?? work.tags ?? [];
   const currentWork = work;
   function displayTagAction(name: string): (() => void) | undefined {
@@ -353,7 +361,7 @@ export function WorkDetailView(props: {
   }
 
   return (
-    <section className="work-page">
+    <section className="work-page library-detail">
       <div className="work-page-toolbar">
         <button type="button" className="ghost work-page-back" onClick={props.onBack}>
           {backText}
@@ -369,14 +377,7 @@ export function WorkDetailView(props: {
             <option value="work-reviews">精选评价</option><option value="work-magnets">磁力链接</option>
             <option value="work-assets">关联资产</option><option value="work-credits">制作与作品归属</option>
           </select>
-          {props.onToggleWant && (
-            <button
-              type="button"
-              className={work.want_list ? "active" : "ghost"}
-              disabled={props.busy === `want-${work.id}`}
-              onClick={() => void props.onToggleWant?.(work.id, !work.want_list)}
-            >{work.want_list ? "取消想看" : "想看"}</button>
-          )}
+          <ActionMenu label="管理作品" text="管理">
           <button
             type="button"
             className="secondary"
@@ -415,6 +416,7 @@ export function WorkDetailView(props: {
             aria-expanded={editOpen} className={editOpen ? "secondary" : "ghost"}
             onClick={() => setEditOpen((current) => !current)}
           >{editOpen ? "收起编辑" : "编辑"}</button>
+          </ActionMenu>
         </div>
       </div>
 
@@ -422,21 +424,22 @@ export function WorkDetailView(props: {
         <header className="work-page-hero">
           <div className="work-page-poster-wrap">
             {fanartUrl || posterUrl ? (
-              <div className="work-page-cover">
+              <button type="button" className="work-page-cover" aria-label="放大查看封面" onClick={() => setCoverIndex(0)}>
                 <CoverImage src={(fanartUrl || posterUrl)!} loading="eager" />
-              </div>
+              </button>
             ) : (
               <div className="work-page-poster fallback" aria-hidden />
             )}
             {fanartUrl && posterUrl && fanartUrl !== posterUrl && (
-              <div className="work-page-front" title="正面封面">
+              <button type="button" className="work-page-front" aria-label="放大查看正面封面" onClick={() => setCoverIndex(1)}>
                 <CoverImage src={posterUrl} frontCrop loading="eager" />
-              </div>
+              </button>
             )}
+            {coverIndex !== null && <Lightbox urls={covers} index={coverIndex} onIndex={setCoverIndex}
+              onClose={() => setCoverIndex(null)} />}
           </div>
 
           <div className="work-page-hero-meta">
-            <p className="eyebrow">WORK DETAIL</p>
             <div className="work-page-badge-row">
               <StatusBadges
                 wantList={work.want_list}
@@ -453,60 +456,39 @@ export function WorkDetailView(props: {
               )}
             </div>
 
+            <div className="detail-title-line">
+              {work.primary_code && <button type="button" className="work-page-code-inline" title="复制番号" aria-label={`复制番号 ${work.primary_code}`}
+                onClick={() => void copyText(work.primary_code!, "番号", props.report)}>
+                {work.primary_code}<Icon name="copy" size={14} />
+              </button>}
+              <LangToggle mode={titleMode} onChange={setTitleMode} hasOriginal={hasOriginalTitle} label="标题语言" />
+            </div>
+            <h1 className="work-page-title">{displayTitle}</h1>
+            <div className="detail-summary">
+              {work.release_date && (props.onSelectYear && work.release_date.length >= 4
+                ? <button type="button" title={`按年份「${work.release_date.slice(0, 4)}」筛选`}
+                  onClick={() => props.onSelectYear?.(work.release_date!.slice(0, 4))}>{work.release_date}</button>
+                : <span>{work.release_date}</span>)}
+              {runtimeLabel && <span><Icon name="time" size={15} />{runtimeLabel}</span>}
+              {ratingLabel && <span className="detail-rating">{ratingLabel}</span>}
+            </div>
+            <div className="detail-actions">
+              <button type="button" className="detail-play" disabled={playerBusy} onClick={startOnlinePlayback}>
+                <Icon name="play" filled />{playerBusy ? "查找片源中…" : lastPosition
+                  ? `继续播放 · ${playbackTime(lastPosition.seconds)}` : "播放"}
+              </button>
+          {props.onToggleWant && (
+            <button
+              type="button"
+              className="ghost detail-want" aria-pressed={work.want_list}
+              disabled={props.busy === `want-${work.id}`}
+              onClick={() => void props.onToggleWant?.(work.id, !work.want_list)}
+            ><Icon name="book" filled={work.want_list} />{work.want_list ? "取消想看" : "想看"}</button>
+          )}
+            </div>
             <dl className="work-page-meta-table work-page-meta-table--labeled">
-              <MetaRow label="番号" empty={!work.primary_code}>
-                {work.primary_code ? (
-                  <span className="work-page-code-row">
-                    <span className="work-page-code-inline">{work.primary_code}</span>
-                    <button
-                      type="button"
-                      className="ghost work-page-code-copy"
-                      title="复制番号"
-                      onClick={() => void copyText(work.primary_code!, "番号", props.report)}
-                    >复制</button>
-                  </span>
-                ) : "—"}
-              </MetaRow>
-
-              <div className="work-page-meta-row work-page-meta-row--title">
-                <dt>标题</dt>
-                <dd>
-                  <div className="meta-title-head">
-                    <LangToggle
-                      mode={titleMode}
-                      onChange={setTitleMode}
-                      hasOriginal={hasOriginalTitle}
-                      label="标题语言"
-                    />
-                  </div>
-                  <h1 className="work-page-title">{displayTitle}</h1>
-                  <button type="button" className="primary" disabled={playerBusy}
-                    onClick={startOnlinePlayback}>{playerBusy ? "正在查找播放来源…" : "播放 / 继续观看"}</button>
-                  {hasOriginalTitle && titleMode === "translated" && (
-                    <p className="original-title muted-hint">原文可切换查看</p>
-                  )}
-                </dd>
-              </div>
-
               <MetaRow label="演职员">
                 <CatalogWorkCredits workId={work.id} fallback={work.actors} onOpen={props.onOpenActor} />
-              </MetaRow>
-
-              <MetaRow label="日期" empty={!work.release_date}>
-                {work.release_date ? (
-                  props.onSelectYear && work.release_date.length >= 4 ? (
-                    <button
-                      type="button"
-                      className="display-tag-chip"
-                      title={`按年份「${work.release_date.slice(0, 4)}」筛选`}
-                      onClick={() => props.onSelectYear?.(work.release_date!.slice(0, 4))}
-                    >{work.release_date}</button>
-                  ) : work.release_date
-                ) : "—"}
-              </MetaRow>
-
-              <MetaRow label="时长" empty={!runtimeLabel}>
-                {runtimeLabel ?? "—"}
               </MetaRow>
 
               <MetaRow label="导演" empty={work.directors.length === 0}>
@@ -542,20 +524,16 @@ export function WorkDetailView(props: {
                 ) : "—"}
               </MetaRow>
 
-              <MetaRow label="评分" empty={!ratingLabel}>
-                {ratingLabel ?? "—"}
-              </MetaRow>
-
               <MetaRow label="分类" empty={!work.category}>
                 {work.category ? (
                   props.onSelectCategory ? (
                     <button
                       type="button"
                       className="display-tag-chip"
-                      title={`按分类「${work.category}」筛选`}
+                      title={`按分类「${mediaCategoryNames[work.category]}」筛选`}
                       onClick={() => props.onSelectCategory?.(work.category)}
-                    >{work.category}</button>
-                  ) : <span className="pill">{work.category}</span>
+                    >{mediaCategoryNames[work.category]}</button>
+                  ) : <span className="pill">{mediaCategoryNames[work.category]}</span>
                 ) : "—"}
               </MetaRow>
 
@@ -580,7 +558,6 @@ export function WorkDetailView(props: {
                 )}
               </MetaRow>
             </dl>
-            <ClassificationDetails key={work.id} work={work} />
 
             {work.javranking && (work.javranking.honors ?? []).length > 0 && (
               <section className="javranking-honors">
@@ -628,10 +605,11 @@ export function WorkDetailView(props: {
             </div>
           </section>
 
+          <ClassificationDetails key={work.id} work={work} />
           <section className="work-page-section sample-gallery">
             <h2 id="work-samples" tabIndex={-1}>片段图片 {(work.sample_urls ?? []).length > 0 ? `(${(work.sample_urls ?? []).length})` : ""}</h2>
             {(work.sample_urls ?? []).length === 0 ? (
-              <p className="muted">暂无样本帧。可点上方「生成样本帧」尝试抓取。</p>
+              <p className="muted">暂无样本帧。可在「管理」中生成样本帧。</p>
             ) : (
               <div className="sample-grid work-page-sample-grid">
                 {(work.sample_urls ?? []).map((url, index) => (

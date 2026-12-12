@@ -3,15 +3,19 @@ import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { copyToClipboard } from "../lib/clipboard";
 import { mediaUrl } from "../lib/mediaUrl";
 import type { Work } from "../model";
-import { StatusBadges } from "./StatusBadges";
+import { ActionMenu } from "./ActionMenu";
+import { Icon } from "./Icon";
+import { playbackTime, type WorkPosition } from "./playbackProgress";
 
 type Props = {
   work: Work;
   actions?: ReactNode;
+  position?: WorkPosition;
   selected?: boolean;
   busy?: string | null;
   /** Client search match score (0–100); shown when searching. */
   matchScore?: number;
+  onPlay?: () => void;
   onSelect: (workId: string) => void;
   onRefresh?: (work: Work) => void;
   onToggleWant?: (work: Work) => void;
@@ -30,9 +34,11 @@ function matchRankLabel(score: number): string {
 export const WorkCard = memo(function WorkCard({
   work,
   actions,
+  position,
   selected,
   busy,
   matchScore,
+  onPlay,
   onSelect,
   onRefresh,
   onToggleWant,
@@ -57,17 +63,8 @@ export const WorkCard = memo(function WorkCard({
   }
   return (
     <article
-      className={selected ? "work selected" : "work"}
+      className={selected ? "work work-tile selected" : "work work-tile"}
       onClick={() => onSelect(work.id)}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return;
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onSelect(work.id);
-        }
-      }}
-      role="button"
-      tabIndex={0}
     >
       <div className="poster">
         {thumb ? (
@@ -75,12 +72,23 @@ export const WorkCard = memo(function WorkCard({
         ) : (
           <div className="poster-fallback" aria-hidden />
         )}
-        <div className="poster-badges">
-          <StatusBadges
-            wantList={work.want_list}
-            hasLocalMedia={work.has_local_media}
-          />
+        {onPlay && <button type="button" className="poster-play" aria-label={`从《${work.title}》开始刷片`}
+          title="从这部开始刷片" onClick={event => { event.stopPropagation(); onPlay(); }}>
+          <Icon name="play" size={20} filled /></button>}
+        {onToggleWant && <button type="button" className="poster-want" aria-pressed={work.want_list}
+          title={work.want_list ? "取消想看" : "想看"} disabled={busy === `want-${work.id}`}
+          onClick={event => { event.stopPropagation(); onToggleWant(work); }}>
+          <Icon name="book" size={17} filled={work.want_list} />
+          <span className="visually-hidden">{work.want_list ? "取消想看" : "想看"}</span>
+        </button>}
+        <div className="poster-facts">
+          {work.has_local_media && <span className="file-indicator" title="有关联文件"><Icon name="folder" size={14} />有文件</span>}
+          {position ? <span className="viewed-time"><Icon name="play" filled size={12} />已看 {playbackTime(position.seconds)}</span>
+            : work.runtime_seconds && work.runtime_seconds > 0 ? <span>{playbackTime(work.runtime_seconds)}</span> : null}
         </div>
+        {position?.fraction != null && <div className="watched-track" aria-hidden="true">
+          <div style={{ width: position.fraction * 100 + "%" }} />
+        </div>}
         {work.javranking_rank != null && (
           <span
             className="rank-badge cover-rank-badge"
@@ -100,25 +108,19 @@ export const WorkCard = memo(function WorkCard({
         )}
       </div>
       <div className="work-body">
+        {(actions || (work.primary_code && onRefresh)) && <ActionMenu label={`管理 ${work.primary_code || work.title}`}>
+          {onPlay && <button type="button" onClick={onPlay}>从这部开始刷片</button>}
+          {actions}
+          {work.primary_code && onRefresh && <button type="button" disabled={busy === `work-${work.id}`}
+            onClick={() => onRefresh(work)}>刷新元数据</button>}
+        </ActionMenu>}
         <div className="work-code-row">
             {work.primary_code && (
-              <span
-                className={copied ? "work-code code-chip-copyable is-copied" : "work-code code-chip-copyable"}
-                title="点击复制番号"
-                role="button"
-                tabIndex={0}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  handleCopyCode();
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    handleCopyCode();
-                  }
-                }}
-              >{copied ? `${work.primary_code} ✓` : work.primary_code}</span>
+              <button type="button" className={copied ? "work-code is-copied" : "work-code"}
+                title={`复制番号 ${work.primary_code}`}
+                onClick={event => { event.stopPropagation(); handleCopyCode(); }}>
+                {copied ? `${work.primary_code} ✓` : work.primary_code}
+              </button>
             )}
             {work.rating_value != null && (
               <span className="work-score" title={work.rating_source ?? undefined}>
@@ -132,90 +134,38 @@ export const WorkCard = memo(function WorkCard({
               </span>
             )}
         </div>
-        <h2>{work.title}</h2>
+        <h2><button type="button" className="work-title" title={work.title}>{work.title}</button></h2>
         {work.original_title && work.original_title !== work.title && (
           <p className="original-title">原文：{work.original_title}</p>
         )}
-        <p className="work-meta-line">
-          {work.studio ? (
-            onFilterStudio ? (
-              <button
-                type="button"
-                className="meta-link-chip"
-                title={`按片商「${work.studio}」筛选`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onFilterStudio(work.studio!);
-                }}
-              >{work.studio}</button>
-            ) : work.studio
-          ) : null}
-          {work.studio && work.release_date ? " · " : null}
-          {work.release_date ?? null}
-        </p>
-        <div className="tags">
-          {(work.actor_entities.length > 0
-            ? work.actor_entities.slice(0, 4).map((actor) => (
-              onFilterCast ? (
+        <div className="work-byline">
+          <p className="work-meta-line">
+            {work.studio ? (
+              onFilterStudio ? (
                 <button
-                  key={actor.id}
                   type="button"
                   className="meta-link-chip"
-                  title={`按演员「${actor.name}」筛选`}
+                  title={`按片商「${work.studio}」筛选`}
                   onClick={(event) => {
                     event.stopPropagation();
-                    onFilterCast(actor.name);
+                    onFilterStudio(work.studio!);
                   }}
-                >{actor.name}</button>
-              ) : (
-                <span key={actor.id}>{actor.name}</span>
-              )
-            ))
-            : work.actors.slice(0, 4).map((name) => (
-              onFilterCast ? (
-                <button
-                  key={name}
-                  type="button"
-                  className="meta-link-chip"
-                  title={`按演员「${name}」筛选`}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onFilterCast(name);
-                  }}
-                >{name}</button>
-              ) : (
-                <span key={name}>{name}</span>
-              )
-            )))}
-        </div>
-        <div className="work-card-actions" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
-          {actions}
-          {onToggleWant && (
-            <button
-              type="button"
-              className="ghost work-refresh"
-              disabled={busy === `want-${work.id}`}
-              onClick={(event) => {
-                event.stopPropagation();
-                onToggleWant(work);
-              }}
-            >
-              {work.want_list ? "取消想看" : "想看"}
-            </button>
-          )}
-          {work.primary_code && onRefresh && (
-            <button
-              type="button"
-              className="secondary work-refresh"
-              disabled={busy === `work-${work.id}`}
-              onClick={(event) => {
-                event.stopPropagation();
-                onRefresh(work);
-              }}
-            >
-              刷新元数据
-            </button>
-          )}
+                >{work.studio}</button>
+              ) : work.studio
+            ) : null}
+            {work.release_date && <time dateTime={work.release_date} title={work.release_date}>
+              {work.studio ? " · " : null}
+              <span className="release-full">{work.release_date}</span>
+              <span className="release-short">{work.release_date.slice(0, 4)}</span>
+            </time>}
+          </p>
+          <div className="tags">
+            {(work.actor_entities.length ? work.actor_entities : work.actors.map(name => ({ id: name, name })))
+              .slice(0, 4).map(({ id, name }) => onFilterCast ? (
+                <button key={id} type="button" className="meta-link-chip" title={`按演员「${name}」筛选`}
+                  onClick={event => { event.stopPropagation(); onFilterCast(name); }}>{name}</button>
+              ) : <span key={id}>{name}</span>)}
+          </div>
         </div>
       </div>
     </article>
