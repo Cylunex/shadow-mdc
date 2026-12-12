@@ -84,6 +84,7 @@ class RecoveryCheckpoint:
     attempts: list[RecoveryAttempt] = field(default_factory=list)
     current_hash: str = ""
     action: Action = ""
+    switch_queued_at: str | None = None
     next_hash: str | None = None
     next_magnet_id: str | None = None
     next_url: str | None = None
@@ -119,6 +120,7 @@ class RecoveryCheckpoint:
             attempts=attempts,
             current_hash=str(raw.get("current_hash") or "").upper(),
             action=action,
+            switch_queued_at=_opt_str(raw.get("switch_queued_at")),
             next_hash=_opt_str(raw.get("next_hash")),
             next_magnet_id=_opt_str(raw.get("next_magnet_id")),
             next_url=_opt_str(raw.get("next_url")),
@@ -202,6 +204,14 @@ def load_recovery(task: PanOfflineTask) -> RecoveryCheckpoint:
     if isinstance(raw, dict) and raw:
         state = RecoveryCheckpoint.from_dict(raw)
         if state.current_hash:
+            # Legacy failed rows can keep an unstarted automatic switch indefinitely.
+            # Leave their history intact and allow an explicit retry with fresh candidates.
+            if (
+                task.status == "failed" and state.action == "switch"
+                and not (state.manual or state.removal_started or state.switch_queued_at)
+            ):
+                state.action = ""
+                state.next_hash = state.next_magnet_id = state.next_url = None
             return state
     return seed_recovery(
         info_hash=task.info_hash,
@@ -323,6 +333,7 @@ def begin_switch(
         return state
     digest = (next_magnet.info_hash or "").strip().upper()
     state.action = "switch"
+    state.switch_queued_at = now_iso()
     state.reason = reason
     state.next_hash = digest
     state.next_magnet_id = next_magnet.id
@@ -356,6 +367,7 @@ def after_removal_for_switch(state: RecoveryCheckpoint) -> RecoveryCheckpoint:
     """Predecessor gone: promote to submit of the queued next magnet."""
 
     state.action = "submit"
+    state.switch_queued_at = None
     state.removal_started = False
     state.submission_started = False
     return state

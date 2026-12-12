@@ -9,7 +9,7 @@ from typing import Any
 from weakref import WeakValueDictionary
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from ..db.models import PanOfflineTask
 from ..db.repository import Database, Repository
@@ -196,13 +196,22 @@ class OfflineRecoveryController:
 
         with self._database.session() as session:
             checkpoint = PanOfflineTask.recovery_json
+            action = checkpoint["action"].as_string()
             task_id = session.scalar(
                 select(PanOfflineTask.id)
                 .where(
                     PanOfflineTask.status.in_(("running", "failed")),
                     func.coalesce(PanOfflineTask.backend, "115_open") == backend,
                     checkpoint["current_hash"].as_string() != "",
-                    checkpoint["action"].as_string().in_(("cancel", "switch", "submit")),
+                    action.in_(("cancel", "switch", "submit")),
+                    # Match load_recovery before LIMIT so old switches cannot starve real work.
+                    or_(
+                        PanOfflineTask.status == "running",
+                        action != "switch",
+                        checkpoint["manual"].as_boolean().is_(True),
+                        checkpoint["removal_started"].as_boolean().is_(True),
+                        checkpoint["switch_queued_at"].as_string() != "",
+                    ),
                 )
                 .order_by(PanOfflineTask.created_at.desc())
                 .limit(1)

@@ -18,13 +18,19 @@ import pytest
 from fastapi.testclient import TestClient
 
 from shadow_mdc.api import app
-from shadow_mdc.db.models import PanOfflineTask
+from shadow_mdc.db.models import PanOfflineTask, WorkMagnet
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import ProviderRecord
 from shadow_mdc.enums import ContentFamily, MediaCategory
 from shadow_mdc.services import pan_poller as poller_module
 from shadow_mdc.services.media_server import MediaServerStore
-from shadow_mdc.services.offline_recovery import begin_cancel, seed_recovery
+from shadow_mdc.services.offline_recovery import (
+    SWITCH_REASON_FAILED,
+    begin_cancel,
+    begin_switch,
+    project_offline,
+    seed_recovery,
+)
 from shadow_mdc.services.openlist import (
     build_openlist_d_url,
     code_pattern,
@@ -741,6 +747,53 @@ def _poller(database: Database, pan: PanService, data_dir: Path, http: httpx.Asy
         http=http,
         data_dir=data_dir,
     )
+
+
+@pytest.mark.parametrize("resumable", ["new", "manual", "started", "submit"])
+async def test_idle_poll_skips_unstarted_legacy_auto_switch_without_blocking_recovery(
+    tmp_path: Path, resumable: str,
+) -> None:
+    database, work_id = _database(tmp_path)
+    candidate = WorkMagnet(id="next", info_hash=HASH, uri=MAGNET)
+    with database.session() as session:
+        repo = Repository(session)
+        for key in ("B", "C"):
+            state = begin_switch(
+                seed_recovery(info_hash=key * 40, magnet_id=None, url=None),
+                reason=SWITCH_REASON_FAILED, next_magnet=candidate,
+            )
+            checkpoint = state.to_dict()
+            if key == "C" or resumable != "new":
+                checkpoint.pop("switch_queued_at")
+            if key == "B":
+                checkpoint["manual"] = resumable == "manual"
+                checkpoint["removal_started"] = resumable == "started"
+                if resumable == "submit":
+                    checkpoint["action"] = "submit"
+            row = repo.create_pan_offline_task(
+                work_id=work_id, info_hash=key * 40, directory_id=TARGET, backend="openlist",
+                remote_task_id=key, status="failed", recovery_json=checkpoint,
+            )
+        legacy_id = row.id
+    pan = Mock(spec=PanService)
+    pan.config_store = Mock()
+    pan.config_store.load.return_value.pan_backend = "openlist"
+    pan.backend.return_value = "openlist"
+    pan.status.return_value = {"connected": True}
+    pan.openlist = Mock()
+    cancel = pan.openlist.cancel_offline_task = AsyncMock()
+    submit = pan.submit_offline_url = AsyncMock(return_value={"info_hash": HASH, "remote_task_id": "new"})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(204))) as http:
+        poller = _poller(database, pan, tmp_path, http)
+        assert await poller.poll_once()
+        assert not await poller.recovery.advance_pending("openlist")
+    assert [call.args[0] for call in cancel.await_args_list] == ([] if resumable == "submit" else ["B"])
+    submit.assert_awaited_once()
+    with database.session() as session:
+        legacy = Repository(session).get_pan_offline_task(legacy_id)
+        assert legacy is not None and legacy.recovery_json == checkpoint
+        projection = project_offline(legacy)
+        assert projection.download_state == "failed" and projection.can_switch
 
 
 @pytest.mark.parametrize("backend", ["openlist", "115_open"])
