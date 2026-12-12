@@ -7,8 +7,8 @@ real photo is available, leave ``image_file`` null and let the UI show initials.
 from __future__ import annotations
 
 import hashlib
-import re
 import os
+import re
 import struct
 import unicodedata
 import zlib
@@ -327,7 +327,7 @@ def wikidata_photo(name: str, aliases: list[str]) -> bytes | None:
     return None
 
 
-def _tpdb_image_urls(row: dict) -> list[str]:
+def _tpdb_image_urls(row: dict[str, object]) -> list[str]:
     """Collect candidate HTTPS image URLs from a ThePornDB performer row."""
     urls: list[str] = []
 
@@ -348,7 +348,7 @@ def _tpdb_image_urls(row: dict) -> list[str]:
     return urls
 
 
-def _tpdb_row_names(row: dict) -> set[str]:
+def _tpdb_row_names(row: dict[str, object]) -> set[str]:
     names: set[str] = set()
     for key in ("name", "full_name"):
         value = row.get(key)
@@ -393,6 +393,7 @@ def theporndb_performer_photo(name: str, aliases: list[str], token: str) -> byte
             if camel != cleaned and camel not in queries and _looks_searchable_person_name(camel):
                 queries.append(camel)
     wanted = {normalize_name(item) for item in queries}
+    wanted_collapsed = {collapse_name(name) for name in wanted}
     with httpx.Client(timeout=20.0, follow_redirects=True, headers=headers) as client:
         for query in queries:
             try:
@@ -411,22 +412,24 @@ def theporndb_performer_photo(name: str, aliases: list[str], token: str) -> byte
             rows = payload.get("data") if isinstance(payload, dict) else None
             if not isinstance(rows, list):
                 continue
+            query_norm = normalize_name(query)
+            query_collapsed = collapse_name(query)
             for row in rows:
                 if not isinstance(row, dict):
                     continue
                 row_names = _tpdb_row_names(row)
-                query_norm = normalize_name(query)
                 row_collapsed = {collapse_name(name) for name in row_names}
-                wanted_collapsed = {collapse_name(name) for name in wanted}
-                if not (row_names & wanted) and not (row_collapsed & wanted_collapsed):
-                    # Allow close matches when query is contained in performer name.
-                    if not any(query_norm in row_name or row_name in query_norm for row_name in row_names):
-                        if not any(
-                            collapse_name(query) in item or item in collapse_name(query)
-                            for item in row_collapsed
-                            if len(item) >= 4
-                        ):
-                            continue
+                # Allow close matches when query is contained in performer name.
+                if (
+                    row_names.isdisjoint(wanted)
+                    and row_collapsed.isdisjoint(wanted_collapsed)
+                    and not any(query_norm in name or name in query_norm for name in row_names)
+                    and not any(
+                        query_collapsed in item or item in query_collapsed
+                        for item in row_collapsed if len(item) >= 4
+                    )
+                ):
+                    continue
                 for image_url in _tpdb_image_urls(row):
                     try:
                         image = client.get(image_url)
@@ -516,13 +519,9 @@ def _looks_searchable_person_name(value: str) -> bool:
     latin = sum(1 for ch in cleaned if ("a" <= ch.lower() <= "z"))
     if latin >= 4:
         return True
-    # Allow CJK personal names (2–4 chars) but skip long studio slogans.
+    # Allow CJK personal names (2-4 chars) but skip long studio slogans.
     non_space = [ch for ch in cleaned if not ch.isspace()]
-    if not non_space:
-        return False
-    if all(ord(ch) > 0x2E7F for ch in non_space) and 2 <= len(non_space) <= 4:
-        return True
-    return False
+    return 2 <= len(non_space) <= 4 and all(ord(ch) > 0x2E7F for ch in non_space)
 
 
 def _adult_description(text: str) -> bool:
@@ -685,6 +684,7 @@ def avatar_png(name: str, size: int = 256) -> bytes:
     digest = hashlib.sha256(normalize_name(name).encode("utf-8")).digest()
     img = Image.new("RGB", (size, size))
     pixels = img.load()
+    assert pixels is not None  # A freshly allocated RGB image has a pixel buffer.
     c1 = (28 + digest[0] % 40, 32 + digest[1] % 50, 48 + digest[2] % 70)
     c2 = (90 + digest[3] % 120, 70 + digest[4] % 110, 80 + digest[5] % 120)
     for y in range(size):
@@ -739,6 +739,7 @@ def avatar_png(name: str, size: int = 256) -> bytes:
     text_draw = ImageDraw.Draw(img)
     initials = initials_for(name)
     font_size = 92 if len(initials) == 1 else 68
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont
     try:
         font = ImageFont.truetype(str(FONT_PATH), font_size, index=3)
     except OSError:

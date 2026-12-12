@@ -19,10 +19,10 @@ import sqlite3
 import unicodedata
 import uuid
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Iterable
 
 from shadow_mdc.enums import ContentFamily
 from shadow_mdc.reference_models import catalog_rules
@@ -81,7 +81,7 @@ class CleanupReport:
 
     def to_dict(self) -> dict[str, object]:
         return {
-            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "generated_at": datetime.now(UTC).isoformat(),
             "before_actors": self.before_actors,
             "after_actors": self.after_actors,
             "removed_count": len(self.removed),
@@ -124,12 +124,11 @@ def classify_removal(name: str) -> str | None:
     for suffix in _SUFFIX_SERIES:
         if cleaned.endswith(suffix) and len(cleaned) > len(suffix):
             return "studio_label"
-    for token in _STUDIO_TOKENS:
-        if token in cleaned and cleaned not in KEEP_BORDERLINE:
-            # Avoid wiping real people whose nickname merely contains a token —
-            # require the name to look like a brand (short, or ends with token, or exact known).
-            if cleaned.endswith(token) or cleaned.endswith("传媒") or cleaned.endswith("影业"):
-                return "studio_label"
+    # A token inside a nickname is insufficient. Require a brand-like suffix too.
+    if cleaned not in KEEP_BORDERLINE and any(
+        token in cleaned and cleaned.endswith((token, "传媒", "影业")) for token in _STUDIO_TOKENS
+    ):
+        return "studio_label"
     return None
 
 
@@ -144,7 +143,8 @@ def build_removals(actors: Iterable[NonJavActorProfile | dict[str, object]]) -> 
 
 
 def _load_works_payload(path: Path) -> dict[str, object]:
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+    payload: dict[str, object] = json.loads(path.read_text(encoding="utf-8-sig"))
+    return payload
 
 
 def _save_json(path: Path, payload: dict[str, object]) -> None:
@@ -425,11 +425,13 @@ def _scan_leftover_suspects(actors: Iterable[NonJavActorProfile]) -> list[str]:
         if any(token in name for token in ("探花", "约炮", "探店", "杏吧", "传媒", "制片")):
             suspects.append(name)
             continue
-        if "studio" in bio or "平台" in (actor.biography or ""):
-            if any(g in actor.groups for g in ("madou", "tanhua", "91-tanhua", "91-studio")):
-                # already kept people may have these groups; only flag if name looks brand-like
-                if name.endswith(("厂", "传媒", "影业", "社区")):
-                    suspects.append(name)
+        # Shared groups alone cannot distinguish a person from a studio.
+        if (
+            ("studio" in bio or "平台" in bio)
+            and any(g in actor.groups for g in ("madou", "tanhua", "91-tanhua", "91-studio"))
+            and name.endswith(("厂", "传媒", "影业", "社区"))
+        ):
+            suspects.append(name)
     return sorted(set(suspects))
 
 

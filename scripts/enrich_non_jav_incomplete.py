@@ -12,7 +12,7 @@ Example::
     PYTHONPATH=src .venv/bin/python scripts/enrich_non_jav_incomplete.py --dry-run --limit 20
     PYTHONPATH=src .venv/bin/python scripts/enrich_non_jav_incomplete.py --limit 200
     PYTHONPATH=src .venv/bin/python scripts/enrich_non_jav_incomplete.py --family western --limit 120
-    PYTHONPATH=src .venv/bin/python scripts/enrich_non_jav_incomplete.py --studio-contains "Model Media" --limit 80
+    PYTHONPATH=src .venv/bin/python scripts/enrich_non_jav_incomplete.py --studio-contains "Model Media"
     PYTHONPATH=src .venv/bin/python scripts/enrich_non_jav_incomplete.py --sync-nas
 """
 
@@ -25,18 +25,20 @@ import os
 import re
 import subprocess
 import sys
+import time
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
+from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
+from pydantic import HttpUrl
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from shadow_mdc.config import Settings
 from shadow_mdc.db.models import Work
@@ -53,8 +55,10 @@ from shadow_mdc.services.translation import (
     build_translation_backends,
 )
 
+ROOT = Path(__file__).resolve().parents[1]
+
 try:
-    from actor_avatars import theporndb_token_from_env  # type: ignore
+    from actor_avatars import theporndb_token_from_env
 except ImportError:  # pragma: no cover
     sys.path.insert(0, str(ROOT / "scripts"))
     from actor_avatars import theporndb_token_from_env
@@ -133,7 +137,7 @@ def extract_creator_handle(*parts: str | None) -> str | None:
     return None
 
 
-def resolve_tpdb_sites(work: Work) -> list[str]:
+def resolve_tpdb_sites(work: Work | _WorkSnapshot) -> list[str]:
     """Best-effort TPDB site short_names for a work (may be empty)."""
 
     sites: list[str] = []
@@ -199,20 +203,15 @@ def plot_is_meaningful(work: Work) -> bool:
     title = (work.title or "").strip()
     if not title:
         return True
-    if collapse_key(plot) == collapse_key(title):
-        return False
-    # Truncated title dump used as plot (common for early SWAG seeds).
-    if len(plot) < 80 and collapse_key(plot) in collapse_key(title):
-        return False
     if len(plot) < 24:
         return False
-    return True
+    plot_key, title_key = collapse_key(plot), collapse_key(title)
+    # Reject a title or a truncated prefix used as the plot.
+    return plot_key != title_key and (len(plot) >= 80 or plot_key not in title_key)
 
 
-def with_sqlite_retry(operation, *, attempts: int = 8, base_delay: float = 0.4):
+def with_sqlite_retry[T](operation: Callable[[], T], *, attempts: int = 8, base_delay: float = 0.4) -> T:
     """Retry a callable when SQLite reports a lock (parallel JAV enrich)."""
-
-    import time
 
     last_exc: BaseException | None = None
     for attempt in range(max(1, attempts)):
@@ -227,6 +226,17 @@ def with_sqlite_retry(operation, *, attempts: int = 8, base_delay: float = 0.4):
     assert last_exc is not None
     raise last_exc
 
+
+@dataclass(frozen=True, slots=True)
+class _WorkSnapshot:
+    id: str
+    title: str
+    primary_code: str | None
+    family: str
+    category: str
+    studio: str | None
+    actors: tuple[str, ...]
+    gaps: list[str]
 
 
 @dataclass
@@ -255,7 +265,7 @@ def collapse_key(value: str) -> str:
 
 
 def has_cjk(value: str | None) -> bool:
-    return bool(value) and any("\u4e00" <= ch <= "\u9fff" for ch in value)
+    return value is not None and any("\u4e00" <= ch <= "\u9fff" for ch in value)
 
 
 def field_gaps(work: Work) -> list[str]:
@@ -344,7 +354,7 @@ def _parse_date(raw: object) -> date | None:
         return None
 
 
-def _score_candidate(work: Work, row: dict[str, Any]) -> float:
+def _score_candidate(work: Work | _WorkSnapshot, row: dict[str, Any]) -> float:
     """Conservative match score; require >= 2.5 to accept."""
 
     score = 0.0
@@ -389,12 +399,13 @@ def _score_candidate(work: Work, row: dict[str, Any]) -> float:
         score += 1.5
 
     studio = (work.studio or "").strip()
-    site = row.get("site") if isinstance(row.get("site"), dict) else {}
+    raw_site = row.get("site")
+    site = raw_site if isinstance(raw_site, dict) else {}
     site_name = str(site.get("name") or "")
-    if studio and site_name and collapse_key(studio) in collapse_key(site_name):
-        score += 0.75
-    elif studio and site_name and collapse_key(site_name) in collapse_key(studio):
-        score += 0.75
+    if studio and site_name:
+        studio_key, site_key = collapse_key(studio), collapse_key(site_name)
+        if studio_key in site_key or site_key in studio_key:
+            score += 0.75
 
     expected_sites = set(resolve_tpdb_sites(work))
     site_short = str(site.get("short_name") or "").casefold()
@@ -402,33 +413,30 @@ def _score_candidate(work: Work, row: dict[str, Any]) -> float:
         score += 1.25
 
     # Exact scene-code hit in title/sku
-    for code in extract_scene_codes(work.primary_code, work.title):
-        blob = collapse_key(
-            " ".join(
-                str(x)
-                for x in (title, row.get("sku"), row.get("external_id"), row.get("title"))
-                if x
-            )
-        )
-        if collapse_key(code) and collapse_key(code) in blob:
+    codes = extract_scene_codes(work.primary_code, work.title)
+    if codes:
+        parts = (title, row.get("sku"), row.get("external_id"), row.get("title"))
+        blob = collapse_key(" ".join(str(x) for x in parts if x))
+        if any((key := collapse_key(code)) and key in blob for code in codes):
             score += 2.0
-            break
 
     return score
 
 
-def build_search_queries(work: Work) -> list[str]:
+def build_search_queries(work: Work | _WorkSnapshot) -> list[str]:
     queries: list[str] = []
     for code in extract_scene_codes(work.primary_code, work.title):
         queries.append(code)
     code = (work.primary_code or "").strip()
-    if code and code.upper() not in {"N/A", "NA", "NONE"} and len(code) >= 3:
-        # Skip Mongo-ish seed ids; prefer human codes.
-        if not re.fullmatch(r"[0-9a-f]{16,}", code.casefold()):
-            queries.append(code)
+    # Skip Mongo-style seed ids.
+    if (
+        len(code) >= 3 and code.upper() not in {"N/A", "NA", "NONE"}
+        and not re.fullmatch(r"[0-9a-f]{16,}", code.casefold())
+    ):
+        queries.append(code)
     title = (work.title or "").strip()
     # Strip trailing "| Swag @handle video" noise for cleaner TPDB search.
-    title_clean = re.sub(r"\s*[|｜].*$", "", title).strip()
+    title_clean = re.sub(r"\s*[|\uff5c].*$", "", title).strip()
     title_clean = re.sub(r"\s*\|?\s*Swag\s*@\S+.*$", "", title_clean, flags=re.I).strip()
     actors = [a for a in (work.actors or []) if a and classify_non_jav_actor_rejection(a) is None]
     if title_clean and actors:
@@ -467,8 +475,9 @@ def scene_to_record(row: dict[str, Any], *, family: ContentFamily, category: Med
     actors = tuple(_performer_names(row))
     tags = tuple(_scene_tags(row))
     image = _scene_image_url(row)
-    artwork = (Artwork(url=image, kind="poster"),) if image else ()
-    site = row.get("site") if isinstance(row.get("site"), dict) else {}
+    artwork = (Artwork(url=HttpUrl(image), kind="poster"),) if image else ()
+    raw_site = row.get("site")
+    site = raw_site if isinstance(raw_site, dict) else {}
     studio = str(site.get("name") or "").strip() or None
     rating = row.get("rating")
     rating_value = float(rating) if isinstance(rating, (int, float)) else None
@@ -513,7 +522,7 @@ class TpdbClient:
     async def search(
         self, query: str, *, per_page: int = 5, site: str | None = None
     ) -> list[dict[str, Any]]:
-        params: dict[str, object] = {"q": query, "per_page": per_page}
+        params: dict[str, str | int] = {"q": query, "per_page": per_page}
         if site:
             params["site"] = site
         try:
@@ -537,7 +546,8 @@ class TpdbClient:
             # TPDB returns unrelated popular scenes for unknown site slugs —
             # only keep rows whose site.short_name matches the requested site.
             if site:
-                row_site = row.get("site") if isinstance(row.get("site"), dict) else {}
+                raw_site = row.get("site")
+                row_site = raw_site if isinstance(raw_site, dict) else {}
                 actual = str(row_site.get("short_name") or "").casefold()
                 if actual != site.casefold():
                     continue
@@ -567,7 +577,9 @@ class TpdbClient:
         return data
 
 
-async def find_best_scene(tpdb: TpdbClient, work: Work) -> tuple[dict[str, Any] | None, float]:
+async def find_best_scene(
+    tpdb: TpdbClient, work: Work | _WorkSnapshot
+) -> tuple[dict[str, Any] | None, float]:
     best: dict[str, Any] | None = None
     best_score = 0.0
     sites = resolve_tpdb_sites(work)
@@ -654,20 +666,19 @@ def looks_like_placeholder_work(work: Work) -> bool:
     code = (work.primary_code or "").strip().upper()
     if any(marker in title for marker in _PLACEHOLDER_TITLE_MARKERS):
         return True
-    if code.endswith(("-01", "-02")) and any(
-        code.startswith(p) for p in ("TH-", "XK-", "MD-BRAND", "TM-", "MD-", "MDX-", "SWAG-CN")
+    if (
+        code.endswith(("-01", "-02"))
+        and code.startswith(("TH-", "XK-", "MD-BRAND", "TM-", "MD-", "MDX-", "SWAG-CN"))
+        and (
+            any(marker in title for marker in ("精选", "主题", "华语创作者"))
+            or re.fullmatch(r"(?:MD|MDX|SWAG-CN|TH|XK|TM)-[A-Z0-9]+-0[12]", code)
+        )
     ):
-        # Brand / actor "精选" seed rows (MD-SUCHANG-01, SWAG-CN-01…).
-        if any(marker in title for marker in ("精选", "主题", "华语创作者")) or re.fullmatch(
-            r"(?:MD|MDX|SWAG-CN|TH|XK|TM)-[A-Z0-9]+-0[12]", code
-        ):
-            return True
-    if code.endswith("-01") and any(code.startswith(p) for p in ("TH-", "XK-", "MD-BRAND", "TM-")):
+        return True
+    if code.endswith("-01") and code.startswith(("TH-", "XK-", "MD-BRAND", "TM-")):
         return True
     # Geographic 探花 channel placeholders without a concrete person
-    if "探花" in title and not work.actors:
-        return True
-    return False
+    return "探花" in title and not work.actors
 
 
 def list_incomplete_non_jav(
@@ -783,7 +794,7 @@ async def _run(arguments: argparse.Namespace) -> int:
     )
 
     try:
-        def _load_targets():
+        def _load_targets() -> list[Work]:
             with database.session() as session:
                 return list_incomplete_non_jav(
                     Repository(session),
@@ -803,89 +814,70 @@ async def _run(arguments: argparse.Namespace) -> int:
             stats.scanned += 1
             try:
                 # Phase 1: short read — detach work fields before any HTTP.
-                def _read():
+                def _read(work_id: str = work_stub.id) -> _WorkSnapshot | None:
                     with database.session() as session:
-                        work = Repository(session).get_work(work_stub.id)
+                        work = Repository(session).get_work(work_id)
                         if work is None:
                             return None
-                        # expire-safe snapshot
-                        return {
-                            "id": work.id,
-                            "title": work.title,
-                            "primary_code": work.primary_code,
-                            "family": work.family,
-                            "category": work.category,
-                            "studio": work.studio,
-                            "actors": list(work.actors or []),
-                            "tags": list(work.tags or []),
-                            "plot": work.plot,
-                            "original_plot": getattr(work, "original_plot", None),
-                            "release_date": work.release_date,
-                            "rating_value": work.rating_value,
-                            "artwork": list(work.artwork or []) if isinstance(work.artwork, list) else [],
-                            "field_sources": dict(work.field_sources or {}),
-                            "gaps": field_gaps(work),
-                        }
+                        return _WorkSnapshot(
+                            id=work.id,
+                            title=work.title,
+                            primary_code=work.primary_code,
+                            family=work.family,
+                            category=work.category,
+                            studio=work.studio,
+                            actors=tuple(work.actors or ()),
+                            gaps=field_gaps(work),
+                        )
 
                 snap = with_sqlite_retry(_read)
                 if snap is None:
                     continue
-                gaps_before = snap["gaps"]
+                snapshot_id = snap.id
+                gaps_before = snap.gaps
                 if not gaps_before:
                     stats.skipped_complete += 1
                     continue
-                work_view = SimpleNamespace(
-                    id=snap["id"],
-                    title=snap["title"],
-                    primary_code=snap["primary_code"],
-                    family=snap["family"],
-                    category=snap["category"],
-                    studio=snap["studio"],
-                    actors=snap["actors"],
-                    tags=snap["tags"],
-                    plot=snap["plot"],
-                    original_plot=snap["original_plot"],
-                    release_date=snap["release_date"],
-                    rating_value=snap["rating_value"],
-                    artwork=snap["artwork"],
-                    field_sources=snap["field_sources"],
-                )
 
                 # Phase 2: network outside any DB session.
-                scene, score = await find_best_scene(tpdb, work_view)  # type: ignore[arg-type]
+                scene, score = await find_best_scene(tpdb, snap)
                 if arguments.dry_run:
                     if scene is None:
                         stats.skipped_no_match += 1
-                        print(f"[dry] {(snap['title'] or '')[:50]!r} gaps={gaps_before} no_match score={score:.2f}")
+                        print(f"[dry] {snap.title[:50]!r} gaps={gaps_before} no_match score={score:.2f}")
                     else:
                         stats.matched += 1
                         print(
-                            f"[dry] {(snap['title'] or '')[:50]!r} gaps={gaps_before} "
+                            f"[dry] {(snap.title or '')[:50]!r} gaps={gaps_before} "
                             f"match={scene.get('title')!r} score={score:.2f}"
                         )
                     continue
                 if scene is None:
                     stats.skipped_no_match += 1
-                    print(f"[skip] {snap['primary_code'] or (snap['title'] or '')[:40]!r} no_match score={score:.2f}")
+                    print(f"[skip] {snap.primary_code or snap.title[:40]!r} no_match score={score:.2f}")
                     continue
 
                 family = (
-                    ContentFamily(snap["family"])
-                    if snap["family"] in ContentFamily._value2member_map_
+                    ContentFamily(snap.family)
+                    if snap.family in ContentFamily._value2member_map_
                     else ContentFamily.WESTERN
                 )
                 category = (
-                    MediaCategory(snap["category"])
-                    if snap["category"] in MediaCategory._value2member_map_
+                    MediaCategory(snap.category)
+                    if snap.category in MediaCategory._value2member_map_
                     else MediaCategory.EUROPE
                 )
                 record = scene_to_record(scene, family=family, category=category)
 
                 # Phase 3: short write transaction only.
-                def _write():
+                def _write(
+                    work_id: str = snapshot_id,
+                    record: ProviderRecord = record,
+                    gaps_before: list[str] = gaps_before,
+                ) -> tuple[Work | None, list[str], list[str]]:
                     with database.session() as session:
                         repo = Repository(session)
-                        updated = repo.get_work(snap["id"])
+                        updated = repo.get_work(work_id)
                         if updated is None:
                             return None, gaps_before, gaps_before
                         gaps_now = field_gaps(updated)
@@ -907,7 +899,9 @@ async def _run(arguments: argparse.Namespace) -> int:
                             sources = dict(updated.field_sources or {})
                             sources["release_date"] = "theporndb"
                             updated.field_sources = sources
-                        if updated.rating_value is None and record.rating is not None and float(record.rating) > 0:
+                        if (
+                            updated.rating_value is None and record.rating is not None and record.rating > 0
+                        ):
                             updated.rating_value = float(record.rating)
                             updated.rating_max = float(record.rating_max) if record.rating_max else 5.0
                             updated.rating_source = "theporndb"
@@ -916,41 +910,42 @@ async def _run(arguments: argparse.Namespace) -> int:
                             updated.field_sources = sources
                         if (not updated.artwork) and record.artwork:
                             updated.artwork = [
-                                {"url": item.url, "kind": item.kind, "source": "theporndb"}
+                                {"url": str(item.url), "kind": item.kind, "source": "theporndb"}
                                 for item in record.artwork
                                 if item.url
                             ]
                             sources = dict(updated.field_sources or {})
                             sources["artwork"] = "theporndb"
                             updated.field_sources = sources
-                        try:
-                            repo._add_record_identities(updated, record)
-                        except Exception:
-                            pass
+                        repo._add_record_identities(updated, record)
                         repo._session.flush()
                         updated = repo.get_work(updated.id) or updated
                         return updated, gaps_now, field_gaps(updated)
 
-                updated, gaps_meta_before, gaps_after_meta = with_sqlite_retry(_write, attempts=10, base_delay=0.5)
+                updated, gaps_meta_before, gaps_after_meta = with_sqlite_retry(
+                    _write, attempts=10, base_delay=0.5
+                )
                 if updated is None:
                     continue
                 stats.matched += 1
                 for name in ("plot", "actors", "release_date", "tags", "cover", "rating"):
-                    if name in gaps_before and name not in gaps_after_meta:
+                    if name in gaps_meta_before and name not in gaps_after_meta:
                         stats.filled[name] += 1
 
                 # Phase 4: optional artwork/translate in their own short sessions.
                 if not arguments.no_posters and updated.artwork:
-                    art_result, local_paths = await ArtworkStore(
+                    _, local_paths = await ArtworkStore(
                         settings.data_dir / "artwork",
                         client,
                         max_bytes=settings.artwork_max_bytes,
                     ).acquire(updated)
 
-                    def _art_write():
+                    def _art_write(
+                        work_id: str = snapshot_id, local_paths: dict[str, str] = local_paths,
+                    ) -> Work | None:
                         with database.session() as session:
                             repo = Repository(session)
-                            current = repo.get_work(updated.id)
+                            current = repo.get_work(work_id)
                             if current is None or not local_paths:
                                 return current
                             repo.update_artwork_local_paths(current, local_paths)
@@ -964,31 +959,26 @@ async def _run(arguments: argparse.Namespace) -> int:
                     and ("title_cn" in gaps_before or "plot" in gaps_before)
                 ):
                     try:
-                        def _translate():
-                            with database.session() as session:
-                                repo = Repository(session)
-                                current = repo.get_work(updated.id)
-                                if current is None:
-                                    return None
-                                return current, repo
-
-                        pair = with_sqlite_retry(_translate)
-                        if pair is not None:
-                            current, repo = pair
+                        # Keep the ORM object attached through refresh and commit.
+                        # The translator commits before waiting for external I/O.
+                        with database.session() as session:
+                            repo = Repository(session)
+                            current = with_sqlite_retry(partial(repo.get_work, snapshot_id))
+                            if current is None:
+                                continue
                             result = await asyncio.wait_for(
                                 translator.translate_work(repo, current), timeout=25.0
                             )
-                            if result.status == "translated":
-                                stats.filled["translated"] += 1
-                            # session closes after translate_work may have written via repo
+                        if result.status == "translated":
+                            stats.filled["translated"] += 1
                     except TimeoutError:
                         print(f"[warn] translate timeout {updated.id}", flush=True)
                     except Exception as exc:
                         print(f"[warn] translate {updated.id}: {type(exc).__name__}: {exc}", flush=True)
 
-                    def _reload():
+                    def _reload(work_id: str = snapshot_id) -> Work | None:
                         with database.session() as session:
-                            return Repository(session).get_work(updated.id)
+                            return Repository(session).get_work(work_id)
 
                     updated = with_sqlite_retry(_reload) or updated
 

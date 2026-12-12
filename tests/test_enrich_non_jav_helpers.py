@@ -1,13 +1,25 @@
 from __future__ import annotations
 
+import argparse
 import sys
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+import httpx
+import pytest
+from PIL import Image
 
-from enrich_non_jav_incomplete import (  # noqa: E402
+from shadow_mdc.config import Settings
+from shadow_mdc.db.models import Work
+from shadow_mdc.db.repository import Database
+from shadow_mdc.services.translation import TranslationCache
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+import enrich_non_jav_incomplete as enrich
+from enrich_non_jav_incomplete import (
     build_search_queries,
     extract_creator_handle,
     extract_scene_codes,
@@ -106,4 +118,58 @@ def test_extract_creator_handle_and_known_map() -> None:
 def test_madou_code_prefix_routes_to_modelmediaasia() -> None:
     work = SimpleNamespace(studio="", title="Sales", primary_code="MD-0265", actors=[])
     assert "modelmediaasia" in resolve_tpdb_sites(work)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_enrichment_persists_cached_translations_and_poster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings.model_construct(
+        data_dir=tmp_path, database_url=f"sqlite:///{tmp_path / 'works.db'}",
+        translation_enabled=True, translation_plot=True,
+    )
+    monkeypatch.setattr(enrich, "Settings", lambda: settings)
+    monkeypatch.delenv("SHADOW_MDC_SYNC_NAS", raising=False)
+    monkeypatch.setattr(enrich, "_maybe_sync_nas", lambda **kwargs: pytest.fail("unexpected sync"))
+    database = Database(settings.database_url)
+    database.initialize()
+    title = "A coastal walk"
+    plot = "A traveler follows a quiet coastal trail to a lighthouse."
+    with database.session() as session:
+        session.add(Work(id="scene", title=title, family="western"))
+    cache = TranslationCache(tmp_path / "translations.db")
+    cache.put(title, settings.translation_target_language, "title", "海边漫步")
+    cache.put(plot, settings.translation_target_language, "plot", "旅人沿着海岸小径走向灯塔。")
+
+    url = "https://example.com/poster.png"
+    scene = {"id": "scene", "title": title, "description": plot, "poster": url}
+    monkeypatch.setattr(enrich, "find_best_scene", AsyncMock(return_value=(scene, 1.0)))
+    poster = BytesIO()
+    Image.new("RGB", (16, 24), "blue").save(poster, "PNG")
+
+    def serve_poster(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == url
+        return httpx.Response(200, headers={"Content-Type": "image/png"}, content=poster.getvalue())
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(serve_poster), trust_env=False)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    args = argparse.Namespace(
+        data_dir=tmp_path, database_url=settings.database_url, proxy=None, token="REPLACE_TEST",
+        limit=1, family=None, studio_contains=None, dry_run=False, no_posters=False,
+        no_translate=False, delay=0, sync_nas=False,
+    )
+    assert await enrich._run(args) == 0
+
+    # The translator can report success on a detached object without saving it.
+    with database.session() as session:
+        saved = session.get(Work, "scene")
+        assert saved is not None
+        [image] = saved.artwork
+        assert image["url"] == url
+        local_poster = tmp_path / "artwork" / saved.id / "poster.png"
+        assert image["local_path"] == str(local_poster)
+        assert local_poster.read_bytes() == poster.getvalue()
+        assert (saved.title, saved.original_title) == ("海边漫步", title)
+        assert (saved.plot, saved.original_plot) == ("旅人沿着海岸小径走向灯塔。", plot)
+        assert saved.field_sources["title"] == saved.field_sources["plot"] == "translation:google"
 
