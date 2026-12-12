@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { api, appUrl } from "../api";
-import { appendCatalogItems, queryCatalog, type CatalogCard as Card, type CatalogPage } from "../lib/catalogQuery";
+import { appendCatalogItems, InvalidCatalogCursor, queryCatalog, type CatalogCard as Card, type CatalogPage } from "../lib/catalogQuery";
 import { applyCatalogFiltersToUrl, EMPTY_CATALOG_FILTERS, filtersSchema, metadataGapNames, readCatalogFilters, type Filters } from "../lib/catalogFilters";
 import {
   CatalogPeopleEditor, PersonPicker, catalogRequest,
@@ -64,8 +64,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
   const [total, setTotal] = useState(0);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const [workError, setWorkError] = useState("");
-  const [appendFailed, setAppendFailed] = useState(false);
+  const [workError, setWorkError] = useState<{ message: string; retry: "first" | "more" | "restart" } | null>(null);
   const [facetError, setFacetError] = useState("");
   const [showFilters, setShowFilters] = useState(false);
   const [showTags, setShowTags] = useState(false);
@@ -199,11 +198,11 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
     const controller = new AbortController();
     workRequest.current = controller;
     const { signal } = controller;
-    setWorkError(""); setAppendFailed(false);
+    setWorkError(null);
     let snapshot: {
       scope: string; rows: Card[]; cursor: string | null; total: number; scroll: number; at: number;
     } | null = null;
-    if ((filters === initialFilters.current || !loadedFilters.current) && !filters.missing_metadata) {
+    if (!workRetry && (filters === initialFilters.current || !loadedFilters.current) && !filters.missing_metadata) {
       try { snapshot = JSON.parse(sessionStorage.getItem("mdc:catalog-return") ?? "null"); } catch { /* Optional cache. */ }
     }
     if (snapshot && Array.isArray(snapshot.rows) && Date.now() - snapshot.at < 300000 && snapshot.scope === JSON.stringify(workFilters)) {
@@ -223,7 +222,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
           if (signal.aborted) return;
           loadedFilters.current = filters;
           setRows(page.items); setCursor(page.next_cursor); setTotal(page.total);
-        }).catch(e => { if (!signal.aborted) setWorkError(String(e)); })
+        }).catch(e => { if (!signal.aborted) setWorkError({ message: String(e), retry: "first" }); })
         .finally(() => { if (!signal.aborted) setLoading(false); });
     }
     if (filters === initialFilters.current) {
@@ -253,20 +252,33 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
     const timer = setTimeout(load, 180);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [facetRetry, filters, revision, refresh, showingWorks, waitingForPerson, needFacets]);
-  const loadingMore = useRef(false);
+  const loadingMore = useRef<AbortSignal | null>(null);
   const hasCurrentRows = loadedFilters.current === filters;
   async function more() {
     const signal = workRequest.current?.signal;
-    if (!hasCurrentRows || !cursor || loading || loadingMore.current || !signal || signal.aborted) return;
-    loadingMore.current = true;
-    setLoading(true); setWorkError(""); setAppendFailed(true);
+    if (!hasCurrentRows || !cursor || loading || !signal || signal.aborted || loadingMore.current === signal) return;
+    loadingMore.current = signal;
+    setLoading(true); setWorkError(null);
     try {
       const page = await queryCatalog<CatalogPage>("works/query", { ...workFilters, cursor }, signal);
       if (signal.aborted) return;
       setRows(previous => appendCatalogItems(previous, page.items));
       setCursor(page.next_cursor);
-    } catch (e) { if (!signal.aborted) setWorkError(String(e)); }
-    finally { loadingMore.current = false; if (!signal.aborted) setLoading(false); }
+    } catch (e) {
+      if (signal.aborted) return;
+      if (e instanceof InvalidCatalogCursor) {
+        // A changed ordering cannot resume here. Keep cards visible but never save this page again.
+        loadedFilters.current = null;
+        setCursor(null);
+        try { sessionStorage.removeItem("mdc:catalog-return"); } catch { /* Optional cache. */ }
+        setWorkError({ message: e.message, retry: "restart" });
+      } else {
+        setWorkError({ message: String(e), retry: "more" });
+      }
+    } finally {
+      if (loadingMore.current === signal) loadingMore.current = null;
+      if (!signal.aborted) setLoading(false);
+    }
   }
   function rememberList() {
     if (!hasCurrentRows) return;
@@ -329,8 +341,8 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
 
     {actions.message && <p className="library-feedback" role="status">{actions.message}</p>}
     {error && <p role="alert">{error}</p>}
-    {workError && <div className="catalog-error" role="alert"><span>{workError}</span>
-      <button type="button" className="ghost" disabled={loading} onClick={() => appendFailed ? void more() : setWorkRetry(value => value + 1)}>重试作品</button></div>}
+    {workError?.retry === "first" && <div className="catalog-error" role="alert"><span>{workError.message}</span>
+      <button type="button" className="ghost" disabled={loading} onClick={() => setWorkRetry(value => value + 1)}>重试作品</button></div>}
     {needFacets && facetError && <div className="catalog-error" role="alert"><span>{facetError}</span>
       <button type="button" className="ghost" onClick={() => setFacetRetry(value => value + 1)}>重试统计</button></div>}
     {personError && <div className="catalog-error" role="alert"><span>{personError}</span>
@@ -527,7 +539,14 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
     </div>}
     <div className="catalog-load-more">
       <span className="muted" role="status">已显示 {rows.length} / {total} 部作品</span>
-      {cursor ? <button type="button" disabled={!hasCurrentRows || loading} onClick={() => void more()}>{loading ? "正在加载…" : "加载下一页"}</button>
+      {workError && workError.retry !== "first" ? <div className="catalog-error" role="alert">
+        <span>{workError.message}</span>
+        <button type="button" className="ghost" disabled={loading} onClick={() => {
+          if (workError.retry === "more") return void more();
+          results.current?.scrollIntoView?.({ block: "start" });
+          setWorkRetry(value => value + 1);
+        }}>{workError.retry === "more" ? "重试作品" : "从第一页重新加载"}</button>
+      </div> : cursor ? <button type="button" disabled={!hasCurrentRows || loading} onClick={() => void more()}>{loading ? "正在加载…" : "加载下一页"}</button>
         : !loading && rows.length > 0 && !workError && <span className="muted">已显示全部作品</span>}
       {rows.length > 0 && <button type="button" className="ghost back-to-catalog"
         onClick={() => document.getElementById("shadow-mdc-search")?.scrollIntoView({ block: "center" })}>

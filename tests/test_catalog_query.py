@@ -6,10 +6,12 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event
+from sqlalchemy import delete, event
 
 from shadow_mdc.api import app
 from shadow_mdc.db.models import Actor, Work, WorkActor
+from shadow_mdc.db.people_index_schema import init_people_index
+from shadow_mdc.services.actor_catalog import ActorProfile, ActorWorkReference
 from shadow_mdc.services.catalog_people import MergeRequest, PersonDocument, import_people, merge_people
 from shadow_mdc.services.library_prefs import ActorTagState
 from shadow_mdc.services.media_server import MediaServerSettings
@@ -77,6 +79,45 @@ def test_actor_keys_use_current_credits_in_queries_facets_and_labels(
     })
     assert result.status_code == 200, result.text
     assert [w["id"] for w in client.post(query, json=selection).json()["items"]] == ["c"]
+
+
+def test_profile_credit_survives_late_arrival_and_reimport(client: TestClient) -> None:
+    runtime = app.state.runtime
+    runtime.actor_store.save((ActorProfile(
+        id="actor", name="Alice", aliases=(), categories=(), work_count=1,
+        works=(ActorWorkReference(id="late", title="Film", code=None, category="Japan"),),
+    ),))
+    endpoint = "/api/catalog/people-cards"
+    selection = {"actors": ["actor"]}
+    assert client.get(endpoint).json()["items"][0]["work_count"] == 0
+    for cast in (["Alice"], []):
+        with runtime.database.session() as session:
+            session.add(Work(id="late", title="Film", actors=cast))
+        page = client.post("/api/catalog/works/query", json=selection).json()
+        assert [item["id"] for item in page["items"]] == ["late"]
+        assert client.post("/api/catalog/facets", json=selection).json()["years"][0]["count"] == 1
+        assert client.get(endpoint).json()["items"][0]["work_count"] == 1
+        with runtime.database.session() as session:
+            session.execute(delete(Work).where(Work.id == "late"))
+        assert client.get(endpoint).json()["items"][0]["work_count"] == 0
+        assert client.post("/api/catalog/works/query", json=selection).json()["total"] == 0
+
+
+def test_upgrade_rebuilds_pending_credits_for_an_existing_index(client: TestClient) -> None:
+    database = app.state.runtime.database
+    with database.session() as session:
+        import_people(session, [PersonDocument(id="a", ref="jav:a", name="Alice", work_ids=["future"])])
+    cards = "/api/catalog/people-cards"
+    assert client.get(cards).json()["items"][0]["work_count"] == 0
+    # Simulate a previous release with a populated card index and no pending links table.
+    with database.engine.begin() as connection:
+        connection.exec_driver_sql("DROP TRIGGER mdc_people_card_new_work")
+        connection.exec_driver_sql("DROP TABLE mdc_people_pending_works")
+        init_people_index(connection)
+        init_people_index(connection)
+    with database.session() as session:
+        session.add(Work(id="future", title="Arrived"))
+    assert client.get(cards).json()["items"][0]["work_count"] == 1
 
 
 def test_actor_lookup_cost_does_not_grow_with_number_of_keys(

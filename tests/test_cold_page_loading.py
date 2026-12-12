@@ -14,7 +14,12 @@ from shadow_mdc.db.repository import Repository
 from shadow_mdc.identity import normalize_identity_value
 from shadow_mdc.media.artwork import resolve_work_display_images
 from shadow_mdc.services.actor_catalog import ActorCatalogStore
-from shadow_mdc.services.javranking_client import CuratedList, CuratedVideoEntry, JavRankingIndexCache
+from shadow_mdc.services.javranking_client import (
+    CuratedList,
+    CuratedVideoEntry,
+    JavRankingIndexCache,
+    WorkJavRankingInfo,
+)
 
 
 @pytest.fixture
@@ -63,6 +68,25 @@ def test_compact_cards_restore_the_same_models_and_use_separate_cache(client: Te
     assert len(compact.content) < len(regular.content) * 0.8
     assert client.get("/api/works").json() == regular.json()
     assert client.get("/api/works?compact=true").json() == compact.json()
+
+
+def test_works_read_ranking_index_once_per_cache_miss(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads = 0
+
+    def honors(self: JavRankingIndexCache) -> dict[str, WorkJavRankingInfo]:
+        nonlocal reads
+        reads += 1
+        return {"ABC001": WorkJavRankingInfo(video_id=1, rank=7, detail_url="https://example.com/1")}
+
+    monkeypatch.setattr(JavRankingIndexCache, "read_honors_map", honors)
+    response = client.get("/api/works")
+    response.raise_for_status()
+    ranks = {row["id"]: row.get("javranking_rank") for row in response.json()}
+    assert len(ranks) == 30 and ranks["work-0"] == 7 and ranks["work-1"] is None
+    assert client.get("/api/works").content == response.content
+    assert reads == 1
 
 
 def test_actor_cards_are_read_only_and_keep_full_counts_and_search_codes(

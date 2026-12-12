@@ -434,6 +434,53 @@ function mockTwoPages() {
 
 const renderLibrary = () => root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />);
 
+it("discards an expired return snapshot and restarts ranked works with the same filters", async () => {
+  window.history.replaceState({}, "", "/?sort=ranked&q=Fixture");
+  const fetch = mockTwoPages();
+  await act(async () => renderLibrary());
+  await act(async () => button("Title a").click());
+  await act(async () => root.render(null));
+  await act(async () => renderLibrary());
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(sessionStorage.getItem("mdc:catalog-return")).toBeTruthy();
+  fetch.mockResolvedValueOnce(Response.json({ detail: "invalid catalog cursor" }, { status: 400 }));
+  await act(async () => button("加载下一页").click());
+  expect(container.querySelector(".catalog-load-more [role=alert]")?.textContent).toContain("分页已失效");
+  expect(button("加载下一页")).toBeUndefined();
+  expect(sessionStorage.getItem("mdc:catalog-return")).toBeNull();
+  await act(async () => button("Title a").click());
+  expect(sessionStorage.getItem("mdc:catalog-return")).toBeNull();
+  fetch.mockResolvedValueOnce(Response.json({ items: [{ id: "fresh", title: "New ranking" }], total: 1, next_cursor: null }));
+  await act(async () => button("从第一页重新加载").click());
+  const requests = fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+  expect(requests[0]).toMatchObject({ sort: "ranked", q: "Fixture" });
+  expect(requests).toEqual([requests[0], { ...requests[0], cursor: "next" }, requests[0]]);
+  expect(container.querySelector(".work-grid")?.textContent).toContain("New ranking");
+  expect(container.querySelectorAll(".work-tile")).toHaveLength(1);
+  expect(container.querySelector("[role=alert]")).toBeNull();
+});
+
+it("ignores an expired cursor response from a previous filter", async () => {
+  const fetch = mockTwoPages();
+  await act(async () => renderLibrary());
+  let expire!: () => void;
+  fetch.mockImplementationOnce(() => new Promise(resolve => {
+    expire = () => resolve(Response.json({ detail: "invalid catalog cursor" }, { status: 400 }));
+  }));
+  await act(async () => button("加载下一页").click());
+  await change("检索作品", "New");
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 210)); });
+  await act(async () => button("加载下一页").click());
+  expect(container.querySelectorAll(".work-tile")).toHaveLength(2);
+  await act(async () => button("Title a").click());
+  const snapshot = sessionStorage.getItem("mdc:catalog-return");
+  expect(snapshot).toBeTruthy();
+  await act(async () => expire());
+  expect(sessionStorage.getItem("mdc:catalog-return")).toBe(snapshot);
+  expect(container.querySelector("[role=alert]")).toBeNull();
+  expect(container.querySelectorAll(".work-tile")).toHaveLength(2);
+});
+
 it("loads catalog tools on demand and preserves a draft across collapse", async () => {
   mockTwoPages();
   await act(async () => renderLibrary());

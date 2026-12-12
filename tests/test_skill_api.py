@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from shadow_mdc.api import app
 from shadow_mdc.db.models import Work
@@ -117,3 +118,52 @@ def test_skill_api_is_disabled_without_existing_service_credential(
     monkeypatch.setenv("SHADOW_MDC_MCP_TOKEN", "")
     with TestClient(app) as client:
         assert client.get("/api/skill/v1/catalog").status_code == 503
+
+
+def test_catalog_health_counts_scope_once_and_pages_lightweight_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'health.db'}")
+    monkeypatch.setenv("SHADOW_MDC_MCP_TOKEN", "REPLACE_TEST_TOKEN")
+    monkeypatch.setenv("SHADOW_MDC_REDIS_URL", "")
+    with TestClient(app) as client:
+        client.headers.update({"Authorization": "Bearer REPLACE_TEST_TOKEN", "X-Catalog-Owner": "test-owner"})
+        database = app.state.runtime.database
+        with database.session() as session:
+            session.add_all([
+                Work(id="a", title="First", family="jav", plot="Summary", tags=[]),
+                Work(id="b", title="Second", family="jav", tags=["Tag"]),
+            ])
+
+        def report(**options: object) -> dict[str, object]:
+            response = client.post(
+                "/api/skill/v1/call", json={"name": "catalog.health", "arguments": {"limit": 1, **options}}
+            )
+            assert response.status_code == 200, response.text
+            result = response.json()["result"]
+            assert isinstance(result, dict)
+            return result
+
+        statements: list[str] = []
+
+        def capture(connection: object, cursor: object, sql: str, *args: object) -> None:
+            statements.append(sql.lower())
+
+        event.listen(database.engine, "before_cursor_execute", capture)
+        try:
+            first = report()
+        finally:
+            event.remove(database.engine, "before_cursor_execute", capture)
+        assert sum("count(" in sql and "from works" in sql for sql in statements) == 1
+        assert all("works.reviews" not in sql for sql in statements)
+        second = report(after=first["next"])
+        assert first["next"] == "a" and second["next"] is None
+        assert first["missing"] == second["missing"] == {
+            "any": 2, "plot": 1, "cover": 2, "tags": 1, "year": 2, "duration": 2,
+        }
+        assert first["items"] == [{"work_id": "a", "missing": ["any", "cover", "tags", "year", "duration"]}]
+        assert second["items"] == [{"work_id": "b", "missing": ["any", "plot", "cover", "year", "duration"]}]
+        assert report(work_id="b")["missing"] == {
+            "any": 1, "plot": 1, "cover": 1, "tags": 0, "year": 1, "duration": 1,
+        }

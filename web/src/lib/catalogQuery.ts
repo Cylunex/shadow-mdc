@@ -9,6 +9,8 @@ export type CatalogCard = {
 };
 export type CatalogPage = { items: CatalogCard[]; next_cursor: string | null; total: number };
 
+export class InvalidCatalogCursor extends Error {}
+
 /** Catalog searches use POST for their payload but must not invalidate active readers. */
 export async function queryCatalog<T>(path: CatalogRead, body: unknown, signal?: AbortSignal): Promise<T> {
   const response = await fetch(appUrl("/api/catalog/" + path)!, {
@@ -16,6 +18,9 @@ export async function queryCatalog<T>(path: CatalogRead, body: unknown, signal?:
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
+    if (path === "works/query" && response.status === 400 && error?.detail === "invalid catalog cursor") {
+      throw new InvalidCatalogCursor("分页已失效，筛选条件已保留。");
+    }
     throw new Error(typeof error?.detail === "string" ? error.detail : "读取失败（" + response.status + "）");
   }
   return response.json() as Promise<T>;

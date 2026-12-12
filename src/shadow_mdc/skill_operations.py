@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Set
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import and_, delete, exists, func, or_, select
+from sqlalchemy import and_, case, delete, exists, func, or_, select
 
 from .api_models import OfflineDirectory
 from .catalog_gaps import gap_conditions
@@ -54,7 +54,6 @@ from .providers.base import ProviderSelection
 from .services.catalog_classifications import validate_selection, work_classifications
 from .services.offline_recovery import load_recovery
 from .services.pan_offline_enqueue import OfflineEnqueueError, enqueue_work_offline
-from .services.translation import WorkTranslator
 from .services.work_samples import acquire_work_artwork
 from .tag_models import fold_tag
 from .tags import current_registry
@@ -191,25 +190,34 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
         conditions = gap_conditions()
         with app_runtime.database.session() as session:
             scope = [] if payload.work_id is None else [Work.id == payload.work_id]
-            if payload.work_id is not None and session.get(Work, payload.work_id) is None:
+            if payload.work_id is not None and session.scalar(select(Work.id).where(*scope)) is None:
                 raise HTTPException(404, "work not found")
-            counters = {
-                key.value: session.scalar(select(func.count()).select_from(Work).where(*scope, condition)) or 0
-                for key, condition in conditions.items()
-            }
-            matches = session.execute(select(Work, *conditions.values()).where(
-                *scope, Work.id > payload.after,
-            ).order_by(Work.id).limit(payload.limit + 1)).all()
+            counts = session.execute(
+                select(*(func.count(case((condition, 1))) for condition in conditions.values()))
+                .select_from(Work)
+                .where(*scope)
+            ).one()
+            counters = {key.value: total for key, total in zip(conditions, counts, strict=True)}
+            matches = session.execute(
+                select(Work.id, *conditions.values())
+                .where(*scope, Work.id > payload.after)
+                .order_by(Work.id)
+                .limit(payload.limit + 1)
+            ).all()
             page = matches[:payload.limit]
-            ids = [row[0].id for row in page]
-            assets = [(asset.id, asset.work_id, asset.path) for asset in session.scalars(
-                select(MediaAsset).where(MediaAsset.work_id.in_(ids))
-            ).all()]
+            ids = [row[0] for row in page]
+            assets = session.execute(
+                select(MediaAsset.id, MediaAsset.work_id, MediaAsset.path).where(MediaAsset.work_id.in_(ids))
+            ).all()
             tasks = [
-                {"task_id": task.id, "work_id": task.work_id, "status": task.status}
-                for task in session.scalars(select(PanOfflineTask).where(
-                    PanOfflineTask.work_id.in_(ids), PanOfflineTask.status == "done", PanOfflineTask.strm_path.is_(None),
-                )).all()
+                {"task_id": task_id, "work_id": work_id, "status": status}
+                for task_id, work_id, status in session.execute(
+                    select(PanOfflineTask.id, PanOfflineTask.work_id, PanOfflineTask.status).where(
+                        PanOfflineTask.work_id.in_(ids),
+                        PanOfflineTask.status == "done",
+                        PanOfflineTask.strm_path.is_(None),
+                    )
+                )
             ]
         malformed = []
         for asset_id, work_id, location in assets:
@@ -223,7 +231,7 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             "missing": counters,
             "items": [
                 {
-                    "work_id": row[0].id,
+                    "work_id": row[0],
                     "missing": [key.value for key, missed in zip(conditions, row[1:], strict=True) if missed],
                 }
                 for row in page
@@ -231,7 +239,7 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             "nfo_unreadable": malformed,
             "offline_without_export": tasks,
             "providers": app_runtime.providers.health_snapshot(),
-            "next": page[-1][0].id if len(matches) > payload.limit else None,
+            "next": page[-1][0] if len(matches) > payload.limit else None,
         }
 
     @router.post("/discard-placeholder")
@@ -422,11 +430,7 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                     and not (work.field_sources or {}).get(key, "").startswith("translation:")
                 )
                 results = (
-                    (
-                        await cast(WorkTranslator, app_runtime.translator).translate_fields(
-                            repo, work, fields=translate_fields
-                        )
-                    )
+                    await app_runtime.translator.translate_fields(repo, work, fields=translate_fields)
                     if translate_fields
                     else []
                 )

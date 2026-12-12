@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from ..normalize_code import normalize_code, to_comparison_key
+from ..normalize_code import normalize_code, ranking_code_key
 
 logger = logging.getLogger(__name__)
 
@@ -309,7 +309,7 @@ def build_honors_map(
     for video in videos:
         if not video.code:
             continue
-        key = to_comparison_key(video.code)
+        key = ranking_code_key(video.code)
         if not key:
             continue
         buckets.setdefault(key, []).append(video)
@@ -339,7 +339,7 @@ def build_cover_lookup(
             by_id.setdefault(int(video.video_id), cover)
         code = (video.code or "").strip()
         if code:
-            key = to_comparison_key(normalize_code(code) or code)
+            key = ranking_code_key(code)
             if key:
                 by_code.setdefault(key, cover)
     return by_code, by_id
@@ -357,7 +357,7 @@ def lookup_index_cover(
         if hit:
             return hit
     if code:
-        key = to_comparison_key(normalize_code(code) or code)
+        key = ranking_code_key(code)
         if key:
             return by_code.get(key)
     return None
@@ -555,10 +555,9 @@ def parse_item_list_json_ld(
             for element in elements:
                 if not isinstance(element, dict):
                     continue
-                position_raw = element.get("position")
                 try:
-                    position = int(position_raw)
-                except (TypeError, ValueError):
+                    position = int(element["position"])
+                except (KeyError, TypeError, ValueError):
                     position = len(videos if kind == "videos" else actors) + 1
                 name = str(element.get("name") or "").strip()
                 item_url = element.get("url")
@@ -813,7 +812,7 @@ class JavRankingIndexCache:
     def lookup_honors(self, code: str | None) -> WorkJavRankingInfo | None:
         if not code:
             return None
-        key = to_comparison_key(normalize_code(code) or code)
+        key = ranking_code_key(code)
         if not key:
             return None
         return self.read_honors_map().get(key)

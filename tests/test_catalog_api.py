@@ -457,7 +457,9 @@ def test_web_catalog_uses_existing_artwork_and_legacy_filters(
                 assert ids[0] == "b"
 
 
-def test_nfo_structured_cast_and_series_round_trip_to_new_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_nfo_structured_cast_and_series_round_trip_to_new_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from xml.etree import ElementTree as ET
 
     source = tmp_path / "movie.nfo"
@@ -475,7 +477,10 @@ def test_nfo_structured_cast_and_series_round_trip_to_new_database(tmp_path: Pat
         assert imported.status_code == 200, imported.text
         work_id = imported.json()["work_id"]
         series = client.get("/api/catalog/series").json()
-        assert {entry["name"] for entry in series if entry["work_count"] == 1} == {"Original set", "Bonus set"}
+        assert {entry["name"] for entry in series if entry["work_count"] == 1} == {
+            "Original set",
+            "Bonus set",
+        }
         bonus = next(entry["id"] for entry in series if entry["name"] == "Bonus set")
         assert client.put(f"/api/catalog/series/{bonus}/works", json={"work_id": work_id}).status_code == 200
         source.write_text(source.read_text().replace("<set>Bonus set</set>", ""), encoding="utf-8")
@@ -509,11 +514,12 @@ def test_nfo_structured_cast_and_series_round_trip_to_new_database(tmp_path: Pat
 def test_mobile_people_only_reprojects_affected_profiles_and_survives_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from sqlalchemy.orm import Session
+
     from shadow_mdc.db.models import Actor, WorkActor
+    from shadow_mdc.services import people_index
     from shadow_mdc.services.catalog_people import PersonDocument, people
     from shadow_mdc.services.media_server import MediaServerSettings
-    from shadow_mdc.services import people_index
-    from sqlalchemy.orm import Session
 
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'cards.db'}")
@@ -536,10 +542,13 @@ def test_mobile_people_only_reprojects_affected_profiles_and_survives_restart(
         assert original["id"] == "a" and original["work_count"] == 1
 
         calls: list[set[str]] = []
-        def tracked(session: Session, *, root_ids: set[str] | None = None) -> list[PersonDocument]:
+        def tracked(
+            session: Session, *, root_ids: set[str] | None = None,
+            pending_links: set[tuple[str, str]] | None = None,
+        ) -> list[PersonDocument]:
             assert root_ids is not None
             calls.append(root_ids)
-            return people(session, root_ids=root_ids)
+            return people(session, root_ids=root_ids, pending_links=pending_links)
 
         monkeypatch.setattr(people_index, "build_profiles", tracked)
         with app.state.runtime.database.session() as session:

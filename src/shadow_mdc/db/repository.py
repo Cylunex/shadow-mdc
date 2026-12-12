@@ -44,7 +44,7 @@ from ..enums import (
 from ..filename_tags import filename_tags
 from ..identity import normalize_identity_value
 from ..matching import candidate_sort_key
-from ..normalize_code import catalog_code_key, is_format_equivalent, to_comparison_key
+from ..normalize_code import catalog_code_key, is_format_equivalent, ranking_code_key
 from ..tags import canonicalize_tag, tag_id, tag_matches, tag_tree_ids
 from .catalog_index import initialize_catalog_index
 from .classification_migration import migrate_classifications
@@ -142,7 +142,7 @@ def _apply_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> Non
     """
 
     dbapi_connection.create_function("mdc_code_key", 1, catalog_code_key, deterministic=True)
-    dbapi_connection.create_function("mdc_comparison_key", 1, to_comparison_key, deterministic=True)
+    dbapi_connection.create_function("mdc_ranking_key", 1, ranking_code_key, deterministic=True)
     dbapi_connection.create_function("mdc_shuffle_key", 2, _shuffle_key, deterministic=True)
     dbapi_connection.create_function("mdc_casefold", 1, str.casefold, deterministic=True)
     dbapi_connection.create_function("mdc_canonical_tag", 1, canonicalize_tag, deterministic=True)
@@ -1253,11 +1253,14 @@ class Repository:
         return list(self._session.scalars(statement))
 
 
-    def work_ids_with_local_media(self) -> set[str]:
-        rows = self._session.scalars(
-            select(MediaAsset.work_id).where(MediaAsset.work_id.is_not(None)).distinct()
-        )
-        return {str(item) for item in rows if item}
+    def work_ids_with_local_media(self, work_ids: Iterable[str] | None = None) -> set[str]:
+        statement = select(MediaAsset.work_id).where(MediaAsset.work_id.is_not(None)).distinct()
+        if work_ids is not None:
+            ids = set(work_ids)
+            if not ids:
+                return set()
+            statement = statement.where(MediaAsset.work_id.in_(ids))
+        return {item for item in self._session.scalars(statement) if item}
 
     def playback_files(self, work_id: str) -> list[LocalMediaFile]:
         """Detach the path snapshot before scanning directories in the playback worker."""

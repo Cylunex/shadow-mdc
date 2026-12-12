@@ -103,22 +103,25 @@ def work_ids_by_name(session: Session, names: set[str]) -> dict[str, set[str]]:
 def refresh_cards(session: Session) -> int:
     dirty = take_dirty(session, "card")
     states = dict(session.execute(text(
-        "SELECT key, value FROM mdc_people_state WHERE key IN ('cards', 'portrait_backfill')"
+        "SELECT key, value FROM mdc_people_state "
+        "WHERE key IN ('cards', 'portrait_backfill', 'cards_backfill')"
     )).tuples().all())
     version = states.get("cards")
     backfill = False
-    if "portrait_backfill" in states:
+    if "portrait_backfill" in states or "cards_backfill" in states:
         backfill = session.execute(text(
-            "DELETE FROM mdc_people_state WHERE key='portrait_backfill' RETURNING key"
-        )).scalar_one_or_none() is not None
+            "DELETE FROM mdc_people_state WHERE key IN ('portrait_backfill', 'cards_backfill') RETURNING key"
+        )).first() is not None
         version = state_value(session, "cards")
     if version is not None and not dirty and not backfill:
         return int(version)
+    pending_links: set[tuple[str, str]] = set()
     if version is None or backfill:
         session.execute(text("DELETE FROM mdc_people_cards"))
+        session.execute(text("DELETE FROM mdc_people_pending_works"))
         session.execute(text("DELETE FROM mdc_people_card_works"))
         session.execute(text("DELETE FROM mdc_people_excluded_names"))
-        profiles = build_profiles(session)
+        profiles = build_profiles(session, pending_links=pending_links)
     else:
         roots = session.execute(text("""
             WITH RECURSIVE redirects(id, parent) AS (
@@ -141,7 +144,15 @@ def refresh_cards(session: Session) -> int:
         session.execute(text("""
             DELETE FROM mdc_people_excluded_names WHERE person_id IN (SELECT value FROM json_each(:keys))
         """), keys)
-        profiles = build_profiles(session, root_ids=affected)
+        session.execute(text("""
+            DELETE FROM mdc_people_pending_works WHERE person_id IN (SELECT value FROM json_each(:keys))
+        """), keys)
+        profiles = build_profiles(session, root_ids=affected, pending_links=pending_links)
+    if pending_links:
+        session.execute(
+            text("INSERT INTO mdc_people_pending_works VALUES (:person,:work)"),
+            [{"person": person, "work": work} for person, work in pending_links],
+        )
     rows = [
         {"id": doc.id, "name": doc.name, "sort": fold_name(doc.name), "aliases": json.dumps(doc.aliases),
          "search": "\n".join(fold_name(name) for name in (doc.name, *doc.aliases)),

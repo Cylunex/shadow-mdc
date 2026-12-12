@@ -131,6 +131,7 @@ def _root(person_id: str, get_record: Callable[[str], CatalogPersonRecord | None
 
 def people(
     session: Session, *, private: bool = False, root_ids: set[str] | None = None,
+    pending_links: set[tuple[str, str]] | None = None,
 ) -> list[PersonDocument]:
     records = select(CatalogPersonRecord)
     if root_ids is not None:
@@ -189,7 +190,6 @@ def people(
             "aliases": sorted({name for d in documents for name in [d.name, *d.aliases,
                                str(rows[d.id].document["name"])]
                                if name != primary_doc.name}),
-            "work_ids": sorted({work for d in documents for work in d.work_ids if work in known_works}),
             "excluded_work_ids": sorted({work for d in documents for work in d.excluded_work_ids}),
             "groups": sorted({name for d in documents for name in d.groups}),
             "match_names": sorted({name for d in documents for name in d.match_names}),
@@ -202,8 +202,12 @@ def people(
             merged.image_url = next((d.image_url for d in documents if d.image_url), None)
         if "x_handle" not in primary.edits and not merged.x_handle:
             merged.x_handle = next((d.x_handle for d in documents if d.x_handle), None)
-        actor_works = set(merged.work_ids) | credits.get(root_id, {}).get("actor", set())
-        merged.work_ids = sorted((actor_works - set(merged.excluded_work_ids)) & known_works)
+        actor_works = {work for doc in documents for work in doc.work_ids}
+        actor_works.update(credits.get(root_id, {}).get("actor", ()))
+        actor_works.difference_update(merged.excluded_work_ids)
+        if pending_links is not None:
+            pending_links.update((root_id, work_id) for work_id in actor_works - known_works)
+        merged.work_ids = sorted(actor_works & known_works)
         merged.directed_work_ids = sorted(credits.get(root_id, {}).get("director", set()) & known_works)
         if not private:
             merged.notes = ""

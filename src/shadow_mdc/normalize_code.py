@@ -51,6 +51,11 @@ def to_comparison_key(raw: str | None) -> str:
     return text
 
 
+def ranking_code_key(raw: str | None) -> str:
+    """Match the honors lookup, including FC2-PPV codes with Unicode dashes."""
+    return to_comparison_key(normalize_code(raw))
+
+
 _TOKEN_RUNS = re.compile(r"[A-Z]+|\d+", re.IGNORECASE)
 
 

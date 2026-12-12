@@ -7,7 +7,7 @@ import re
 import tempfile
 import unicodedata
 from _thread import LockType
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -213,7 +213,7 @@ from .media.parts import find_subtitles, part_group_key
 from .media.screenshots import capture_screenshot
 from .media.subtitle_validation import read_webvtt
 from .media_api import build_media_router
-from .normalize_code import is_format_equivalent
+from .normalize_code import is_format_equivalent, ranking_code_key
 from .providers import (
     AirAvProvider,
     AvSoxProvider,
@@ -270,7 +270,7 @@ from .services.directory_actor_rules import (
     DirectoryActorRule,
     DirectoryActorRuleStore,
 )
-from .services.discover import DiscoverList, DiscoverService
+from .services.discover import DiscoverItem, DiscoverList, DiscoverService
 from .services.field_priority import FieldPriorityConfig, FieldPriorityStore
 from .services.gfriends import GfriendsActorImageResolver
 from .services.gfriends_fill import fill_actor_images_from_gfriends, localize_cdn_actor_images
@@ -294,6 +294,7 @@ from .services.javdb_yearly_top250_seed import (
 from .services.javranking_client import (
     CURATED_LIST_SLUGS,
     CURATED_LIST_TITLES,
+    CuratedVideoEntry,
     JavRankingIndexCache,
     WorkJavRankingInfo,
     normalize_actor_key,
@@ -357,6 +358,7 @@ from .services.path_filter import FilterWords, FilterWordsStore, MediaPathFilter
 from .services.pipeline_status import build_pipeline_status
 from .services.playback import (
     PlaybackSettings,
+    PlaybackSitesFile,
     load_sites_from_settings,
     render_player_page,
     resolve_play,
@@ -383,8 +385,6 @@ from .services.resumable_jobs import is_resumable_kind, mark_interrupted_task_ru
 from .services.scanner import Scanner
 from .services.strm_export import StrmConfigError, read_sidecar
 from .services.strm_relay import RelayError, StrmRelay, token_ok
-from .services.tvbox_http import TvBoxError
-from .services.tvbox_stream import HLS
 from .services.studio_guard import reject_non_jav_studio_label
 from .services.subscription_watch import (
     SubscriptionWatchPoller,
@@ -410,7 +410,9 @@ from .services.translation import (
     build_translation_backends,
 )
 from .services.tvbox import TvBoxService, tvbox_proxy_routes
+from .services.tvbox_http import TvBoxError
 from .services.tvbox_publish import TvBoxFeedLogFilter, TvBoxPublishing
+from .services.tvbox_stream import HLS
 from .services.work_samples import enrich_work_samples, sample_urls_for_work
 from .services.x_handle import (
     XHandleError,
@@ -688,7 +690,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             fetcher_factory=settings.subtitlecat_fetcher,
         ),
         tvbox=TvBoxService(
-            database, proxy_routes=tvbox_proxy_routes(settings.data_dir / "tvbox-proxy.local.json", settings.proxy_url),
+            database,
+            proxy_routes=tvbox_proxy_routes(settings.data_dir / "tvbox-proxy.local.json", settings.proxy_url),
         ),
         tvbox_publishing=TvBoxPublishing(database),
         rescrape_quota=RescrapeQuota(
@@ -1103,8 +1106,8 @@ logger = logging.getLogger(__name__)
 _BACKGROUND_TASKS: set[asyncio.Task[object]] = set()
 
 
-def _spawn(coro: object, name: str) -> None:
-    task = asyncio.create_task(coro, name=name)  # type: ignore[arg-type]
+def _spawn(coro: Coroutine[object, None, object], name: str) -> None:
+    task = asyncio.create_task(coro, name=name)
     _BACKGROUND_TASKS.add(task)
     task.add_done_callback(_BACKGROUND_TASKS.discard)
 
@@ -1263,7 +1266,11 @@ async def strm_play(
     if user_agent:
         return Response(
             status_code=302,
-            headers={"Location": target.url, "Cache-Control": "no-store", "X-Shadow-Strm-Source": target.source},
+            headers={
+                "Location": target.url,
+                "Cache-Control": "no-store",
+                "X-Shadow-Strm-Source": target.source,
+            },
         )
     issued = relay.streams.issue(
         file_id, target.url, "", {"User-Agent": effective_ua},
@@ -1725,7 +1732,7 @@ def scan_actor_subscriptions(request: Request, repo: Repo) -> SubscriptionScanOu
 
 
 
-def _playback_sites(app_runtime: Runtime):
+def _playback_sites(app_runtime: Runtime) -> PlaybackSitesFile:
     """Load local (gitignored) play sites; never hardcode remote hosts in code."""
     path = app_runtime.settings.playback_sites_path
     return load_sites_from_settings(
@@ -1777,7 +1784,11 @@ def work_local_video(work_id: str, asset_id: str, repo: Repo) -> FileResponse:
     path = _local_play_path(repo, asset) if asset is not None and asset.work_id == work_id else None
     if path is None:
         raise HTTPException(404, "local media is not available")
-    return FileResponse(path, media_type=_LOCAL_WEB_VIDEO[path.suffix.casefold()], headers={"Cache-Control": "private, no-store"})
+    return FileResponse(
+        path,
+        media_type=_LOCAL_WEB_VIDEO[path.suffix.casefold()],
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @app.get("/api/works/{work_id}/local/{asset_id}/subtitle.vtt")
@@ -1876,7 +1887,7 @@ async def task_events_stream(request: Request) -> StreamingResponse:
     hub = app_runtime.task_events
     event = await hub.subscribe()
 
-    async def event_generator():
+    async def event_generator() -> AsyncIterator[str]:
         try:
             async for kind in hub.changes(event, heartbeat_seconds=15.0):
                 if await request.is_disconnected():
@@ -1935,7 +1946,9 @@ async def retry_task_run(task_id: str, request: Request, repo: Repo) -> TaskRunO
             "phase": "recorded",
             "retried_from": task.id,
             "original_kind": task.kind,
-            "hint": "Call the matching library action again to execute; this endpoint creates an audit trail.",
+            "hint": (
+                "Call the matching library action again to execute; this endpoint creates an audit trail."
+            ),
         },
     )
     runtime(request).task_events.notify()
@@ -1970,7 +1983,9 @@ async def resume_task_run(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return TaskResumeOut(resumed_from=task.id, kind=task.kind, result=backfill.status().model_dump(mode="json"))
+        return TaskResumeOut(
+            resumed_from=task.id, kind=task.kind, result=backfill.status().model_dump(mode="json")
+        )
     if task.summary.get("background"):
         queued = await _retry_library_task(runtime(request), task, resume=True)
         return TaskResumeOut(resumed_from=task.id, kind=task.kind, result=queued.model_dump(mode="json"))
@@ -1995,7 +2010,9 @@ async def resume_task_run(
 def _backfill_job(request: Request) -> SubtitleBackfillJob:
     app_runtime = runtime(request)
     if not app_runtime.settings.subtitlecat_enabled:
-        raise HTTPException(status_code=409, detail="SubtitleCat is disabled (SHADOW_MDC_SUBTITLECAT_ENABLED)")
+        raise HTTPException(
+            status_code=409, detail="SubtitleCat is disabled (SHADOW_MDC_SUBTITLECAT_ENABLED)"
+        )
     return app_runtime.subtitle_backfill
 
 
@@ -2013,7 +2030,9 @@ async def subtitle_backfill_start(payload: SubtitleBackfillRequest, request: Req
     if not root_text:
         raise HTTPException(status_code=422, detail="no STRM root configured; pass root")
     try:
-        return job.start(Path(root_text), limit=payload.limit, dry_run=payload.dry_run, restart=payload.restart)
+        return job.start(
+            Path(root_text), limit=payload.limit, dry_run=payload.dry_run, restart=payload.restart
+        )
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
@@ -2044,7 +2063,9 @@ def _journal_out(record: OrganizeJournalRecord) -> OrganizeJournalOut:
 
 
 @app.get("/api/organize/journals", response_model=list[OrganizeJournalOut])
-def list_organize_journals(repo: Repo, limit: int = Query(default=20, ge=1, le=200)) -> list[OrganizeJournalOut]:
+def list_organize_journals(
+    repo: Repo, limit: int = Query(default=20, ge=1, le=200)
+) -> list[OrganizeJournalOut]:
     return [_journal_out(record) for record in repo.list_organize_journals(limit)]
 
 
@@ -2111,7 +2132,7 @@ def cancel_task_run(task_id: str, request: Request, repo: Repo) -> TaskRunOut:
     return TaskRunOut.model_validate(task)
 
 
-def _discover_item_out(item) -> DiscoverItemOut:
+def _discover_item_out(item: DiscoverItem) -> DiscoverItemOut:
     return DiscoverItemOut.model_validate(item.model_dump(mode="json"))
 
 
@@ -2591,7 +2612,7 @@ def list_actor_catalog(request: Request, repo: Repo) -> Response:
     enriched = _local_actor_images(
         _attach_actor_javranking(profiles, app_runtime.settings.data_dir)
     )
-    payload = [_slim_actor_profile_dict(item.model_dump(mode="json")) for item in enriched]
+    payload = [item.model_dump(mode="json") for item in enriched]
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
     cache.set_raw(cache_key, raw, ttl_seconds=TTL_ACTORS)
     return Response(content=raw, media_type="application/json")
@@ -2884,6 +2905,36 @@ async def javranking_sections(
     return output
 
 
+def _curated_video_items(entries: Sequence[CuratedVideoEntry]) -> list[JavRankingListItemOut]:
+    return [
+        JavRankingListItemOut(
+            position=entry.position,
+            code=entry.code,
+            title=entry.title,
+            video_id=entry.video_id,
+            url=entry.url,
+            thumb_url=entry.cover_url,
+        )
+        for entry in entries
+    ]
+
+
+def _attach_ranking_library(
+    items: list[JavRankingListItemOut], repo: Repository, data_dir: Path
+) -> None:
+    """Resolve library status and cover fallbacks in batches for all video list sources."""
+    works = repo.find_works_by_codes((item.code for item in items if item.code), lean=True)
+    local_ids = repo.work_ids_with_local_media(work.id for work in works.values())
+    for item in items:
+        work = works.get(item.code) if item.code else None
+        if work is not None:
+            item.work_id = work.id
+            item.state = "in_library" if work.id in local_ids else "catalog_only"
+        elif item.code:
+            item.state = "not_in_library"
+        item.thumb_url = _javranking_thumb_url(seed_cover=item.thumb_url, work=work, data_dir=data_dir)
+
+
 @app.get("/api/javranking/lists/{slug}", response_model=JavRankingListOut)
 async def javranking_list(
     slug: str,
@@ -2924,41 +2975,11 @@ async def javranking_list(
             revision=curated.revision,
             fetched_at=curated.fetched_at,
         )
-        items: list[JavRankingListItemOut] = []
         if curated.kind == "videos":
-            data_dir = app_runtime.settings.data_dir
-            works_by_code = repo.find_works_by_codes(
-                (entry.code for entry in curated.videos if entry.code), lean=True
-            )
-            local_ids = repo.work_ids_with_local_media()
-            for entry in curated.videos:
-                state = None
-                work_id = None
-                work = None
-                if entry.code:
-                    work = works_by_code.get(entry.code)
-                    if work is not None:
-                        work_id = work.id
-                        state = "in_library" if work.id in local_ids else "catalog_only"
-                    else:
-                        state = "not_in_library"
-                items.append(
-                    JavRankingListItemOut(
-                        position=entry.position,
-                        code=entry.code,
-                        title=entry.title,
-                        video_id=entry.video_id,
-                        url=entry.url,
-                        thumb_url=_javranking_thumb_url(
-                            seed_cover=getattr(entry, "cover_url", None),
-                            work=work,
-                            data_dir=data_dir,
-                        ),
-                        state=state,
-                        work_id=work_id,
-                    )
-                )
+            items = _curated_video_items(curated.videos)
+            _attach_ranking_library(items, repo, app_runtime.settings.data_dir)
         else:
+            items = []
             for entry in curated.actors:
                 items.append(
                     JavRankingListItemOut(
@@ -3004,10 +3025,6 @@ async def javranking_list(
 
         local = read_yearly_list(data_dir, year_from_slug)
         if local is not None and local.items:
-            works_by_code = repo.find_works_by_codes(
-                (entry.code for entry in local.items if entry.code), lean=True
-            )
-            local_ids = repo.work_ids_with_local_media()
             section = JavRankingSectionOut(
                 id=f"top250:{slug}",
                 title=local.title or yearly_title(year_from_slug),
@@ -3017,35 +3034,17 @@ async def javranking_list(
                 item_count=len(local.items),
                 revision=local.revision,
             )
-            items = []
-            for entry in local.items:
-                state = None
-                work_id = None
-                work = None
-                if entry.code:
-                    work = works_by_code.get(entry.code)
-                    if work is not None:
-                        work_id = work.id
-                        state = "in_library" if work.id in local_ids else "catalog_only"
-                    else:
-                        state = "not_in_library"
-                items.append(
-                    JavRankingListItemOut(
-                        position=entry.rank,
-                        code=entry.code,
-                        title=entry.title,
-                        video_id=None,
-                        url=None,
-                        thumb_url=_javranking_thumb_url(
-                            seed_cover=entry.icon_url,
-                            work=work,
-                            data_dir=data_dir,
-                        ),
-                        release_date=entry.date,
-                        state=state,
-                        work_id=work_id,
-                    )
+            items = [
+                JavRankingListItemOut(
+                    position=entry.rank,
+                    code=entry.code,
+                    title=entry.title,
+                    thumb_url=entry.icon_url,
+                    release_date=entry.date,
                 )
+                for entry in local.items
+            ]
+            _attach_ranking_library(items, repo, data_dir)
             return _store_javranking_list(
                 JavRankingListOut(
                     section=section,
@@ -3058,10 +3057,6 @@ async def javranking_list(
         # Legacy curated list mirror (list-javdb-top250-*.json)
         disk_list = cache.read_curated_list(slug)
         if disk_list is not None and disk_list.kind == "videos" and disk_list.videos:
-            works_by_code = repo.find_works_by_codes(
-                (entry.code for entry in disk_list.videos if entry.code), lean=True
-            )
-            local_ids = repo.work_ids_with_local_media()
             section = JavRankingSectionOut(
                 id=f"top250:{slug}",
                 title=disk_list.title or yearly_title(year_from_slug),
@@ -3072,34 +3067,8 @@ async def javranking_list(
                 revision=disk_list.revision,
                 fetched_at=disk_list.fetched_at,
             )
-            items = []
-            for entry in disk_list.videos:
-                state = None
-                work_id = None
-                work = None
-                if entry.code:
-                    work = works_by_code.get(entry.code)
-                    if work is not None:
-                        work_id = work.id
-                        state = "in_library" if work.id in local_ids else "catalog_only"
-                    else:
-                        state = "not_in_library"
-                items.append(
-                    JavRankingListItemOut(
-                        position=entry.position,
-                        code=entry.code,
-                        title=entry.title,
-                        video_id=entry.video_id,
-                        url=entry.url,
-                        thumb_url=_javranking_thumb_url(
-                            seed_cover=getattr(entry, "cover_url", None),
-                            work=work,
-                            data_dir=data_dir,
-                        ),
-                        state=state,
-                        work_id=work_id,
-                    )
-                )
+            items = _curated_video_items(disk_list.videos)
+            _attach_ranking_library(items, repo, data_dir)
             return _store_javranking_list(
                 JavRankingListOut(
                     section=section,
@@ -3124,34 +3093,14 @@ async def javranking_list(
     if not matched:
         raise HTTPException(status_code=404, detail="javranking list not found")
     _slug, year, name = matched[0]
-    videos = [
-        video
-        for video in index.videos
-        if any(appearance.slug == slug for appearance in video.ranking_appearances)
-    ]
-    videos.sort(
-        key=lambda video: next(
-            (appearance.position for appearance in video.ranking_appearances if appearance.slug == slug),
-            10**9,
-        )
-    )
     items = []
-    works_by_code = repo.find_works_by_codes((video.code for video in videos if video.code), lean=True)
-    local_ids = repo.work_ids_with_local_media()
-    for video in videos:
+    for video in index.videos:
         position = next(
-            appearance.position for appearance in video.ranking_appearances if appearance.slug == slug
+            (appearance.position for appearance in video.ranking_appearances if appearance.slug == slug),
+            None,
         )
-        state = None
-        work_id = None
-        work = None
-        if video.code:
-            work = works_by_code.get(video.code)
-            if work is not None:
-                work_id = work.id
-                state = "in_library" if work.id in local_ids else "catalog_only"
-            else:
-                state = "not_in_library"
+        if position is None:
+            continue
         items.append(
             JavRankingListItemOut(
                 position=position,
@@ -3160,16 +3109,12 @@ async def javranking_list(
                 video_id=video.video_id,
                 score=float(video.score) if video.score is not None else None,
                 url=f"{cache.base_url}/{cache.locale}/videos/{video.video_id}/",
-                thumb_url=_javranking_thumb_url(
-                    seed_cover=video.cover_url,
-                    work=work,
-                    data_dir=app_runtime.settings.data_dir,
-                ),
+                thumb_url=video.cover_url,
                 release_date=video.release_date,
-                state=state,
-                work_id=work_id,
             )
         )
+    items.sort(key=lambda item: item.position)
+    _attach_ranking_library(items, repo, app_runtime.settings.data_dir)
     section = JavRankingSectionOut(
         id=f"top250:{slug}",
         title=name,
@@ -3601,7 +3546,8 @@ async def _execute_identify(
     def save_identify_progress() -> None:
         if state is not None:
             repo.save_checkpoint(
-                CHECKPOINT_PREFIX + task.id, kind=task.kind, status="running", cursor=state.model_dump(mode="json"),
+                CHECKPOINT_PREFIX + task.id, kind=task.kind, status="running",
+                cursor=state.model_dump(mode="json"),
             )
             repo.commit()
 
@@ -3632,9 +3578,8 @@ async def _execute_identify(
                 state.catalog_reused += 1
                 state.completed_asset_ids.add(asset.id)
             continue
-        if payload.continue_failed and asset.state not in {"error", "review"}:
-            if asset.state != "new":
-                continue
+        if payload.continue_failed and asset.state not in {"error", "review", "new"}:
+            continue
         hints = IdentityHints.model_validate(asset.hints)
         if (
             library.recognition_scope == RecognitionScope.JAV_ONLY.value
@@ -3837,7 +3782,7 @@ async def _run_library_worker(app_runtime: Runtime, task_id: str) -> None:
                 repo.save_checkpoint(CHECKPOINT_PREFIX + task_id, kind=task.kind, status=task.status)
     except LibraryWorkerStopped:
         pass
-    except Exception as exc:  # noqa: BLE001 - background task reports its own failure
+    except Exception as exc:
         logger.exception("library job %s failed", task_id)
         with app_runtime.database.session() as session:
             repo = Repository(session)
@@ -3898,7 +3843,9 @@ async def _retry_library_task(app_runtime: Runtime, task: TaskRun, *, resume: bo
                                      if old.operation == "identify" and (resume or unfinished) else set()),
             )
         else:
-            library = next((row for row in Repository(session).list_libraries() if row.root_path == task.scope), None)
+            library = next(
+                (row for row in Repository(session).list_libraries() if row.root_path == task.scope), None
+            )
             if library is None:
                 raise HTTPException(404, "library for this task no longer exists")
             state = LibraryJobState(
@@ -3955,11 +3902,15 @@ def set_scan_schedule(library_id: str, request: Request, payload: ScanSchedule) 
 
 @app.post("/api/libraries/{library_id}/scan/jobs", response_model=TaskRunOut, status_code=202)
 async def queue_scan_library(library_id: str, request: Request, payload: ScanRequest) -> TaskRunOut:
-    return await _queue_library_task(runtime(request), LibraryJobState(library_id=library_id, operation="scan", scan=payload))
+    return await _queue_library_task(
+        runtime(request), LibraryJobState(library_id=library_id, operation="scan", scan=payload)
+    )
 
 
 @app.post("/api/libraries/{library_id}/identify/jobs", response_model=TaskRunOut, status_code=202)
-async def queue_identify_library(library_id: str, request: Request, payload: BulkIdentifyRequest) -> TaskRunOut:
+async def queue_identify_library(
+    library_id: str, request: Request, payload: BulkIdentifyRequest
+) -> TaskRunOut:
     return await _queue_library_task(runtime(request), LibraryJobState(
         library_id=library_id, operation="identify", identify=payload,
     ))
@@ -4451,24 +4402,24 @@ def list_works(
             collection_name=collection,
             lean=True,
         )
-        if not selected_tags or work_matches_tags(work.tags, list(selected_tags))
+        if not selected_tags or work_matches_tags(work.tags, selected_tags)
     ]
     collections_map = repo.collections_by_work_ids([work.id for work in works])
     data_dir = app_runtime.settings.data_dir
-    ranking_cache = JavRankingIndexCache(data_dir / "javranking")
+    honors = JavRankingIndexCache(data_dir / "javranking").read_honors_map() if works else {}
     image_urls = resolve_work_display_images(works, data_dir=data_dir)
-    results = [
+    results = (
         _work_list_out(
             work,
             collections=collections_map.get(work.id, []),
             want_list=False,
             has_local_media=work.id in local_ids,
             data_dir=data_dir,
-            ranking=ranking_cache.lookup_honors(work.primary_code),
+            ranking=honors.get(ranking_code_key(work.primary_code)) if honors and work.primary_code else None,
             image_urls=image_urls,
         )
         for work in works
-    ]
+    )
     payload = [
         _slim_work_card_dict(item.model_dump(mode="json", exclude_defaults=compact)) for item in results
     ]
@@ -4504,7 +4455,7 @@ def search_works(
     if rows is None:
         # Populate the same lean list cache used by /api/works.
         response = list_works(request, repo, tag=list(selected_tags) or None)
-        rows = json.loads(response.body)
+        rows = json.loads(bytes(response.body))
     if category and category != "all":
         rows = [row for row in rows if str(row.get("category") or "") == category]
     page, total = rank_work_dicts(q, rows, limit=limit, offset=offset)
@@ -5865,27 +5816,6 @@ def _slim_work_card_dict(row: dict[str, object]) -> dict[str, object]:
             ]
             continue
         out[key] = value
-    return out
-
-
-_ACTOR_LIST_WORK_CAP = 8
-
-
-def _slim_actor_profile_dict(row: dict[str, object]) -> dict[str, object]:
-    """Keep list cards light: preview works only; codes stay searchable client-side."""
-
-    works = list(row.get("works") or [])
-    codes = list(row.get("work_codes") or []) or [
-        str(item.get("code"))
-        for item in works
-        if isinstance(item, dict) and item.get("code")
-    ]
-    preview = works[:_ACTOR_LIST_WORK_CAP]
-    out = dict(row)
-    out["works"] = preview
-    # Compact search aid for codes beyond the preview window.
-    if codes:
-        out["work_codes"] = codes[:80]
     return out
 
 

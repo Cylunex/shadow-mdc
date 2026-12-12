@@ -7,6 +7,7 @@ import hashlib
 import json
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -78,7 +79,7 @@ from .db.models import (
 )
 from .db.tag_index import work_tags
 from .media.artwork import resolve_work_display_images
-from .normalize_code import catalog_code_key, to_comparison_key
+from .normalize_code import catalog_code_key, ranking_code_key
 from .services.actor_images import actor_images, valid_key
 from .services.catalog_classifications import classification_rows, validate_selection, work_classifications
 from .services.catalog_people import (
@@ -98,7 +99,7 @@ from .services.catalog_people import (
 from .services.catalog_people import (
     person as stored_person,
 )
-from .services.javranking_client import JavRankingIndexCache
+from .services.javranking_client import JavRankingIndexCache, WorkJavRankingInfo
 from .services.library_prefs import LibraryPrefs
 from .services.people_index import (
     PersonCard,
@@ -197,6 +198,14 @@ class CatalogPage(BaseModel):
     items: list[CatalogCard]
     next_cursor: str | None
     total: int
+
+
+@dataclass(frozen=True, slots=True)
+class _WorkOrder:
+    column: SQLColumnExpression[str] | SQLColumnExpression[datetime]
+    ascending: bool
+    honors: dict[str, WorkJavRankingInfo] | None = None
+    rank_digest: bytes = b""
 
 
 class PlaylistPage(BaseModel):
@@ -744,26 +753,27 @@ def build_catalog_router(
             statement = statement.where(~files, ~emby)
         return statement
 
-    def work_order(
-        filters: CatalogFilter, request: Request,
-    ) -> tuple[SQLColumnExpression[str] | SQLColumnExpression[datetime], bool]:
+    def work_order(filters: CatalogFilter, request: Request) -> _WorkOrder:
         order_column: SQLColumnExpression[str] | SQLColumnExpression[datetime]
         if filters.sort == "ranked":
             honors = JavRankingIndexCache(runtime(request).settings.data_dir / "javranking").read_honors_map()
             # Match the comparison keys used by badges. A materialized lookup
             # avoids binding two CASE parameters per entry for each cursor comparison.
             ranks = {key: f"{info.rank:09d}" for key, info in honors.items() if info.rank}
+            # Only the rank mapping affects pagination. Ignore changes to scores
+            # and the order of entries in the source file.
+            payload = json.dumps(ranks, sort_keys=True, separators=(",", ":"))
             if ranks:
-                source = func.json_each(json.dumps(ranks)).table_valued("key", "value")
+                source = func.json_each(payload).table_valued("key", "value")
                 lookup = select(source.c.key, source.c.value).cte().prefix_with("MATERIALIZED")
                 rank = select(lookup.c.value).where(
-                    lookup.c.key == func.mdc_comparison_key(Work.primary_code),
+                    lookup.c.key == func.mdc_ranking_key(Work.primary_code),
                 ).scalar_subquery()
                 order_column = func.coalesce(rank, "999999999")
             else:
                 order_column = cast("999999999", String)
-            ascending = True
-        elif filters.sort == "swipe":
+            return _WorkOrder(order_column, True, honors, hashlib.sha256(payload.encode()).digest())
+        if filters.sort == "swipe":
             missing_cover = gap_conditions()[MetadataGap.COVER]
             local = exists(select(1).select_from(MediaAsset).where(MediaAsset.work_id == Work.id))
             bucket = case((missing_cover, "2"), else_="0").op("||")(case((local, "0"), else_="1"))
@@ -791,15 +801,15 @@ def build_catalog_router(
         else:
             order_column = Work.created_at
             ascending = False
-        return order_column, ascending
+        return _WorkOrder(order_column, ascending)
 
     def ordered_playlist_works(
         filters: CatalogFilter, request: Request, session: Session,
     ) -> Select[tuple[Work]]:
-        column, ascending = work_order(filters, request)
+        order = work_order(filters, request)
         return filtered_statement(filters, request, session).order_by(
-            column.asc() if ascending else column.desc(),
-            Work.id.asc() if ascending else Work.id.desc(),
+            order.column.asc() if order.ascending else order.column.desc(),
+            Work.id.asc() if order.ascending else Work.id.desc(),
         )
 
     def card_query(statement: Select[tuple[Work]]) -> Select[tuple[Work]]:
@@ -812,7 +822,8 @@ def build_catalog_router(
 
     def query_works(filters: CatalogFilter, request: Request, session: Session) -> CatalogPage:
         statement = filtered_statement(filters, request, session)
-        order_column, ascending = work_order(filters, request)
+        order = work_order(filters, request)
+        order_column, ascending = order.column, order.ascending
         scope_fields = {"cursor", "limit"}
         if filters.missing_metadata is None:
             scope_fields.add("missing_metadata")
@@ -821,7 +832,7 @@ def build_catalog_router(
             # A cursor from the former ID-suffix ordering cannot resume this sequence.
             scope_data = b"shuffle-v2:" + scope_data
         elif filters.sort == "ranked":
-            scope_data = b"ranked-v2:" + scope_data
+            scope_data = b"ranked-v3:" + order.rank_digest + scope_data
         scope = hashlib.sha256(scope_data).hexdigest()
         count = statement.with_only_columns(func.count(), maintain_column_froms=True)
         if filters.cursor:
@@ -849,10 +860,13 @@ def build_catalog_router(
             value = key.isoformat() if isinstance(key, datetime) else str(key)
             encoded = json.dumps([scope, value, last.id]).encode()
             next_cursor = base64.urlsafe_b64encode(encoded).decode()
-        cards = work_cards(request, session, [work for work, _ in rows[:filters.limit]])
+        cards = work_cards(request, session, [work for work, _ in rows[:filters.limit]], order.honors)
         return CatalogPage(items=cards, next_cursor=next_cursor, total=total)
 
-    def work_cards(request: Request, session: Session, rows: list[Work]) -> list[CatalogCard]:
+    def work_cards(
+        request: Request, session: Session, rows: list[Work],
+        honors: dict[str, WorkJavRankingInfo] | None = None,
+    ) -> list[CatalogCard]:
         if not rows:
             return []
         runtime_state = runtime(request)
@@ -868,14 +882,15 @@ def build_catalog_router(
         local_ids = set(session.scalars(select(MediaAsset.work_id).where(
             MediaAsset.work_id.in_(work_ids),
         ))) if web else set()
-        honors = JavRankingIndexCache(data_dir / "javranking").read_honors_map() if web else {}
+        if web and honors is None:
+            honors = JavRankingIndexCache(data_dir / "javranking").read_honors_map()
         cards: list[CatalogCard] = []
         for work in rows:
             poster = (images.get(work.id) or "") if web else f"/api/media/v1/works/{work.id}/poster"
             card = _card(work, year=years.get(work.id), actors=names.get(work.id, work.actors), poster=poster)
             card.classification_refs.update(refs[work.id].items())
             card.has_local_media = work.id in local_ids
-            if honors and (honor := honors.get(to_comparison_key(card.code))):
+            if web and honors and (honor := honors.get(ranking_code_key(card.code))):
                 card.javranking_rank, card.javranking_score = honor.rank, honor.score
             cards.append(card)
         return cards
