@@ -1,3 +1,4 @@
+import { Icon } from "./components/Icon";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -507,16 +508,15 @@ export function App() {
         {(view === "actors" || view === "works") && (
           <UnifiedCatalogView key={view} mode={view} refresh={catalogRefresh} onStartFeed={startCatalogFeed} onOpenWork={openWorkDetail} onOpenActor={openActorDetail} />
         )}
-        {view === "categories" && <CategoriesView report={setMessage}
+        {view === "categories" && <CategoriesView
           onOpenTag={(id, name) => {
             const href = window.location.pathname + window.location.search + window.location.hash;
             window.history.pushState({ categoryReturn: { href, id, label: name ?? id, steps: 1 } }, "", categoryWorksHref(id));
             setView("works");
-            setMessage(`正在查看分类：${name ?? id}`, false);
             requestAnimationFrame(() => window.scrollTo(0, 0));
           }} />}
         {view === "actor-detail" && selectedActorRef && <>
-          <button type="button" className="ghost" onClick={closeActorDetail}>{detailReturnView === "works" ? "返回作品库" : "返回演员库"}</button>
+          <button type="button" className="ghost actor-back" onClick={closeActorDetail}><Icon name="prev" size={16} />{detailReturnView === "works" ? "返回作品库" : "返回演员库"}</button>
           <UnifiedCatalogView key={selectedActorRef} mode="actors" initialPersonRef={selectedActorRef}
             refresh={catalogRefresh} onStartFeed={startCatalogFeed}
             onOpenWork={openWorkDetail} onOpenActor={openActorDetail} />

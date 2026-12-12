@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Icon } from "../components/Icon";
 import type { Filters } from "../lib/catalogFilters";
 import { effectiveAvailability, effectiveWanted } from "../lib/catalogTypes";
@@ -39,37 +39,44 @@ export function QuickFilters({ filters, patch }: Props) {
     patch({ status: "all", wanted, availability: availability === value ? "all" : value });
   return <div role="group" aria-label="快捷筛选" className="library-quick">
     <button type="button" aria-pressed={availability === "all" && wanted === undefined}
-      onClick={() => patch({ status: "all", availability: "all", wanted: undefined })}>全部媒体</button>
-    <button type="button" aria-pressed={availability === "files"} onClick={() => select("files")}>有文件</button>
-    <button type="button" aria-pressed={availability === "metadata"} onClick={() => select("metadata")}>仅资料</button>
+      onClick={() => patch({ status: "all", availability: "all", wanted: undefined })}><Icon name="works" size={16} />全部媒体</button>
+    <button type="button" aria-pressed={availability === "files"} onClick={() => select("files")}><Icon name="folder" size={16} />有文件</button>
+    <button type="button" aria-pressed={availability === "metadata"} onClick={() => select("metadata")}><Icon name="document" size={16} />仅资料</button>
     <button type="button" aria-pressed={wanted === true}
       onClick={() => patch({ status: "all", availability, wanted: wanted ? undefined : true })}>
       <Icon name="book" size={15} filled={wanted === true} />想看</button>
   </div>;
 }
 
-export function CatalogSearch({ filters, patch, expanded, onToggle }: Props & { expanded: boolean; onToggle: () => void }) {
+export function LibraryInput({ value, label, placeholder, onChange, maxLength = 200 }: {
+  value: string; label: string; placeholder: string; onChange: (value: string) => void; maxLength?: number;
+}) {
+  const input = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const clear = () => {
     setDraft(null);
-    patch({ q: "" });
-    document.getElementById("shadow-mdc-search")?.focus();
+    onChange("");
+    input.current?.focus();
   };
+  return <div className="library-input">
+    <Icon name="search" size={19} />
+    <input ref={input} id="shadow-mdc-search" value={draft ?? value} maxLength={maxLength} aria-label={label}
+      placeholder={placeholder} autoComplete="off"
+      onCompositionStart={() => setDraft(value)}
+      onCompositionEnd={e => { setDraft(null); onChange(e.currentTarget.value); }}
+      onKeyDown={event => {
+        if (event.key === "Escape" && draft === null && !event.nativeEvent.isComposing && value) clear();
+      }}
+      onChange={e => draft !== null ? setDraft(e.target.value) : onChange(e.target.value)} />
+    {value && draft === null
+      ? <button type="button" aria-label="清空搜索" onClick={clear}><Icon name="close" /></button>
+      : <kbd>{navigator.platform.includes("Mac") ? "⌘" : "Ctrl"} K</kbd>}
+  </div>;
+}
+
+export function CatalogSearch({ filters, patch, expanded, onToggle }: Props & { expanded: boolean; onToggle: () => void }) {
   return <div className="catalog-search">
-    <div className="library-input">
-      <Icon name="search" size={19} />
-      <input id="shadow-mdc-search" value={draft ?? filters.q} maxLength={200} aria-label="检索作品"
-        placeholder="片名、番号、演员、片商" autoComplete="off"
-        onCompositionStart={() => setDraft(filters.q)}
-        onCompositionEnd={e => { setDraft(null); patch({ q: e.currentTarget.value }); }}
-        onKeyDown={event => {
-          if (event.key === "Escape" && draft === null && !event.nativeEvent.isComposing && filters.q) clear();
-        }}
-        onChange={e => draft !== null ? setDraft(e.target.value) : patch({ q: e.target.value })} />
-      {filters.q && draft === null
-        ? <button type="button" aria-label="清空搜索" onClick={clear}><Icon name="close" /></button>
-        : <kbd>{navigator.platform.includes("Mac") ? "⌘" : "Ctrl"} K</kbd>}
-    </div>
+    <LibraryInput label="检索作品" placeholder="片名、番号、演员、片商" value={filters.q} onChange={q => patch({ q })} />
     <label className="library-sort">
       <Icon name="sort" />
       <select aria-label="排序" value={filters.sort} onChange={event => patch({

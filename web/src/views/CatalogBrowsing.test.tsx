@@ -449,6 +449,13 @@ it("loads catalog tools on demand and preserves a draft across collapse", async 
   await toggle(false);
   await toggle(true);
   expect(field()?.value).toBe("TEST-123");
+  expect(button("工具").getAttribute("aria-expanded")).toBe("true");
+  await act(async () => button("工具").click());
+  expect(panel.open).toBe(false);
+  expect(button("工具").getAttribute("aria-expanded")).toBe("false");
+  await act(async () => button("工具").click());
+  await toggle(true);
+  expect(field()?.value).toBe("TEST-123");
 });
 
 it("remembers the layout and shows the last position without fetching again", async () => {
@@ -540,4 +547,27 @@ it("expires a saved watchlist result when preference changes in another view", a
   expect(sessionStorage.getItem("mdc:catalog-return")).toBeTruthy();
   invalidateWantedReturn();
   expect(sessionStorage.getItem("mdc:catalog-return")).toBeNull();
+});
+
+it("clears the shared search field without resetting the category order or moving focus away", async () => {
+  await act(async () => root.render(<CategoriesView onOpenTag={vi.fn()} />));
+  await change("分类排序", "count");
+  await change("搜索分类", "alias-21");
+  expect(container.querySelectorAll(".category-works")).toHaveLength(1);
+  await act(async () => button("清空搜索").click());
+  expect(document.activeElement).toBe(container.querySelector('[aria-label="搜索分类"]'));
+  expect(container.querySelector(".category-works strong")?.textContent).toBe("分类 59");
+});
+
+it("keeps favorite and subscription actions accessible outside actor management", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(url.endsWith("/people/fixture")
+    ? { id: "fixture", ref: "fixture", name: "演员示例", aliases: [], groups: [], work_ids: [], match_names: [] }
+    : { items: [], total: 0, next_cursor: null })));
+  await act(async () => root.render(<UnifiedCatalogView mode="actors" initialPersonRef="fixture"
+    onOpenActor={vi.fn()} onOpenWork={vi.fn()} />));
+  const tools = container.querySelector<HTMLDetailsElement>(".actor-tools")!;
+  expect(tools.open).toBe(false);
+  expect(button("关注").closest("details")).toBeNull();
+  expect(button("订阅演员").closest("details")).toBeNull();
+  expect(tools.contains(button("编辑 演员示例 的资料"))).toBe(true);
 });

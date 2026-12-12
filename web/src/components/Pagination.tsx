@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Icon } from "./Icon";
 
 type Props = {
   label: string;
@@ -25,7 +26,7 @@ export function Pagination({ label, position = "顶部", page, pageSize, total, 
     </span>
     <div className="catalog-page-buttons" hidden={pages <= 1}>
       <button type="button" className="ghost" aria-label={`上一页${label}`} disabled={busy || page <= 1}
-        onClick={() => onPageChange(page - 1)}>上一页</button>
+        onClick={() => onPageChange(page - 1)}><Icon name="prev" size={16} /><span>上一页</span></button>
       {numbers.map((number, index) => <span className="catalog-page-number" key={number}>
         {index > 0 && number > numbers[index - 1]! + 1 && <span aria-hidden="true">…</span>}
         <button type="button" className="ghost" aria-label={`第 ${number} 页${label}`}
@@ -33,7 +34,7 @@ export function Pagination({ label, position = "顶部", page, pageSize, total, 
           onClick={() => onPageChange(number)}>{number}</button>
       </span>)}
       <button type="button" className="ghost" aria-label={`下一页${label}`} disabled={busy || page >= pages}
-        onClick={() => onPageChange(page + 1)}>下一页</button>
+        onClick={() => onPageChange(page + 1)}><Icon name="next" size={16} /><span>下一页</span></button>
     </div>
     {position === "顶部" && <label className="catalog-page-size">每页
       <select aria-label={`${label}每页数量`} value={pageSize} disabled={busy}

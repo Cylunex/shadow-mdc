@@ -85,7 +85,7 @@ export function CatalogPersonActions({ person, actions }: { person: ManagedPerso
       if (next) queryClient.setQueryData(queryKeys.prefs, next);
       return subscribed ? "已取消订阅" : "已订阅演员";
     }, false)}>{subscribed ? "取消订阅" : "订阅演员"}</button>
-    <button disabled={!!actions.busy} onClick={() => void actions.run("blacklist", async () => {
+    <button className="ghost" disabled={!!actions.busy} onClick={() => void actions.run("blacklist", async () => {
       await catalogRequest("people/" + person.id + "/preference", "PUT", {
         favorite: person.favorite, blacklist: !person.blacklist,
       });

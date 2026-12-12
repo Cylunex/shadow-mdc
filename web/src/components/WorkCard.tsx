@@ -82,7 +82,15 @@ export const WorkCard = memo(function WorkCard({
           <span className="visually-hidden">{work.want_list ? "取消想看" : "想看"}</span>
         </button>}
         <div className="poster-facts">
-          {work.has_local_media && <span className="file-indicator" title="有关联文件"><Icon name="folder" size={14} />有文件</span>}
+          {work.rating_value != null && (
+            <span className="work-score" title={work.rating_source ?? undefined}>
+              <Icon name="star" size={13} filled /><span className="visually-hidden">评分 </span>{work.rating_value}
+              {work.rating_max != null && <em>/{work.rating_max}</em>}
+            </span>
+          )}
+          {work.has_local_media && <span className="file-indicator" title="有关联文件">
+            <Icon name="folder" size={15} /><span className="visually-hidden">有文件</span>
+          </span>}
           {position ? <span className="viewed-time"><Icon name="play" filled size={12} />已看 {playbackTime(position.seconds)}</span>
             : work.runtime_seconds && work.runtime_seconds > 0 ? <span>{playbackTime(work.runtime_seconds)}</span> : null}
         </div>
@@ -99,8 +107,11 @@ export const WorkCard = memo(function WorkCard({
             }
           >
             #{work.javranking_rank}
+            {work.javranking_score != null && <span> · {Math.round(work.javranking_score).toLocaleString("en-US")} 分</span>}
           </span>
         )}
+        {work.javranking_rank == null && work.javranking_score != null &&
+          <span className="cover-rank-badge" title="JavRanking 热度分">{Math.round(work.javranking_score).toLocaleString("en-US")} 分</span>}
         {showRank && (
           <span className="match-rank-badge" title={`匹配分 ${matchScore}`}>
             {matchRankLabel(matchScore)} · {matchScore}
@@ -114,51 +125,37 @@ export const WorkCard = memo(function WorkCard({
           {work.primary_code && onRefresh && <button type="button" disabled={busy === `work-${work.id}`}
             onClick={() => onRefresh(work)}>刷新元数据</button>}
         </ActionMenu>}
-        <div className="work-code-row">
-            {work.primary_code && (
-              <button type="button" className={copied ? "work-code is-copied" : "work-code"}
-                title={`复制番号 ${work.primary_code}`}
-                onClick={event => { event.stopPropagation(); handleCopyCode(); }}>
-                {copied ? `${work.primary_code} ✓` : work.primary_code}
-              </button>
-            )}
-            {work.rating_value != null && (
-              <span className="work-score" title={work.rating_source ?? undefined}>
-                ★ {work.rating_value}
-                {work.rating_max != null ? <em>/{work.rating_max}</em> : null}
-              </span>
-            )}
-            {work.javranking_score != null && (
-              <span className="work-score work-score--ranking" title="JavRanking 热度分">
-                {Math.round(work.javranking_score).toLocaleString("en-US")} 分
-              </span>
-            )}
-        </div>
         <h2><button type="button" className="work-title" title={work.title}>{work.title}</button></h2>
         {work.original_title && work.original_title !== work.title && (
           <p className="original-title">原文：{work.original_title}</p>
         )}
+        <div className="work-meta-line">
+          {work.primary_code && (
+            <button type="button" className={copied ? "work-code is-copied" : "work-code"}
+              title={`复制番号 ${work.primary_code}`}
+              onClick={event => { event.stopPropagation(); handleCopyCode(); }}>
+              {copied ? `${work.primary_code} ✓` : work.primary_code}
+            </button>
+          )}
+          {work.studio ? (
+            onFilterStudio ? (
+              <button
+                type="button"
+                className="meta-link-chip"
+                title={`按片商「${work.studio}」筛选`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onFilterStudio(work.studio!);
+                }}
+              >{work.studio}</button>
+            ) : <span>{work.studio}</span>
+          ) : null}
+          {work.release_date && <time dateTime={work.release_date} title={work.release_date}>
+            <span className="release-full">{work.release_date}</span>
+            <span className="release-short">{work.release_date.slice(0, 4)}</span>
+          </time>}
+        </div>
         <div className="work-byline">
-          <p className="work-meta-line">
-            {work.studio ? (
-              onFilterStudio ? (
-                <button
-                  type="button"
-                  className="meta-link-chip"
-                  title={`按片商「${work.studio}」筛选`}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onFilterStudio(work.studio!);
-                  }}
-                >{work.studio}</button>
-              ) : work.studio
-            ) : null}
-            {work.release_date && <time dateTime={work.release_date} title={work.release_date}>
-              {work.studio ? " · " : null}
-              <span className="release-full">{work.release_date}</span>
-              <span className="release-short">{work.release_date.slice(0, 4)}</span>
-            </time>}
-          </p>
           <div className="tags">
             {(work.actor_entities.length ? work.actor_entities : work.actors.map(name => ({ id: name, name })))
               .slice(0, 4).map(({ id, name }) => onFilterCast ? (

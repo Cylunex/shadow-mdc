@@ -4,6 +4,7 @@ import { z } from "zod";
 import { appUrl } from "../api";
 import { CoverImage } from "../components/CoverImage";
 import { Pagination } from "../components/Pagination";
+import { LibraryInput } from "./CatalogToolbar";
 import { useSessionState } from "../hooks/useSessionState";
 import { tagTreeRows } from "../lib/tagTree";
 import type { CategoryItem } from "../model";
@@ -20,7 +21,6 @@ const defaults: z.infer<typeof browsingSchema> = { query: "", onlyWithWorks: fal
 
 type Props = {
   onOpenTag: (id: string, name?: string) => void;
-  report?: (message: string) => void;
 };
 
 type CategoryBranch = { item: CategoryItem; key: string; children: CategoryBranch[] };
@@ -56,11 +56,9 @@ export function categoryWorksHref(tag: string) {
   return `?${new URLSearchParams({ tag })}`;
 }
 
-export function CategoriesView({ onOpenTag, report }: Props) {
+export function CategoriesView({ onOpenTag }: Props) {
   const [browsing, setBrowsing] = useSessionState("mdc:category-browsing", browsingSchema, defaults);
   const { query, onlyWithWorks, sort, pageSize } = browsing;
-  const [composing, setComposing] = useState(false);
-  const [queryDraft, setQueryDraft] = useState("");
   const heading = useRef<HTMLDivElement>(null);
   const section = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -74,11 +72,6 @@ export function CategoriesView({ onOpenTag, report }: Props) {
   }, []);
   const result = useQuery(resources.categories(), queryClient);
   const loading = result.isPending;
-  useEffect(() => {
-    if (result.error) report?.(result.error.message);
-    else if (result.data) report?.(`分类 ${result.data.categories.length} 个`);
-  }, [result.data, result.error, report]);
-
   const search = query.trim().toLocaleLowerCase();
   const { roots, matches, parents } = useMemo(() =>
     categoryTree(result.data?.categories ?? [], search, onlyWithWorks, sort), [result.data, search, onlyWithWorks, sort]);
@@ -148,38 +141,27 @@ export function CategoriesView({ onOpenTag, report }: Props) {
   }
   return <section className="panel-section categories-view" ref={section}>
     <div className="catalog-heading" ref={heading}>
-      <div><p className="eyebrow">CATEGORIES</p><div className="category-heading-title"><h1>分类浏览</h1>
-        <span className="muted">{loading ? "正在读取分类…" : `${filtered ? `匹配 ${matches} / ` : ""}${result.data?.categories.length ?? 0} 个分类`}</span>
-      </div></div>
-    </div>
-    <div className="categories-toolbar">
-      <input id="shadow-mdc-search" value={composing ? queryDraft : query}
-        onCompositionStart={() => { setQueryDraft(query); setComposing(true); }}
-        onCompositionEnd={event => {
-          const value = event.currentTarget.value;
-          setComposing(false);
-          setBrowsing(previous => ({ ...previous, query: value, page: 1 }));
-        }}
-        onChange={event => {
-          const nextValue = event.target.value;
-          if (composing) setQueryDraft(nextValue);
-          else setBrowsing(previous => ({ ...previous, query: nextValue, page: 1 }));
-        }}
-        placeholder="分类名称、别名…" aria-label="搜索分类" maxLength={200} />
-      <select aria-label="分类排序" value={sort} onChange={event => setBrowsing(previous => ({
-        ...previous, sort: event.target.value as typeof sort, page: 1,
-      }))}>
-        <option value="featured">推荐顺序</option><option value="count">作品最多</option><option value="name">分类名称</option>
-      </select>
-      <label className="categories-toggle"><input type="checkbox" checked={onlyWithWorks}
-        onChange={event => setBrowsing(previous => ({ ...previous, onlyWithWorks: event.target.checked, page: 1 }))} />仅显示有作品</label>
-      {!search && parents.length > 0 && <div className="category-tree-actions">
-        <button type="button" className="ghost" disabled={parents.every(branch => expanded.has(branch.key))}
-          onClick={() => setBrowsing(previous => ({ ...previous, expanded: parents.map(branch => branch.key) }))}>全部展开</button>
-        <button type="button" className="ghost" disabled={!parents.some(branch => expanded.has(branch.key))}
-          onClick={() => setBrowsing(previous => ({ ...previous, expanded: [] }))}>全部收起</button>
-      </div>}
-      {filtered && <button type="button" className="ghost" onClick={() => setBrowsing(previous => ({ ...previous, query: "", onlyWithWorks: false, page: 1 }))}>清除筛选</button>}
+      <div className="catalog-title"><h1>分类浏览</h1>
+        <p className="muted">{loading ? "正在读取分类…" : `${filtered ? `匹配 ${matches} / ` : ""}${result.data?.categories.length ?? 0} 个分类`}</p>
+      </div>
+      <div className="categories-toolbar">
+        <LibraryInput label="搜索分类" placeholder="分类名称、别名" value={query}
+          onChange={value => setBrowsing(previous => ({ ...previous, query: value, page: 1 }))} />
+        <select aria-label="分类排序" value={sort} onChange={event => setBrowsing(previous => ({
+          ...previous, sort: event.target.value as typeof sort, page: 1,
+        }))}>
+          <option value="featured">推荐顺序</option><option value="count">作品最多</option><option value="name">分类名称</option>
+        </select>
+        <label className="categories-toggle"><input type="checkbox" checked={onlyWithWorks}
+          onChange={event => setBrowsing(previous => ({ ...previous, onlyWithWorks: event.target.checked, page: 1 }))} />仅显示有作品</label>
+        {!search && parents.length > 0 && <div className="category-tree-actions">
+          <button type="button" className="ghost" disabled={parents.every(branch => expanded.has(branch.key))}
+            onClick={() => setBrowsing(previous => ({ ...previous, expanded: parents.map(branch => branch.key) }))}>全部展开</button>
+          <button type="button" className="ghost" disabled={!parents.some(branch => expanded.has(branch.key))}
+            onClick={() => setBrowsing(previous => ({ ...previous, expanded: [] }))}>全部收起</button>
+        </div>}
+        {filtered && <button type="button" className="ghost" onClick={() => setBrowsing(previous => ({ ...previous, query: "", onlyWithWorks: false, page: 1 }))}>清除筛选</button>}
+      </div>
     </div>
     {result.error && <div className="catalog-error" role="alert">
       <span>分类加载失败：{result.error.message}</span>

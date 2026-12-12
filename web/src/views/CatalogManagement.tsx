@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { appUrl } from "../api";
 import { invalidateCatalogEntity, queryClient, queryKeys } from "../query/client";
@@ -133,8 +133,8 @@ export function PersonPicker({ label, exclude, onSelect }: {
 }
 
 const split = (value: string) => [...new Set(value.split(/[、,\n]/).map(item => item.trim()).filter(Boolean))];
-export function CatalogPeopleEditor({ person, onSaved }: {
-  person: ManagedPerson | null; onSaved: () => void;
+export function CatalogPeopleEditor({ person, onSaved, children }: {
+  person: ManagedPerson | null; onSaved: () => void; children?: ReactNode;
 }) {
   const [editing, setEditing] = useState<ManagedPerson | null>(null);
   const [aliasesText, setAliasesText] = useState("");
@@ -187,60 +187,68 @@ export function CatalogPeopleEditor({ person, onSaved }: {
   }, [editing, busy]);
   return <section className="catalog-people-editor-bar">
     {error && <p role="alert">{error}</p>}
-    <button type="button" className="ghost" onClick={create}>新增演员档案</button>
     {person && <>
       <button type="button" className={person.favorite ? "secondary" : "ghost"} disabled={busy} onClick={() => void run(async () => {
         await catalogRequest("people/" + person.id + "/preference", "PUT", {
           favorite: !person.favorite, blacklist: person.blacklist
         });
       })}>{person.favorite ? "取消关注" : "关注"}</button>
-      <button type="button" className="ghost" onClick={() => openEditor(person)}>编辑 {person.name} 的资料</button>
-      <label className="upload-button">上传头像<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy}
-        onChange={event => { const file = event.target.files?.[0]; if (!file) return; void run(async () => {
-          const response = await fetch(appUrl("/api/catalog/people/" + person.id + "/image?revision=" + person.revision)!, { method: "POST", body: file });
-          if (!response.ok) throw new Error("头像上传失败，请刷新资料后重试");
-        }); }} /></label>
-
-      <details><summary>维护参演或执导关联</summary>
-        <input value={workQuery} onChange={e => setWorkQuery(e.target.value)} placeholder="搜索要关联的作品" />
-        <button type="button" className="secondary" disabled={busy} onClick={() => {
-          setBusy(true);
-          catalogRequest<{ items: { id: string; title: string }[] }>("works/query", "POST", { q: workQuery })
-            .then(page => setWorkOptions(page.items)).catch(e => setError(String(e))).finally(() => setBusy(false));
-        }}>查找作品</button>
-        <select value={creditWork} onChange={e => setCreditWork(e.target.value)}><option value="">选择作品</option>
-          {workOptions.map(work => <option key={work.id} value={work.id}>{work.title}</option>)}
-        </select>
-        <select value={creditRole} onChange={e => setCreditRole(e.target.value)}>
-          <option value="actor">出演</option><option value="director">执导</option>
-        </select>
-        <button type="button" className="secondary" disabled={busy || !creditWork} onClick={() => void run(async () => {
-          await catalogRequest("people/" + person.id + "/works", "PUT", {
-            work_id: creditWork, role: creditRole, included: true, revision: person.revision
-          });
-        })}>保存关联</button>
-        <button type="button" className="ghost" disabled={busy || !creditWork} onClick={() => void run(async () => {
-          await catalogRequest("people/" + person.id + "/works", "PUT", {
-            work_id: creditWork, role: creditRole, included: false, revision: person.revision
-          });
-        })}>移除此关联</button>
-      </details>
-      <PersonPicker label="合并到" exclude={person.id} onSelect={setTarget} />
-      {target && <span>{target.name} · {target.id.slice(-6)}</span>}
-      <button type="button" className="ghost" disabled={busy || !target} onClick={() => void run(async () => {
-        if (!target || !window.confirm("确认将“" + person.name + "”合并到“" + target.name + "”？原档案和旧引用会保留，可从记录撤销。")) return false;
-        await catalogRequest("people-merge", "POST", { target_id: target.id, source_id: person.id,
-          target_revision: target.revision, source_revision: person.revision });
-      })}>合并档案</button>
+      {children}
     </>}
-    <details onToggle={event => setShowMerges(event.currentTarget.open)}><summary>人物合并记录</summary>
-      {showMerges && mergesQuery.error && <p role="alert">{mergesQuery.error.message}</p>}
-      {showMerges && merges.map(item => <div key={item.id}>
-      <span>{mergeNames?.[item.target_id] ?? "人物档案"} · {item.undone ? "已撤销" : "已合并"}</span>
-      {!item.undone && <button type="button" className="ghost" disabled={busy} onClick={() => void run(async () => {
-        await catalogRequest("people-merges/" + item.id + "/undo", "POST");
-      })}>撤销合并</button>}
-    </div>)}</details>
+    <details className="actor-tools">
+      <summary>档案管理</summary>
+      <div className="actor-tool-list">
+        <button type="button" className="ghost" onClick={create}>新增演员档案</button>
+        {person && <>
+          <button type="button" className="ghost" onClick={() => openEditor(person)}>编辑 {person.name} 的资料</button>
+          <label className="upload-button">上传头像<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy}
+            onChange={event => { const file = event.target.files?.[0]; if (!file) return; void run(async () => {
+              const response = await fetch(appUrl("/api/catalog/people/" + person.id + "/image?revision=" + person.revision)!, { method: "POST", body: file });
+              if (!response.ok) throw new Error("头像上传失败，请刷新资料后重试");
+            }); }} /></label>
+
+          <details><summary>维护参演或执导关联</summary>
+            <input value={workQuery} onChange={e => setWorkQuery(e.target.value)} placeholder="搜索要关联的作品" />
+            <button type="button" className="secondary" disabled={busy} onClick={() => {
+              setBusy(true);
+              catalogRequest<{ items: { id: string; title: string }[] }>("works/query", "POST", { q: workQuery })
+                .then(page => setWorkOptions(page.items)).catch(e => setError(String(e))).finally(() => setBusy(false));
+            }}>查找作品</button>
+            <select value={creditWork} onChange={e => setCreditWork(e.target.value)}><option value="">选择作品</option>
+              {workOptions.map(work => <option key={work.id} value={work.id}>{work.title}</option>)}
+            </select>
+            <select value={creditRole} onChange={e => setCreditRole(e.target.value)}>
+              <option value="actor">出演</option><option value="director">执导</option>
+            </select>
+            <button type="button" className="secondary" disabled={busy || !creditWork} onClick={() => void run(async () => {
+              await catalogRequest("people/" + person.id + "/works", "PUT", {
+                work_id: creditWork, role: creditRole, included: true, revision: person.revision
+              });
+            })}>保存关联</button>
+            <button type="button" className="ghost" disabled={busy || !creditWork} onClick={() => void run(async () => {
+              await catalogRequest("people/" + person.id + "/works", "PUT", {
+                work_id: creditWork, role: creditRole, included: false, revision: person.revision
+              });
+            })}>移除此关联</button>
+          </details>
+          <PersonPicker label="合并到" exclude={person.id} onSelect={setTarget} />
+          {target && <span>{target.name} · {target.id.slice(-6)}</span>}
+          <button type="button" className="ghost" disabled={busy || !target} onClick={() => void run(async () => {
+            if (!target || !window.confirm("确认将“" + person.name + "”合并到“" + target.name + "”？原档案和旧引用会保留，可从记录撤销。")) return false;
+            await catalogRequest("people-merge", "POST", { target_id: target.id, source_id: person.id,
+              target_revision: target.revision, source_revision: person.revision });
+          })}>合并档案</button>
+        </>}
+        <details onToggle={event => setShowMerges(event.currentTarget.open)}><summary>人物合并记录</summary>
+          {showMerges && mergesQuery.error && <p role="alert">{mergesQuery.error.message}</p>}
+          {showMerges && merges.map(item => <div key={item.id}>
+          <span>{mergeNames?.[item.target_id] ?? "人物档案"} · {item.undone ? "已撤销" : "已合并"}</span>
+          {!item.undone && <button type="button" className="ghost" disabled={busy} onClick={() => void run(async () => {
+            await catalogRequest("people-merges/" + item.id + "/undo", "POST");
+          })}>撤销合并</button>}
+        </div>)}</details>
+      </div>
+    </details>
     {editing && <div className="genre-sheet-backdrop" onClick={event => { if (event.target === event.currentTarget && !busy) setEditing(null); }}><form className="genre-sheet" role="dialog" aria-modal="true" aria-label="编辑演员资料"
       onSubmit={event => { event.preventDefault(); void run(async () => {
         await catalogRequest(editing.id ? "people/" + editing.id : "people", editing.id ? "PUT" : "POST", {

@@ -422,6 +422,7 @@ export function WorkDetailView(props: {
 
       <div className="work-page-scroll">
         <header className="work-page-hero">
+          {covers[0] && <div className="detail-backdrop" aria-hidden="true"><img src={covers[0]} alt="" /></div>}
           <div className="work-page-poster-wrap">
             {fanartUrl || posterUrl ? (
               <button type="button" className="work-page-cover" aria-label="放大查看封面" onClick={() => setCoverIndex(0)}>
@@ -440,7 +441,11 @@ export function WorkDetailView(props: {
           </div>
 
           <div className="work-page-hero-meta">
-            <div className="work-page-badge-row">
+            <div className="detail-title-line">
+              {work.primary_code && <button type="button" className="work-page-code-inline" title="复制番号" aria-label={`复制番号 ${work.primary_code}`}
+                onClick={() => void copyText(work.primary_code!, "番号", props.report)}>
+                {work.primary_code}<Icon name="copy" size={14} />
+              </button>}
               <StatusBadges
                 wantList={work.want_list}
                 hasLocalMedia={work.has_local_media}
@@ -454,13 +459,6 @@ export function WorkDetailView(props: {
                   rel="noopener noreferrer"
                 >{work.javranking.compact_badge}</a>
               )}
-            </div>
-
-            <div className="detail-title-line">
-              {work.primary_code && <button type="button" className="work-page-code-inline" title="复制番号" aria-label={`复制番号 ${work.primary_code}`}
-                onClick={() => void copyText(work.primary_code!, "番号", props.report)}>
-                {work.primary_code}<Icon name="copy" size={14} />
-              </button>}
               <LangToggle mode={titleMode} onChange={setTitleMode} hasOriginal={hasOriginalTitle} label="标题语言" />
             </div>
             <h1 className="work-page-title">{displayTitle}</h1>
@@ -495,7 +493,7 @@ export function WorkDetailView(props: {
                 {work.directors.length > 0 ? work.directors.join("、") : "—"}
               </MetaRow>
 
-              <MetaRow label="片商" empty={!work.studio}>
+              <MetaRow label="片商" empty={!work.studio && !work.label}>
                 {work.studio ? (
                   props.onSelectStudio ? (
                     <button
