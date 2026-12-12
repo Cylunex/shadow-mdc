@@ -1,13 +1,13 @@
 from .models import (
     Base,
-    WorkMagnet,
-    PanOfflineTask,
     ExternalIdentity,
     Library,
     MatchCandidateRow,
     MediaAsset,
+    PanOfflineTask,
     SourceSnapshot,
     Work,
+    WorkMagnet,
 )
 from .repository import Database, Repository
 
@@ -18,9 +18,9 @@ __all__ = [
     "Library",
     "MatchCandidateRow",
     "MediaAsset",
+    "PanOfflineTask",
     "Repository",
     "SourceSnapshot",
     "Work",
     "WorkMagnet",
-    "PanOfflineTask",
 ]

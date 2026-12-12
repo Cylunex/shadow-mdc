@@ -8,11 +8,10 @@ from shadow_mdc.api import app
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import ProviderRecord
 from shadow_mdc.enums import ContentFamily
-from shadow_mdc.media.nfo import parse_nfo, write_nfo, build_nfo
+from shadow_mdc.media.nfo import build_nfo, parse_nfo, write_nfo
 from shadow_mdc.media.parts import part_group_key
-from shadow_mdc.services.field_priority import FieldPriorityStore, FieldPriorityConfig
+from shadow_mdc.services.field_priority import FieldPriorityConfig, FieldPriorityStore
 from shadow_mdc.services.translation import (
-    DeepLBackend,
     GoogleTitleTranslator,
     TranslationCache,
     build_translation_backends,
@@ -100,7 +99,7 @@ async def test_deepl_backend_and_fallback(tmp_path: Path) -> None:
             assert work.title == "你好"
 
 
-def test_settings_and_lexicon_endpoints(tmp_path: Path, monkeypatch) -> None:
+def test_settings_and_lexicon_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(data_dir))
@@ -118,7 +117,7 @@ def test_settings_and_lexicon_endpoints(tmp_path: Path, monkeypatch) -> None:
         assert tasks.status_code == 200
 
 
-def test_scan_only_new_and_task_cancel(tmp_path: Path, monkeypatch) -> None:
+def test_scan_only_new_and_task_cancel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     data_dir = tmp_path / "data"
     media = tmp_path / "media"
     media.mkdir()

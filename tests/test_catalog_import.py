@@ -66,8 +66,8 @@ def test_merge_replaces_derived_categories_notes_and_placeholder_bio() -> None:
     )
     merged = merge_non_jav_actor_profiles(existing, incoming)
     assert merged.categories == (MediaCategory.EUROPE,)
-    assert merged.notes.startswith("ThePornDB performer")
-    assert merged.biography.startswith("Born in 1991")
+    assert merged.notes is not None and merged.notes.startswith("ThePornDB performer")
+    assert merged.biography is not None and merged.biography.startswith("Born in 1991")
     # Aliases/groups stay additive.
     assert set(merged.groups) == {"swag", "twitter"}
 

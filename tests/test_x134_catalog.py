@@ -5,12 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from shadow_mdc.services.x134_catalog import (
+    X134CatalogSnapshot,
     codes_from_snapshot,
     handles_from_snapshot,
     merge_refs,
     parse_list_html,
     parse_video_detail_html,
-    X134CatalogSnapshot,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "x134"

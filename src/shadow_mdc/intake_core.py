@@ -8,9 +8,10 @@ from __future__ import annotations
 import hmac
 import logging
 import re
+from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 from urllib.parse import parse_qs, unquote, urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -27,7 +28,7 @@ from .api_models import (
     WorkLookupRequest,
     WorkRefreshRequest,
 )
-from .db.models import PanOfflineTask, Work
+from .db.models import PanOfflineTask, Work, WorkMagnet
 from .db.repository import Repository
 from .domain import IdentityHints, ProviderRecord
 from .enums import ContentFamily, LibraryPresence, MatchDecision, MediaCategory, OfflineStatus, QueryMode
@@ -57,18 +58,21 @@ from .services.post_ingest import translate_after_ingest
 from .services.r18_dump import PROVIDER_ID as R18_PROVIDER_ID
 from .services.seed_auto_offline import enqueue_seeded_offline
 
+if TYPE_CHECKING:
+    from .api import Runtime
+
 logger = logging.getLogger(__name__)
 
 
-def _core():  # type: ignore[no-untyped-def]
+def _runtime(request: Request) -> Runtime:
     # Late import: api.py includes this router at import time.
-    from . import api as core
+    from .api import runtime
 
-    return core
+    return runtime(request)
 
 
-def _repository(request: Request):  # type: ignore[no-untyped-def]
-    with _core().runtime(request).database.session() as session:
+def _repository(request: Request) -> Iterator[Repository]:
+    with _runtime(request).database.session() as session:
         yield Repository(session)
 
 
@@ -76,7 +80,7 @@ IntakeRepo = Annotated[Repository, Depends(_repository)]
 
 
 def require_service_token(request: Request) -> None:
-    expected = _core().runtime(request).settings.mcp_token
+    expected = _runtime(request).settings.mcp_token
     if not expected:
         raise HTTPException(status_code=503, detail="MDC service credential is not configured")
     header = request.headers.get("authorization") or ""
@@ -203,9 +207,12 @@ class MagnetInspectOut(BaseModel):
     message: str = ""
 
 
+OfflineAction = Literal["exists", "running", "submitted", "planned", "hunting", "error"]
+
+
 class OfflineAddOut(BaseModel):
     code: str | None = None
-    action: Literal["exists", "running", "submitted", "planned", "hunting", "error"]
+    action: OfflineAction
     dry_run: bool
     work_id: str | None = None
     job_id: str | None = None
@@ -434,14 +441,15 @@ def _quality_hints(*, magnet: str, dn: str | None, title: str | None) -> MagnetQ
         labels.append("HD")
     if vr:
         labels.append("VR")
-    if size_bytes:
-        labels.append(format_size_bytes(size_bytes))
+    size = format_size_bytes(size_bytes) if size_bytes else None
+    if size is not None:
+        labels.append(size)
     return MagnetQualityHints(
         has_subtitle=subtitle,
         hd=hd or uhd,
         uhd_4k=uhd,
         vr=vr,
-        size=format_size_bytes(size_bytes) if size_bytes else None,
+        size=size,
         size_bytes=size_bytes,
         labels=labels,
     )
@@ -668,12 +676,12 @@ def _jav_hints(code: str) -> IdentityHints:
 
 
 async def _preview_magnets(
-    app_runtime: Any, repo: Repository, code: str, work: Work | None
-) -> list[MagnetLink | Any]:
+    app_runtime: Runtime, repo: Repository, code: str, work: Work | None
+) -> list[MagnetLink] | list[WorkMagnet]:
     """Read-only magnet discovery (dry run): stored → javdb → sukebei; nothing persisted."""
 
     if work is not None:
-        stored = list(repo.list_work_magnets(work.id))
+        stored = repo.list_work_magnets(work.id)
         if stored:
             return stored
     discover = app_runtime.discover
@@ -722,7 +730,7 @@ def _rank(items: list[Any], code: str) -> list[Any]:
 
 @router.get("/health")
 def intake_health(request: Request) -> dict[str, object]:
-    app_runtime = _core().runtime(request)
+    app_runtime = _runtime(request)
     pan_status = app_runtime.pan_service.status()
     return {
         "ok": True,
@@ -738,7 +746,7 @@ def intake_library(code: str, request: Request, repo: IntakeRepo) -> LibraryOut:
     """Is 番号 in the catalog / library (STRM or local file)? Metadata + subtitle + jobs."""
 
     normalized = normalize_code_or_422(code)
-    want = set(_core().runtime(request).library_prefs_store.load().want_list)
+    want = set(_runtime(request).library_prefs_store.load().want_list)
     return library_state(repo, normalized, want_list=want)
 
 
@@ -755,7 +763,7 @@ async def intake_play_resolve(code: str, request: Request, repo: IntakeRepo) -> 
     )
 
     normalized = normalize_code_or_422(code)
-    app_runtime = _core().runtime(request)
+    app_runtime = _runtime(request)
     work = repo.find_work_by_code(normalized)
     work_id = work.id if work is not None else f"code:{normalized}"
     media = app_runtime.media_server_store.load()
@@ -799,7 +807,7 @@ async def intake_metadata(
     """Metadata by 番号 without adding anything: catalog + r18 dump (+ providers)."""
 
     normalized = normalize_code_or_422(code)
-    app_runtime = _core().runtime(request)
+    app_runtime = _runtime(request)
     selection = normalize_provider_selection(providers)
     selected = select_metadata_providers(app_runtime.providers, selection)
     work = repo.find_work_by_code(normalized)
@@ -840,8 +848,7 @@ async def intake_offline_add(payload: OfflineAddRequest, request: Request, repo:
     Idempotent: returns the existing library entry or running job instead of resubmitting.
     """
 
-    core = _core()
-    app_runtime = core.runtime(request)
+    app_runtime = _runtime(request)
     code = normalize_code_or_422(payload.code)
     selected = select_metadata_providers(app_runtime.providers, payload.providers)
     backend, target = _intake_directory(app_runtime.pan_service, payload.directory_id)
@@ -898,6 +905,7 @@ async def intake_offline_add(payload: OfflineAddRequest, request: Request, repo:
                     None,
                 )
             metadata = brief_from_record(record) if record is not None else None
+        chosen: MagnetBrief | None
         if payload.magnet:
             chosen = MagnetBrief(
                 uri=payload.magnet, info_hash=info_hash_from_uri(payload.magnet), provider="override"
@@ -937,10 +945,12 @@ async def intake_offline_add(payload: OfflineAddRequest, request: Request, repo:
         )
 
     if work is None:
-        result = await core.lookup_work_by_code(
+        from .api import lookup_work_by_code
+
+        lookup = await lookup_work_by_code(
             WorkLookupRequest(code=code, providers=payload.providers), request, repo,
         )
-        if result.work is None:
+        if lookup.work is None:
             raise HTTPException(status_code=404, detail=f"no accepted metadata for {code}")
         work = repo.find_work_by_code(code)
         if work is None:
@@ -990,12 +1000,13 @@ async def intake_offline_add(payload: OfflineAddRequest, request: Request, repo:
     status_code = row.get("status_code")
     if payload.directory_id is not None and isinstance(status_code, int):
         raise HTTPException(status_code=status_code, detail=reason)
-    action: str = {
+    actions: dict[str, OfflineAction] = {
         "submitted": "submitted",
         "reused": "running",
         "skipped": ("running" if job.status == "running" else "exists") if job is not None else "error",
         "hunting": "hunting",
-    }.get(outcome, "error")
+    }
+    action = actions.get(outcome, "error")
     if action == "hunting":
         if payload.directory_id is None:
             reason = (reason + "; added to want_list (盯磁)").strip("; ")
@@ -1005,7 +1016,7 @@ async def intake_offline_add(payload: OfflineAddRequest, request: Request, repo:
         code=code,
         action=action,
         dry_run=False,
-        work_id=work_id,  # type: ignore[arg-type]
+        work_id=work_id,
         job_id=job.job_id if job and action != "hunting" else None,
         job=job if action != "hunting" else None,
         metadata=brief_from_work(work),
@@ -1174,7 +1185,7 @@ async def intake_magnet_inspect(
     payload: MagnetInspectRequest, request: Request, repo: IntakeRepo
 ) -> MagnetInspectOut:
     """Parse/analyze a magnet URI without submitting offline."""
-    discover = _core().runtime(request).discover
+    discover = _runtime(request).discover
     inspected = analyze_magnet(repo, magnet=payload.magnet, title=payload.title, code=payload.code)
     return await _with_r18_magnet_metadata(inspected, discover)
 
@@ -1189,8 +1200,7 @@ async def intake_offline_add_magnet(
     code-less magnets — PanOfflinePoller still organizes + writes STRM on completion.
     """
 
-    core = _core()
-    app_runtime = core.runtime(request)
+    app_runtime = _runtime(request)
     magnet = payload.magnet.strip()
     if not magnet.lower().startswith("magnet:?"):
         raise HTTPException(status_code=422, detail="magnet must be a magnet:? URI")
@@ -1346,8 +1356,9 @@ def intake_job(job_id: str, repo: IntakeRepo) -> JobOut:
 async def intake_subscribe(payload: SubscribeRequest, request: Request, repo: IntakeRepo) -> SubscribeOut:
     """盯磁: 番号 → want_list (watcher refreshes magnets & auto-offlines); 演员 → actor subscription."""
 
-    core = _core()
-    app_runtime = core.runtime(request)
+    from .api import discover_seed, put_actor_subscription
+
+    app_runtime = _runtime(request)
     store = app_runtime.library_prefs_store
     if bool(payload.code) == bool(payload.actor):
         raise HTTPException(status_code=422, detail="pass exactly one of code / actor")
@@ -1356,7 +1367,7 @@ async def intake_subscribe(payload: SubscribeRequest, request: Request, repo: In
         work = repo.find_work_by_code(code)
         if work is None:
             try:
-                await core.discover_seed(
+                await discover_seed(
                     DiscoverSeedRequest(provider="javdb", code=code, auto_offline=False), request, repo
                 )
             except HTTPException as exc:
@@ -1383,7 +1394,7 @@ async def intake_subscribe(payload: SubscribeRequest, request: Request, repo: In
     )
     if existing is not None:
         return SubscribeOut(kind="actor", target=actor, created=False, message="already subscribed")
-    core.put_actor_subscription(
+    put_actor_subscription(
         ActorSubscriptionEdit(
             actor_key=actor,
             actor_name=actor,
@@ -1404,7 +1415,9 @@ async def intake_rescrape(payload: RescrapeRequest, request: Request, repo: Inta
     work = repo.find_work_by_code(code)
     if work is None:
         raise HTTPException(status_code=404, detail=f"{code} not in catalog")
-    result = await _core().refresh_work_metadata(
+    from .api import refresh_work_metadata
+
+    result = await refresh_work_metadata(
         work.id, request, repo, WorkRefreshRequest(providers=payload.providers),
     )
     refreshed = repo.get_work(work.id) or work

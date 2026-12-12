@@ -58,7 +58,9 @@ async def impersonated_get(
     # Let curl_cffi supply the UA matching the impersonated browser.
     clean_headers = {k: v for k, v in (headers or {}).items() if k.casefold() != "user-agent"}
     try:
-        async with curl_requests.AsyncSession(impersonate=impersonate, proxy=proxy or _default_proxy) as session:  # type: ignore[arg-type]
+        async with curl_requests.AsyncSession(
+            impersonate=impersonate, proxy=proxy or _default_proxy,
+        ) as session:
             response = await session.get(
                 url,
                 params=params,
@@ -69,4 +71,6 @@ async def impersonated_get(
             )
     except RequestException as exc:
         raise ImpersonateError(f"{type(exc).__name__}: {exc}") from exc
-    return ImpersonatedResponse(status_code=int(response.status_code), url=str(response.url), text=response.text)
+    return ImpersonatedResponse(
+        status_code=int(response.status_code), url=str(response.url), text=response.text,
+    )

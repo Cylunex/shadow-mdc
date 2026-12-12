@@ -315,8 +315,8 @@ def discover_yearly_top250_on_disk(
 
     data_dir = cache_dir.parent if cache_dir.name == "javranking" else cache_dir
     found_map: dict[str, tuple[str, int, str, int]] = {}
-    for year in list_local_yearly_years(data_dir):
-        listing = read_yearly_list(data_dir, year)
+    for local_year in list_local_yearly_years(data_dir):
+        listing = read_yearly_list(data_dir, local_year)
         if listing is None:
             continue
         found_map[listing.slug] = (
@@ -367,10 +367,10 @@ def merge_top250_year_sections(
     # Disk wins for historical / already-exported years.
     for slug, year, title, count in disk_sections:
         by_slug[slug] = (slug, year, title, count)
-    for slug, year, name in index_sections:
+    for slug, index_year, name in index_sections:
         if slug in by_slug:
             continue
-        by_slug[slug] = (slug, year, name, None)
+        by_slug[slug] = (slug, index_year, name, None)
     for year in range(year_start, end + 1):
         slug = yearly_slug(year)
         if slug not in by_slug:
@@ -391,7 +391,7 @@ def _to_provider_record(entry: YearlyTop250Entry) -> ProviderRecord:
     year_tag = f"javdb-top250-{entry.year}"
     rank_tag = f"javdb-top250-{entry.year}-rank-{entry.position}"
     tags = ("jav", "javdb-top250", year_tag, rank_tag, PROVIDER)
-    artwork = ()
+    artwork: tuple[Artwork, ...] = ()
     if entry.cover_url and entry.cover_url.startswith(("http://", "https://")):
         artwork = (Artwork.model_validate({"url": entry.cover_url, "kind": "poster"}),)
     external_id = f"{PROVIDER}:{entry.year}:{entry.code}"
@@ -539,6 +539,6 @@ def content_revision(entries: Sequence[YearlyTop250Entry]) -> str:
     digest = hashlib.sha256()
     for entry in entries:
         digest.update(
-            f"{entry.year}:{entry.position}:{entry.code}:{entry.title}\n".encode("utf-8")
+            f"{entry.year}:{entry.position}:{entry.code}:{entry.title}\n".encode()
         )
     return digest.hexdigest()[:16]

@@ -198,7 +198,7 @@ def test_backoff_gate_rechecks_after_concurrent_extension() -> None:
             gate.note(429, "5")  # another request got throttled meanwhile
         now[0] += seconds
 
-    gate._sleep = fake_sleep  # type: ignore[assignment]
+    gate._sleep = fake_sleep
     gate.note(429, "2")
     asyncio.run(gate.wait())
     assert slept == [2.0, 3.0]  # re-waits until the extended deadline (t=5)

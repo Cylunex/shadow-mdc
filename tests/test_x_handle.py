@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -84,7 +85,7 @@ Creator,Creator,@SomeAliasHandle
     assert any(alias.lstrip("@") == "SomeAliasHandle" for alias in by_name["Creator"].aliases)
 
 
-def _patch_verify(monkeypatch: pytest.MonkeyPatch, fn) -> None:
+def _patch_verify(monkeypatch: pytest.MonkeyPatch, fn: Callable[..., bool]) -> None:
     monkeypatch.setattr(x_mod, "verify_x_handle_exists", fn)
     monkeypatch.setattr(
         api_module,
@@ -131,7 +132,7 @@ def test_non_jav_actor_persists_verified_x_handle(tmp_path: Path, monkeypatch: p
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(data_dir))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{data_dir / 'test.db'}")
 
-    def _fake_verify(handle: str, *, client=None, timeout: float = 12.0) -> bool:
+    def _fake_verify(handle: str, *, client: httpx.Client | None = None, timeout: float = 12.0) -> bool:
         return normalize_x_handle(handle) == "VerifiedCreator"
 
     _patch_verify(monkeypatch, _fake_verify)
@@ -183,7 +184,7 @@ def test_actor_patch_accepts_mocked_verified(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(data_dir))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{data_dir / 'test.db'}")
 
-    def _fake_verify(handle: str, *, client=None, timeout: float = 12.0) -> bool:
+    def _fake_verify(handle: str, *, client: httpx.Client | None = None, timeout: float = 12.0) -> bool:
         return normalize_x_handle(handle) == "OkHandle"
 
     _patch_verify(monkeypatch, _fake_verify)

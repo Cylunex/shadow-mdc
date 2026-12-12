@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from selectolax.parser import HTMLParser
+from selectolax.parser import HTMLParser, Node
 
 from ..domain import ReviewHighlight
 
@@ -87,9 +87,9 @@ def parse_short_reviews(root: HTMLParser, *, provider: str, limit: int = 5) -> t
     return tuple(highlights)
 
 
-def _first_child_text(node: object, selectors: tuple[str, ...]) -> str | None:
+def _first_child_text(node: Node, selectors: tuple[str, ...]) -> str | None:
     for selector in selectors:
-        child = node.css_first(selector)  # type: ignore[attr-defined]
+        child = node.css_first(selector)
         if child is None:
             continue
         value = child.text(separator=" ", strip=True)

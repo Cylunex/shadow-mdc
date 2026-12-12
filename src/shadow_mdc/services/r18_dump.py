@@ -13,10 +13,11 @@ import sqlite3
 import threading
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from ..dmm_ids import content_id_candidates
 from ..domain import Artwork, ProviderRecord
@@ -201,7 +202,7 @@ def _pg_value(raw: str) -> str | None:
     )
 
 
-def _open_dump(path: Path):
+def _open_dump(path: Path) -> TextIO:
     if str(path).endswith(".gz"):
         return gzip.open(path, "rt", encoding="utf-8", errors="replace", newline="\n")
     return path.open("rt", encoding="utf-8", errors="replace", newline="\n")
@@ -237,7 +238,7 @@ def _row_dict(columns: Sequence[str], values: Sequence[str | None]) -> dict[str,
 
 
 def nfkc(value: str) -> str:
-    """Unicode NFKC (full-width ＳＳＩＳ－１２３ → SSIS-123) before code parsing."""
+    """Normalize full-width letters, separators and digits before parsing a code."""
 
     return unicodedata.normalize("NFKC", value)
 
@@ -465,10 +466,8 @@ def import_dump_to_sqlite(
         committed = True
     except BaseException:
         committed = False
-        try:
+        with suppress(sqlite3.Error):
             connection.rollback()
-        except sqlite3.Error:
-            pass
         raise
     finally:
         try:
@@ -552,7 +551,9 @@ _SERVICE_RANK = {"digital": 0, "mono": 1}
 
 
 def _row_norm(row: Any) -> str | None:
-    norm = row["dvd_id_norm"] if "dvd_id_norm" in row.keys() else None
+    # sqlite3.Row iterates values, so look up columns by name explicitly.
+    columns = row.keys()
+    norm = row["dvd_id_norm"] if "dvd_id_norm" in columns else None
     if not norm and row["dvd_id"]:
         norm = _dvd_keys(str(row["dvd_id"]))[0]
     return str(norm) if norm else None
@@ -579,7 +580,9 @@ def resolve_service_duplicates(rows: Sequence[Any]) -> VideoMatch:
     labels = tuple(f"{row['content_id']}/{row['service_code'] or ''}" for row in rows)
     ranked = sorted(
         rows,
-        key=lambda row: (_SERVICE_RANK.get(str(row["service_code"] or ""), 2), str(row["service_code"] or "")),
+        key=lambda row: (
+            _SERVICE_RANK.get(str(row["service_code"] or ""), 2), str(row["service_code"] or ""),
+        ),
     )
     chosen = ranked[0]
     service = chosen["service_code"] or ""
@@ -588,9 +591,10 @@ def resolve_service_duplicates(rows: Sequence[Any]) -> VideoMatch:
     others = ranked[1:]
     if not all(_same_work(chosen, other) for other in others):
         return VideoMatch(None, labels)
-    merged = {key: chosen[key] for key in chosen.keys()}
+    merged = dict(chosen)
     for other in others:
-        for key in other.keys():
+        columns = other.keys()
+        for key in columns:
             if merged.get(key) in (None, "") and other[key] not in (None, ""):
                 merged[key] = other[key]
     merged["_alt_content_ids"] = tuple(str(other["content_id"]) for other in others)
@@ -847,7 +851,8 @@ class R18DumpStore:
         if not title:
             return None
         content_id = str(row["content_id"])
-        related = (content_id, *(row["_alt_content_ids"] if "_alt_content_ids" in row.keys() else ()))
+        columns = row.keys()
+        related = (content_id, *(row["_alt_content_ids"] if "_alt_content_ids" in columns else ()))
         actresses: list[ActressRow] = []
         directors: list[str] = []
         tags: list[str] = []

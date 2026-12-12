@@ -71,7 +71,8 @@ _AUTH_ACTIONS = frozenset(
 _FEMALE = 0
 # Category words that must never be stored as performers (see ca2675e nav bug).
 _NON_PERFORMER_LABELS = frozenset(
-    {"有碼", "有码", "無碼", "无码", "歐美", "欧美", "FC2", "動漫", "动漫", "素人", "censored", "uncensored", "western"}
+    {"有碼", "有码", "無碼", "无码", "歐美", "欧美", "FC2", "動漫", "动漫", "素人",
+     "censored", "uncensored", "western"}
 )
 
 
@@ -248,7 +249,9 @@ def female_actor_names(actors: object) -> tuple[str, ...]:
     return tuple(name for name, _gender in entries)
 
 
-def parse_movie_detail(data: Mapping[str, Any], *, site_base_url: str = "https://javdb.com") -> ProviderRecord:
+def parse_movie_detail(
+    data: Mapping[str, Any], *, site_base_url: str = "https://javdb.com",
+) -> ProviderRecord:
     """Map ``/api/v4/movies/{id}`` ``data`` into a provider record (``provider=javdb``)."""
 
     movie = data.get("movie") if isinstance(data.get("movie"), Mapping) else data
@@ -507,7 +510,7 @@ class JavDBAppApi:
         return movies
 
     async def rankings(self, zone: str = "censored", period: str = "daily") -> list[JavDBApiMovie]:
-        """``GET /api/v1/rankings`` — one fixed list (~60 rows) per zone × period."""
+        """Return one fixed list of about 60 rows per zone and period."""
 
         normalized_zone = zone.strip().casefold()
         data = await self.get_json(
@@ -573,7 +576,7 @@ class JavDBAppApi:
         record = parse_movie_detail(data, site_base_url=self._site_base_url)
         try:
             highlights = await self.reviews(mid)
-        except Exception:  # noqa: BLE001 — reviews must not fail detail scrape
+        except Exception:  # reviews must not fail detail scrape
             return record
         if not highlights:
             return record

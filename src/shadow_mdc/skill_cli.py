@@ -147,7 +147,9 @@ def main(argv: list[str] | None = None) -> int:
         help="only after reading original target/task state and reconciling the unknown write",
     )
     batch.add_argument("--pace-seconds", type=float, default=0.25)
-    check = commands.add_parser("batch-check", help="read target and task evidence for interrupted batch items")
+    check = commands.add_parser(
+        "batch-check", help="read target and task evidence for interrupted batch items"
+    )
     check.add_argument("manifest")
     check.add_argument("--receipt", required=True)
     args = parser.parse_args(argv)

@@ -6,11 +6,10 @@ from pathlib import Path
 import pytest
 
 from shadow_mdc.dmm_ids import content_id_candidates
-from shadow_mdc.enums import ContentFamily
+from shadow_mdc.domain import IdentityHints
+from shadow_mdc.enums import ContentFamily, QueryMode
 from shadow_mdc.identity import extract_code
 from shadow_mdc.providers.r18_dump import R18DumpProvider
-from shadow_mdc.domain import IdentityHints
-from shadow_mdc.enums import QueryMode
 from shadow_mdc.services.r18_dump import (
     PROVIDER_ID,
     R18DumpStore,
@@ -58,8 +57,14 @@ COPY public.derived_maker (id, name_en, name_ja) FROM stdin;
 COPY public.derived_actress (id, name_romaji, image_url, name_kanji, name_kana) FROM stdin;
 10	Yua Mikami	mikami\t三上悠亜\tみかみゆあ
 \\.
-COPY public.derived_video (content_id, dvd_id, title_en, title_ja, comment_en, comment_ja, runtime_mins, release_date, sample_url, maker_id, label_id, series_id, jacket_full_url, jacket_thumb_url, gallery_full_first, gallery_full_last, gallery_thumb_first, gallery_thumb_last, site_id, service_code) FROM stdin;
-ssis00123	SSIS-123	EN Title	日本語タイトル	\\N	プロット	120	2021-05-01	\\N	1	\\N	\\N	digital/video/ssis00123/ssis00123pl	digital/video/ssis00123/ssis00123ps	digital/video/ssis00123/ssis00123jp-1	digital/video/ssis00123/ssis00123jp-2	\\N	\\N	1	dvd
+COPY public.derived_video (content_id, dvd_id, title_en, title_ja,\
+ comment_en, comment_ja, runtime_mins, release_date, sample_url, maker_id, label_id, series_id,\
+ jacket_full_url, jacket_thumb_url, gallery_full_first, gallery_full_last,\
+ gallery_thumb_first, gallery_thumb_last, site_id, service_code) FROM stdin;
+ssis00123	SSIS-123	EN Title	日本語タイトル	\\N	プロット	120	2021-05-01	\\N	1	\\N	\\N\
+	digital/video/ssis00123/ssis00123pl	digital/video/ssis00123/ssis00123ps\
+	digital/video/ssis00123/ssis00123jp-1	digital/video/ssis00123/ssis00123jp-2\
+	\\N	\\N	1	dvd
 \\.
 COPY public.derived_video_actress (content_id, actress_id, ordinality, release_date) FROM stdin;
 ssis00123	10	1	2021-05-01

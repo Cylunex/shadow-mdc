@@ -619,14 +619,19 @@ def merge_portable_work_fields(work: Work, source: dict[str, object]) -> bool:
 
     locks = set(work.field_locks or [])
     sources = dict(work.field_sources or {})
-    src_sources = source.get("field_sources") if isinstance(source.get("field_sources"), dict) else {}
+    raw_sources = source.get("field_sources")
+    src_sources = raw_sources if isinstance(raw_sources, dict) else {}
     changed = False
 
-    incoming_tags = source.get("tags") if isinstance(source.get("tags"), list) else []
-    if incoming_tags and "tags" not in locks:
+    incoming_tags = source.get("tags")
+    if isinstance(incoming_tags, list) and incoming_tags and "tags" not in locks:
         current = list(work.tags or [])
         seen = {str(t) for t in current}
-        added = [str(t) for t in incoming_tags if isinstance(t, str) and t and t not in seen and not seen.add(t)]
+        added = []
+        for tag in incoming_tags:
+            if isinstance(tag, str) and tag and tag not in seen:
+                seen.add(tag)
+                added.append(tag)
         if added:
             work.tags = [*current, *added]
             changed = True
@@ -650,7 +655,9 @@ def merge_portable_work_fields(work: Work, source: dict[str, object]) -> bool:
         if getattr(work, original_name) is None and original_name not in locks:
             src_original = source.get(original_name)
             setattr(work, original_name, src_original or current or None)
-            sources[original_name] = str(src_sources.get(original_name) or sources.get(name, "catalog-import"))
+            sources[original_name] = str(
+                src_sources.get(original_name) or sources.get(name, "catalog-import")
+            )
         setattr(work, name, value)
         sources[name] = src_kind
         changed = True

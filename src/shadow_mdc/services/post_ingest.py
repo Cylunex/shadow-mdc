@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 
 
 def build_work_translator(
-    settings: "Settings", client: httpx.AsyncClient, *, enabled: bool | None = None
+    settings: Settings, client: httpx.AsyncClient, *, enabled: bool | None = None
 ) -> GoogleTitleTranslator:
     backends = build_translation_backends(
         client,
@@ -72,7 +72,7 @@ def work_needs_translation(work: Work) -> bool:
 
 
 async def translate_after_ingest(
-    repo: "Repository", work: Work | None, translator: Any, *, timeout: float = 90.0
+    repo: Repository, work: Work | None, translator: Any, *, timeout: float = 90.0
 ) -> str:
     """Translate one work; returns a status string, never raises."""
 
@@ -88,7 +88,7 @@ async def translate_after_ingest(
             timeout,
         )
         return "failed"
-    except Exception as exc:  # noqa: BLE001 - ingest must not break on translation
+    except Exception as exc:  # ingest must not break on translation
         log.warning("post-ingest translation failed for %s: %s", getattr(work, "id", "?"), exc)
         return "failed"
 
@@ -110,7 +110,7 @@ class TranslationBackfillStats:
 
 
 def _candidate_ids(
-    database: "Database",
+    database: Database,
     *,
     work_ids: Iterable[str] | None,
     since: datetime | None,
@@ -131,7 +131,7 @@ def _candidate_ids(
 
 
 async def translate_pending_works(
-    database: "Database",
+    database: Database,
     translator: Any,
     *,
     work_ids: Iterable[str] | None = None,
@@ -154,7 +154,7 @@ async def translate_pending_works(
     after_id = state.get("last_id") if work_ids is None and since is None else None
     try:
         ids = _candidate_ids(database, work_ids=work_ids, since=since, after_id=after_id)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.warning("post-ingest translation scan failed: %s", exc)
         return stats
     batch = ids[:limit] if limit else ids
@@ -167,7 +167,7 @@ async def translate_pending_works(
                 status = await translate_after_ingest(
                     repo, repo.get_work(work_id), translator, timeout=timeout
                 )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.warning("translation backfill commit failed for %s: %s", work_id, exc)
             status = "failed"
         if status == "translated":
@@ -187,8 +187,8 @@ async def translate_pending_works(
 
 
 async def run_post_ingest_translation(
-    settings: "Settings",
-    database: "Database",
+    settings: Settings,
+    database: Database,
     *,
     work_ids: Iterable[str] | None = None,
     since: datetime | None = None,
@@ -212,7 +212,7 @@ async def run_post_ingest_translation(
     try:
         translator = build_work_translator(settings, http)
         return await translate_pending_works(database, translator, work_ids=work_ids, since=since)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.warning("post-ingest translation hook failed: %s", exc)
         return None
     finally:
@@ -269,8 +269,9 @@ def run_script_with_post_ingest(main_fn: Any, *, argv: list[str] | None = None) 
             database = Database(settings.database_url)
             stats = asyncio.run(run_post_ingest_translation(settings, database, since=started))
             if stats is not None:
-                print("post-ingest translate: " + json.dumps(stats.as_dict(), ensure_ascii=False), file=sys.stderr)
-        except Exception as exc:  # noqa: BLE001
+                summary = json.dumps(stats.as_dict(), ensure_ascii=False)
+                print("post-ingest translate: " + summary, file=sys.stderr)
+        except Exception as exc:
             print(f"post-ingest translate failed: {exc}", file=sys.stderr)
     if exit_exc is not None:
         raise exit_exc

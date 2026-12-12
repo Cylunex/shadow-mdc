@@ -31,6 +31,7 @@ def _wait_task(client: TestClient, task_id: str) -> dict[str, object]:
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         result = client.get(f"/api/tasks/{task_id}").json()
+        assert isinstance(result, dict)
         if result["finished_at"]:
             return result
         time.sleep(0.025)
@@ -104,6 +105,7 @@ def test_startup_recovers_scan_without_reprocessing_a_committed_file(
     with TestClient(app) as client:
         result = _wait_task(client, task_id)
         assert result["status"] == "succeeded"
+        assert isinstance(result["summary"], dict)
         assert result["summary"]["skipped"] == 1
         assert result["summary"]["updated"] == 1
     with db.session() as session:

@@ -16,9 +16,10 @@ NAS routine (after deploy of this commit)::
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timezone
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Mapping, Sequence
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -173,6 +174,20 @@ def _state_rank(state: str) -> int:
     return order.get(state, 0)
 
 
+@dataclass(slots=True)
+class _ChartBucket:
+    key: str
+    provider: str
+    external_id: str
+    source_url: str
+    code: str | None
+    title: str
+    state: str
+    thumb_url: str | None
+    appearances: list[ChartAppearance] = field(default_factory=list)
+    score: float = 0.0
+
+
 def score_browse_pages(
     pages: Mapping[str, Sequence[DiscoverItem]],
     *,
@@ -185,7 +200,7 @@ def score_browse_pages(
     """
 
     table = dict(LIST_WEIGHTS if weights is None else weights)
-    buckets: dict[str, dict[str, object]] = {}
+    buckets: dict[str, _ChartBucket] = {}
     provider_index: dict[str, str] = {}
 
     for list_name, items in pages.items():
@@ -199,8 +214,8 @@ def score_browse_pages(
                 old_key = provider_index[provider_key]
                 if old_key in buckets and old_key != key:
                     buckets[key] = buckets.pop(old_key)
-                    buckets[key]["key"] = key
-                    buckets[key]["code"] = item.code
+                    buckets[key].key = key
+                    buckets[key].code = item.code
 
             bucket = buckets.get(key)
             if bucket is None and provider_key in provider_index:
@@ -210,67 +225,54 @@ def score_browse_pages(
                     key = mapped
 
             if bucket is None:
-                bucket = {
-                    "key": key,
-                    "provider": item.provider,
-                    "external_id": item.external_id,
-                    "source_url": item.source_url,
-                    "code": item.code,
-                    "title": item.title,
-                    "state": item.state,
-                    "thumb_url": item.thumb_url,
-                    "appearances": [],
-                    "score": 0.0,
-                }
+                bucket = _ChartBucket(
+                    key=key, provider=item.provider, external_id=item.external_id,
+                    source_url=item.source_url, code=item.code, title=item.title,
+                    state=item.state, thumb_url=item.thumb_url,
+                )
                 buckets[key] = bucket
             else:
-                if bucket["code"] is None and item.code:
-                    bucket["code"] = item.code
+                if bucket.code is None and item.code:
+                    bucket.code = item.code
                     if code and key != code and code not in buckets:
                         buckets[code] = buckets.pop(key)
                         key = code
                         bucket = buckets[key]
-                        bucket["key"] = code
-                if item.title and (
-                    not bucket["title"] or len(item.title) > len(str(bucket["title"]))
-                ):
-                    bucket["title"] = item.title
-                if item.thumb_url and not bucket["thumb_url"]:
-                    bucket["thumb_url"] = item.thumb_url
-                if _state_rank(item.state) > _state_rank(str(bucket["state"])):
-                    bucket["state"] = item.state
-                bucket["provider"] = item.provider
-                bucket["external_id"] = item.external_id
-                bucket["source_url"] = item.source_url
+                        bucket.key = code
+                if len(item.title) > len(bucket.title):
+                    bucket.title = item.title
+                if item.thumb_url and not bucket.thumb_url:
+                    bucket.thumb_url = item.thumb_url
+                if _state_rank(item.state) > _state_rank(bucket.state):
+                    bucket.state = item.state
+                bucket.provider = item.provider
+                bucket.external_id = item.external_id
+                bucket.source_url = item.source_url
 
             provider_index[provider_key] = key
             points = appearance_score(list_name, index, weights=table)
-            appearances = bucket["appearances"]
-            assert isinstance(appearances, list)
-            appearances.append(
+            bucket.appearances.append(
                 ChartAppearance(
                     list_name=list_name, rank=index, weight=weight, points=points
                 )
             )
-            bucket["score"] = float(bucket["score"]) + points
+            bucket.score += points
 
     candidates: list[ChartCandidate] = []
     for bucket in buckets.values():
-        raw_appearances = bucket["appearances"]
-        assert isinstance(raw_appearances, list)
-        appearances = tuple(sorted(raw_appearances, key=lambda a: (-a.weight, a.rank)))
+        appearances = tuple(sorted(bucket.appearances, key=lambda a: (-a.weight, a.rank)))
         candidates.append(
             ChartCandidate(
-                key=str(bucket["key"]),
-                provider=str(bucket["provider"]),
-                external_id=str(bucket["external_id"]),
-                source_url=str(bucket["source_url"]),
-                code=bucket["code"] if isinstance(bucket["code"], str) else None,
-                title=str(bucket["title"]),
-                state=str(bucket["state"]),
-                thumb_url=bucket["thumb_url"] if isinstance(bucket["thumb_url"], str) else None,
+                key=bucket.key,
+                provider=bucket.provider,
+                external_id=bucket.external_id,
+                source_url=bucket.source_url,
+                code=bucket.code,
+                title=bucket.title,
+                state=bucket.state,
+                thumb_url=bucket.thumb_url,
                 appearances=appearances,
-                score=float(bucket["score"]),
+                score=bucket.score,
                 list_count=len(appearances),
             )
         )
@@ -407,7 +409,7 @@ async def collect_browse_pages(
                     failures.append(f"{provider_id}/{list_name}: empty")
             except ValueError as exc:
                 failures.append(f"{provider_id}/{list_name}: unsupported ({exc})")
-            except Exception as exc:  # noqa: BLE001 - surface per-list, continue others
+            except Exception as exc:  # surface per-list, continue others
                 failures.append(f"{provider_id}/{list_name}: {type(exc).__name__}: {exc}")
     return pages, tuple(failures)
 
@@ -507,7 +509,7 @@ async def seed_daily_chart(
                     source_fallback=seed_result.fallback,
                 )
             )
-        except Exception as exc:  # noqa: BLE001 - continue remaining candidates
+        except Exception as exc:  # continue remaining candidates
             failures.append(
                 SeedFailure(
                     key=candidate.key,
@@ -521,7 +523,7 @@ async def seed_daily_chart(
         run_date=day.isoformat(),
         dry_run=dry_run,
         limit=limit,
-        lists_scanned=tuple(str(name) for name in pages.keys()),
+        lists_scanned=tuple(str(name) for name in pages),
         browse_sources=tuple(browse_sources),
         considered=tuple(considered),
         seeded=tuple(seeded),
@@ -540,4 +542,4 @@ async def seed_daily_chart(
 
 
 def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()

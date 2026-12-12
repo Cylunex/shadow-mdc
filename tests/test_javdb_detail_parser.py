@@ -27,7 +27,10 @@ def test_detail_panel_fields_ignore_site_navbar() -> None:
 
     assert record.code == "DLDSS-546"
     assert record.external_id == "AqJ5AK"
-    assert record.title == "市民プールそのうち出禁確定。 ’バグった’競泳水着の人妻が週3泳ぎにやってきますー。 叶愛"
+    assert record.title == (
+        "市民プールそのうち出禁確定。 \u2019バグった\u2019"
+        "競泳水着の人妻が週3泳ぎにやってきますー。 叶愛"
+    )
     assert record.title != record.code
     # Female performers only; the four male actors are unmarked in the panel.
     assert record.actors == ("叶愛",)
@@ -106,9 +109,10 @@ def test_hidden_origin_title_preferred_over_zh_translation() -> None:
     html = """
     <h2 class="title is-4">
       <strong>JMD-133 </strong>
-      <strong class="current-title">祭品叔母 ～能讓我無套跟你家美女媽來一發嘛～ 佐佐木明希 </strong>
+      <strong class="current-title">祭品叔母 \uff5e能讓我無套跟你家美女媽來一發嘛\uff5e 佐佐木明希 </strong>
       <a href="javascript:;" class="meta-link" data-movie-detail-target="showOriginTitle">顯示原標題</a>
-      <span style="display: none" class="origin-title">いけにえ叔母さん～お前んちの美人な母ちゃん、生でヤラしてくれないかな～ 佐々木あき</span>
+      <span style="display: none" class="origin-title">\
+いけにえ叔母さん\uff5eお前んちの美人な母ちゃん、生でヤラしてくれないかな\uff5e 佐々木あき</span>
     </h2>
     <nav class="panel movie-panel-info">
       <div class="panel-block first-block"><strong>番號:</strong>
@@ -121,6 +125,9 @@ def test_hidden_origin_title_preferred_over_zh_translation() -> None:
     """
     record = parse_javdb_detail(html, "https://javdb.com/v/ZNG0X")
     assert record.code == "JMD-133"
-    assert record.title == "いけにえ叔母さん～お前んちの美人な母ちゃん、生でヤラしてくれないかな～ 佐々木あき"
+    assert (
+        record.title
+        == "いけにえ叔母さん\uff5eお前んちの美人な母ちゃん、生でヤラしてくれないかな\uff5e 佐々木あき"
+    )
     assert record.original_title == record.title
     assert record.actors == ("佐々木あき",)

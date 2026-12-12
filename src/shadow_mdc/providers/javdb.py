@@ -8,8 +8,8 @@ from selectolax.parser import HTMLParser, Node
 from ..domain import Artwork, IdentityHints, ProviderDescriptor, ProviderRecord
 from ..enums import ContentFamily, QueryMode
 from ..identity import extract_code
-from .base import HttpProvider, ProviderError
 from ..media.magnets import MagnetLink, parse_magnet_links_from_html
+from .base import HttpProvider, ProviderError
 from .html import (
     absolute,
     first_text,
@@ -95,7 +95,8 @@ class JavDBProvider(HttpProvider):
                 failure = next((item for item in records if isinstance(item, JavDBApiError)), None)
                 raise failure or JavDBApiError("movie search details were unavailable")
             except JavDBApiError as exc:
-                reason = "blocked" if isinstance(exc, JavDBApiAuthRequired) or exc.status in (403, 429) else "http"
+                blocked = isinstance(exc, JavDBApiAuthRequired) or exc.status in (403, 429)
+                reason = "blocked" if blocked else "http"
                 app_error = ProviderError(self.descriptor.id, reason, "authenticated app search unavailable")
             try:
                 fallback = await self._search_html(hints.term)
@@ -147,7 +148,7 @@ class JavDBProvider(HttpProvider):
         if api is not None and record.external_id:
             try:
                 highlights = await api.reviews(record.external_id)
-            except Exception:  # noqa: BLE001 — reviews must not fail HTML scrape
+            except Exception:  # reviews must not fail HTML scrape
                 highlights = ()
             if highlights:
                 return record.model_copy(update={"reviews": highlights})
@@ -210,7 +211,7 @@ def _panel_blocks(root: HTMLParser) -> dict[str, Node]:
         label_node = block.css_first("strong")
         if label_node is None:
             continue
-        label = label_node.text(strip=True).rstrip(":：").strip()
+        label = label_node.text(strip=True).rstrip(":\uff1a").strip()
         for key, names in _PANEL_LABELS.items():
             if label in names and key not in blocks:
                 blocks[key] = block
@@ -387,7 +388,9 @@ def parse_javdb_detail(html: str, url: str) -> ProviderRecord:
     artwork = image_artwork(root, url)
     if not artwork:
         cover = root.css_first("img.video-cover")
-        cover_url = absolute(url, cover.attributes.get("src") or cover.attributes.get("data-src")) if cover else None
+        cover_url = (
+            absolute(url, cover.attributes.get("src") or cover.attributes.get("data-src")) if cover else None
+        )
         if cover_url and cover_url.startswith(("http://", "https://")):
             artwork = (Artwork.model_validate({"url": cover_url, "kind": "thumb"}),)
 

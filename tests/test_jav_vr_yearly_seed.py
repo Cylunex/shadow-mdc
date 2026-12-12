@@ -4,10 +4,10 @@ from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.enums import ContentFamily, MediaCategory
 from shadow_mdc.services.jav_vr_yearly_seed import (
     JavVrYearlySeedCatalog,
-    dmm_content_id,
     guess_vr_dmm_cover_urls,
     seed_jav_vr_yearly_top,
 )
+from shadow_mdc.services.jav_yearly_seed import dmm_content_id
 
 
 def test_vr_dmm_content_id_padding() -> None:

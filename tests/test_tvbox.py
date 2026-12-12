@@ -125,7 +125,9 @@ def test_import_and_play_without_relay(tmp_path: Path, monkeypatch: pytest.Monke
         fallback = client.post(item_path + "/resolve", headers=headers, json={"episode_id": backup["id"]})
         assert fallback.json() == resolved.json()
         assert any(url.endswith("/bad.ts") for url in calls)
-        missing = client.post(item_path + "/resolve", headers=headers, json={"episode_id": detail["episodes"][1]["id"]})
+        missing = client.post(
+            item_path + "/resolve", headers=headers, json={"episode_id": detail["episodes"][1]["id"]}
+        )
         assert missing.status_code == 502
         # A changed or temporarily broken upstream leaves the active directory available.
         categories[:] = []

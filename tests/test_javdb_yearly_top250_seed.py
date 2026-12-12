@@ -6,6 +6,7 @@ import sqlite3
 from pathlib import Path
 
 from shadow_mdc.services.javdb_yearly_top250_seed import (
+    YearlyTop250Entry,
     discover_yearly_top250_on_disk,
     load_yearly_top250_from_sqlite,
     merge_top250_year_sections,
@@ -48,7 +49,7 @@ def test_load_yearly_top250_dedupes_and_filters(tmp_path: Path) -> None:
     db = tmp_path / "jinjier.sqlite3"
     _write_mini_sqlite(db)
     entries = load_yearly_top250_from_sqlite(db, years=[2008, 2009])
-    by_year = {}
+    by_year: dict[int, list[YearlyTop250Entry]] = {}
     for entry in entries:
         by_year.setdefault(entry.year, []).append(entry)
     assert sorted(by_year) == [2008, 2009]

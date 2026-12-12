@@ -48,6 +48,7 @@ from .pan_common import (
     AuthRejectionStore,
     BackoffGate,
     SingleFlight,
+    VideoListing,
     shared_gate,
 )
 from .pan_common import (
@@ -67,7 +68,6 @@ from .pan_common import (
 )
 from .pan_common import (
     RemoteVideo as RemoteVideo,
-    VideoListing,
 )
 from .pan_common import (
     ScanPacer as ScanPacer,
@@ -100,7 +100,9 @@ OFFLINE_EXISTS_CODE = 10008
 # gone, and must not trigger export cleanup.
 FILE_GONE_CODES = frozenset({20013, 20018, 31003, 50015, 70005, 70008, 90008, 430004})
 # The access token itself is dead/garbled: refresh once, then retry the call.
-ACCESS_TOKEN_CODES = frozenset({99, 990001, 40101032, 40140116, 40140119, 40140123, 40140124, 40140125, 40140126})
+ACCESS_TOKEN_CODES = frozenset({
+    99, 990001, 40101032, 40140116, 40140119, 40140123, 40140124, 40140125, 40140126,
+})
 # "Too frequent" answers (590075 web, 40140117 refresh throttled): back off, don't refresh.
 THROTTLE_CODES = frozenset({590075, 40140117})
 # refreshToken answers with these when the refresh token itself is dead

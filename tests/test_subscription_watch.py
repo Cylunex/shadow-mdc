@@ -14,14 +14,10 @@ from shadow_mdc.db.models import WorkMagnet
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import ProviderRecord
 from shadow_mdc.enums import ContentFamily, MediaCategory
-from shadow_mdc.services.library_prefs import (
-    ActorSubscription,
-    LibraryPrefs,
-    LibraryPrefsStore,
-    SubscriptionQueueItem,
-)
+from shadow_mdc.services.library_prefs import LibraryPrefs, LibraryPrefsStore
 from shadow_mdc.services.pan_offline_enqueue import pick_best_magnet
 from shadow_mdc.services.subscription_watch import collect_watch_work_ids
+from shadow_mdc.services.subscriptions import ActorSubscription, SubscriptionQueueItem
 
 
 def test_pick_best_magnet_prefers_subtitle_then_hd() -> None:
@@ -62,7 +58,7 @@ def test_collect_watch_work_ids_includes_want_accepted_and_matches(tmp_path: Pat
                 family=ContentFamily.JAV,
                 category=MediaCategory.JAPAN,
                 source_url="https://javdb.com/v/want1",
-                actors=["Solo"],
+                actors=("Solo",),
                 release_date=date(2026, 1, 1),
             ),
             overwrite=True,
@@ -76,7 +72,7 @@ def test_collect_watch_work_ids_includes_want_accepted_and_matches(tmp_path: Pat
                 family=ContentFamily.JAV,
                 category=MediaCategory.JAPAN,
                 source_url="https://javdb.com/v/acc1",
-                actors=["Star A"],
+                actors=("Star A",),
                 release_date=date(2026, 2, 1),
             ),
             overwrite=True,
@@ -90,7 +86,7 @@ def test_collect_watch_work_ids_includes_want_accepted_and_matches(tmp_path: Pat
                 family=ContentFamily.JAV,
                 category=MediaCategory.JAPAN,
                 source_url="https://javdb.com/v/sub1",
-                actors=["Star A"],
+                actors=("Star A",),
                 release_date=date(2026, 3, 1),
             ),
             overwrite=True,
@@ -104,7 +100,7 @@ def test_collect_watch_work_ids_includes_want_accepted_and_matches(tmp_path: Pat
                 family=ContentFamily.JAV,
                 category=MediaCategory.JAPAN,
                 source_url="https://javdb.com/v/dis1",
-                actors=["Star A"],
+                actors=("Star A",),
                 release_date=date(2026, 4, 1),
             ),
             overwrite=True,
@@ -175,7 +171,7 @@ async def test_watch_run_once_enqueues_offline_for_want_work(
                     family=ContentFamily.JAV,
                     category=MediaCategory.JAPAN,
                     source_url="https://javdb.com/v/auto1",
-                    actors=["Star A"],
+                    actors=("Star A",),
                     release_date=date(2026, 5, 1),
                 ),
                 overwrite=True,
@@ -208,7 +204,7 @@ async def test_watch_run_once_enqueues_offline_for_want_work(
 
         async def fake_submit(
             url: str, *, directory_id: str, info_hash_hint: str | None = None, **kwargs: object
-        ):
+        ) -> dict[str, str]:
             return {"info_hash": (info_hash_hint or "C" * 40).upper()}
 
         monkeypatch.setattr(pan, "status", lambda: {"connected": True, "configured": True})

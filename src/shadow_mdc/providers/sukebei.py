@@ -29,7 +29,9 @@ DEFAULT_BASE_URL = "https://sukebei.nyaa.si"
 # 2_2 = Real Life - Videos (JAV lives here); 0_0 = all as the last resort.
 _CATEGORIES: tuple[str, ...] = ("2_2", "0_0")
 _CODE_PARTS = re.compile(r"^([A-Za-z]+\d*?)[-_ ]?(\d+)([A-Za-z]?)$")
-_IMAGE_URL = re.compile(r"https?://[^\s<>\"')\]]+?\.(?:jpe?g|png|webp|gif)(?:\?[^\s<>\"')\]]*)?", re.IGNORECASE)
+_IMAGE_URL = re.compile(
+    r"https?://[^\s<>\"')\]]+?\.(?:jpe?g|png|webp|gif)(?:\?[^\s<>\"')\]]*)?", re.IGNORECASE,
+)
 _SKIP_IMAGE = re.compile(r"avatar|logo|advert|/static/|default\.png", re.IGNORECASE)
 
 
@@ -119,7 +121,7 @@ def parse_search_html(page: str, *, base_url: str = DEFAULT_BASE_URL) -> list[Su
                 size_bytes = parse_size_label_to_bytes(text)
             elif text.replace(",", "").isdigit():
                 numbers.append(_int(text))
-        seeders, leechers, downloads = (numbers + [0, 0, 0])[:3]
+        seeders, leechers, downloads = [*numbers, 0, 0, 0][:3]
         rows.append(
             SukebeiRow(
                 title=title,
@@ -206,7 +208,10 @@ class SukebeiClient(HttpProvider):
                     f"{self._base_url}/",
                     params={"f": "0", "c": category, "q": query, "s": "seeders", "o": "desc"},
                 )
-                rows = [row for row in parse_search_html(page, base_url=self._base_url) if pattern.search(row.title)]
+                rows = [
+                    row for row in parse_search_html(page, base_url=self._base_url)
+                    if pattern.search(row.title)
+                ]
                 if rows:
                     return rows
         return []

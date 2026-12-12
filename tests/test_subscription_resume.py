@@ -68,7 +68,7 @@ def _work(repo: Repository, code: str, actor: str, released: date) -> str:
             family=ContentFamily.JAV,
             category=MediaCategory.JAPAN,
             source_url=f"https://javdb.com/v/{code.lower()}",
-            actors=[actor],
+            actors=(actor,),
             release_date=released,
         ),
         overwrite=True,

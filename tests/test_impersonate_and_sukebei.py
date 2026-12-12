@@ -4,6 +4,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from curl_cffi import requests as curl_requests
 
 from shadow_mdc.providers import base as base_module
 from shadow_mdc.providers.base import HttpProvider, ProviderError
@@ -171,7 +172,7 @@ async def test_impersonated_get_uses_default_proxy(monkeypatch: pytest.MonkeyPat
             r.url = url  # type: ignore[attr-defined]
             return r
 
-    monkeypatch.setattr(impersonate.curl_requests, "AsyncSession", _Session)
+    monkeypatch.setattr(curl_requests, "AsyncSession", _Session)
     impersonate.set_default_proxy("http://proxy.test:1")
     try:
         result = await impersonate.impersonated_get("https://x.test/")

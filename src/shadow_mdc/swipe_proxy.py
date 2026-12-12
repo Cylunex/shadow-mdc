@@ -88,10 +88,7 @@ def create_swipe_proxy_router(settings: Settings) -> APIRouter:
         # Map /api/swipe/<rest> → sidecar /api/<rest>
         # Also accept /api/swipe/api/<rest> (legacy SWIPEFEED_BASE style) → /api/<rest>
         rest = path.lstrip("/")
-        if rest.startswith("api/"):
-            target_path = f"/{rest}"
-        else:
-            target_path = f"/api/{rest}" if rest else "/api/sites"
+        target_path = f"/{rest}" if rest.startswith("api/") else f"/api/{rest or 'sites'}"
         query = request.url.query
         url = urljoin(upstream + "/", target_path.lstrip("/"))
         if query:

@@ -332,11 +332,12 @@ def _attach_poster(
     target_dir.mkdir(parents=True, exist_ok=True)
     if source is None:
         target = target_dir / "poster.png"
+        actor = seed.actors[0] if seed.actors else seed.title
         try:
-            target.write_bytes(_generate_poster_bytes(seed.title, seed.actors[0] if seed.actors else seed.title))
+            target.write_bytes(_generate_poster_bytes(seed.title, actor))
         except FileNotFoundError:
             target_dir.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(_generate_poster_bytes(seed.title, seed.actors[0] if seed.actors else seed.title))
+            target.write_bytes(_generate_poster_bytes(seed.title, actor))
     else:
         target = target_dir / f"poster{source.suffix.lower() or '.png'}"
         if not target.is_file():

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -17,6 +17,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from shadow_mdc.api import app
+from shadow_mdc.media.nfo import write_nfo
+from shadow_mdc.media.strm import write_strm
 from shadow_mdc.services import pan as pan_module
 from shadow_mdc.services import strm_export, tvbox_stream
 from shadow_mdc.services.emby_notify import EmbyNotifier, post_media_updated
@@ -28,6 +30,7 @@ from shadow_mdc.services.pan import (
     PanSettings,
     RemoteVideo,
     ScanPacer,
+    SourceFingerprint,
     build_strm_locator,
     is_file_gone_error,
 )
@@ -100,7 +103,9 @@ def test_locators_relay_and_openlist_compat() -> None:
 def test_export_relative_dir_studio_code_hierarchy() -> None:
     from shadow_mdc.services.strm_export import export_relative_dir
 
-    work = SimpleNamespace(studio="SODクリエイト", category="Japan", title="x", primary_code="STARS-145", tags=[])
+    work = SimpleNamespace(
+        studio="SODクリエイト", category="Japan", title="x", primary_code="STARS-145", tags=[]
+    )
     assert export_relative_dir("STARS-145", work) == Path("SODクリエイト") / "STARS-145"  # type: ignore[arg-type]
     assert export_relative_dir("STARS-145", None) == Path("Unknown Studio") / "STARS-145"
     assert export_relative_dir("STARS-145", work, template="{group}/{subgroup}/{studio}/{code}") == (  # type: ignore[arg-type]
@@ -133,15 +138,24 @@ def test_export_writes_artwork_then_nfo_then_strm_atomically(
         ],
     )
     order: list[str] = []
-    real_copy, real_nfo, real_strm = strm_export._atomic_copy, strm_export.write_nfo, strm_export.write_strm
-    monkeypatch.setattr(
-        strm_export, "_atomic_copy", lambda s, d: (order.append(f"art:{d.name}"), real_copy(s, d))[1]
-    )
-    monkeypatch.setattr(strm_export, "write_nfo", lambda p, c: (order.append("nfo"), real_nfo(p, c))[1])
+    real_copy = strm_export._atomic_copy
+
+    def copy_art(source: Path, destination: Path) -> None:
+        order.append(f"art:{destination.name}")
+        real_copy(source, destination)
+
+    def save_nfo(path: str | Path, content: str) -> None:
+        order.append("nfo")
+        write_nfo(path, content)
+
+    def save_strm(path: str | Path, locator: str) -> Path:
+        order.append(f"strm:{Path(path).name}")
+        return write_strm(path, locator)
+
+    monkeypatch.setattr(strm_export, "_atomic_copy", copy_art)
+    monkeypatch.setattr(strm_export, "write_nfo", save_nfo)
     monkeypatch.setattr(strm_export, "build_nfo", lambda w, ids, **_kw: "<movie><title>x</title></movie>")
-    monkeypatch.setattr(
-        strm_export, "write_strm", lambda p, loc: (order.append(f"strm:{Path(p).name}"), real_strm(p, loc))[1]
-    )
+    monkeypatch.setattr(strm_export, "write_strm", save_strm)
 
     root = tmp_path / "emby"
     result = export_work(
@@ -218,8 +232,8 @@ def test_legacy_rotation_only_adopts_verified_streams(tmp_path: Path) -> None:
     old = _relay_settings(tmp_path)
     verified = export_work(settings=old, code="A-1", videos=[_video("101", "a.mp4")])
     edited = export_work(settings=old, code="A-2", videos=[_video("102", "b.mp4")])
-    for code, result in (("A-1", verified), ("A-2", edited)):
-        strm_export.write_sidecar(result.directory, code, read_sidecar(result.directory), work_id=None)
+    for code, export in (("A-1", verified), ("A-2", edited)):
+        strm_export.write_sidecar(export.directory, code, read_sidecar(export.directory), work_id=None)
     edited.strm_paths[0].write_text("https://example.com/manual.mp4\n")
     new = old.model_copy(update={"strm_token": "fixture-rotated"})
     result = rewrite_strm_tree(tmp_path, new, previous_settings=old)
@@ -234,8 +248,12 @@ def test_legacy_rotation_only_adopts_verified_streams(tmp_path: Path) -> None:
 def test_export_refuses_to_take_over_another_works_directory(tmp_path: Path) -> None:
     from shadow_mdc.db.models import Work
 
-    first = Work(id="first", title="First", studio="Shared studio", actors=[], directors=[], tags=[], artwork=[])
-    second = Work(id="second", title="Second", studio=first.studio, actors=[], directors=[], tags=[], artwork=[])
+    first = Work(
+        id="first", title="First", studio="Shared studio", actors=[], directors=[], tags=[], artwork=[]
+    )
+    second = Work(
+        id="second", title="Second", studio=first.studio, actors=[], directors=[], tags=[], artwork=[]
+    )
     settings = _relay_settings(tmp_path, strm_layout_template="{studio}")
     exported = export_work(settings=settings, work=first, code="A-1", videos=[_video("101", "a.mp4")])
     before = {p.name: p.read_bytes() for p in exported.directory.iterdir()}
@@ -277,7 +295,11 @@ def test_reconcile_removes_only_definitively_gone(tmp_path: Path) -> None:
     result = asyncio.run(reconcile_deleted(root, exists))
     assert [path.name for path in result.removed] == ["GONE-1"]
     assert not (root / "Unknown Studio" / "GONE-1").exists()
-    assert (root / "Unknown Studio" / "LIVE-1").is_dir() and (root / "Unknown Studio" / "HALF-1").is_dir() and (root / "Unknown Studio" / "UNK-1").is_dir()
+    assert (
+        (root / "Unknown Studio" / "LIVE-1").is_dir()
+        and (root / "Unknown Studio" / "HALF-1").is_dir()
+        and (root / "Unknown Studio" / "UNK-1").is_dir()
+    )
     assert result.unknown == 1 and result.kept == 2 and root.is_dir()
 
 
@@ -335,7 +357,9 @@ def test_strm_quality_versions_and_short_explicit_parts(tmp_path: Path) -> None:
     versions = export_work(settings=_relay_settings(tmp_path), code="ABC-123",
                            videos=[_video("u", "ABC-123-4K.mp4", 100), _video("h", "ABC-123-1080p.mp4", 100)])
     assert len(versions.strm_paths) == 2 and all("-cd" not in path.name for path in versions.strm_paths)
-    stacked = plan_strm_entries("ABC-456", [_video("p1", "movie-disc1.mp4", 100), _video("p2", "movie-disc2.mp4", 2)])
+    stacked = plan_strm_entries(
+        "ABC-456", [_video("p1", "movie-disc1.mp4", 100), _video("p2", "movie-disc2.mp4", 2)]
+    )
     assert [entry.name for entry in stacked] == ["ABC-456-cd1.strm", "ABC-456-cd2.strm"]
     mixed = plan_strm_entries(
         "ABC-456",
@@ -380,8 +404,9 @@ def test_file_gone_error_codes() -> None:
 
 def test_map_to_emby_path(tmp_path: Path) -> None:
     settings = _relay_settings(tmp_path, strm_emby_root="/media/strm")
-    assert map_to_emby_path(tmp_path / "Unknown Studio" / "ABC-1", settings) == "/media/strm/Unknown Studio/ABC-1"
-    assert map_to_emby_path(tmp_path / "Unknown Studio" / "ABC-1", _relay_settings(tmp_path)) == str(tmp_path / "Unknown Studio" / "ABC-1")
+    folder = tmp_path / "Unknown Studio" / "ABC-1"
+    assert map_to_emby_path(folder, settings) == "/media/strm/Unknown Studio/ABC-1"
+    assert map_to_emby_path(folder, _relay_settings(tmp_path)) == str(folder)
 
 
 # ------------------------------------------------------------------ Emby notify
@@ -483,7 +508,7 @@ def test_non_idempotent_requests_are_not_blindly_retried(
     async def no_sleep(_seconds: float) -> None:
         return None
 
-    monkeypatch.setattr(pan_module.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
     monkeypatch.setattr(pan_module, "RATE_LIMIT_SECONDS", 0.0)
     client = _client_with(handler)
     response = asyncio.run(client._request(method, "https://proapi.115.com/x", bearer=True))
@@ -526,13 +551,11 @@ def test_walk_videos_paced_and_recursive(monkeypatch: pytest.MonkeyPatch) -> Non
 
 # ------------------------------------------------------------------ relay
 
-def _fake_source():
-    from shadow_mdc.services.pan import SourceFingerprint
-
+def _fake_source() -> SourceFingerprint:
     return SourceFingerprint(account_id="a1", directory_id="d1", auth_version=1, backend="115_open")
 
 
-async def _passthrough_read(factory):
+async def _passthrough_read[T](factory: Callable[[], Awaitable[T]]) -> T:
     return await factory()
 
 
@@ -602,7 +625,9 @@ def test_relay_retries_overflow_scan_as_soon_as_root_returns(
     relay = StrmRelay(_fake_pan(_FakeRelayClient(download=None, play=None)))
     try:
         assert asyncio.run(relay._sidecar_pick("101", scope, str(root))) is None
-        export_work(settings=_relay_settings(root), code="A-1", videos=[_video("101", "a.mp4")], source_scope=scope)
+        export_work(
+            settings=_relay_settings(root), code="A-1", videos=[_video("101", "a.mp4")], source_scope=scope
+        )
         strm_export._note_export_change(root / "another-export")
         hidden = root.rename(root.with_name("offline"))
         assert asyncio.run(relay._sidecar_pick("101", scope, str(root))) is None
@@ -645,7 +670,9 @@ def test_strm_play_without_user_agent_proxies_with_matching_headers(
         calls.append((path, method, headers["User-Agent"], received_range))
         if path == "/manifest" and not received_range:
             payload = b"#EXTM3U\n#EXTINF:2,\npart.ts\n"
-            response = httpx.Response(200, stream=httpx.ByteStream(payload), request=httpx.Request(method, url))
+            response = httpx.Response(
+                200, stream=httpx.ByteStream(payload), request=httpx.Request(method, url)
+            )
         else:
             response = httpx.Response(
                 206, headers={"content-range": "bytes 0-2/9", "content-length": "3"},

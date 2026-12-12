@@ -157,7 +157,8 @@ def download_latest_dump(
             raise R18DumpDownloadError(f"dump endpoint: HTTP {response.status_code}")
         final_url = str(response.url)
         destination = target_dir / _dump_name(final_url)
-        total = int(response.headers["content-length"]) if response.headers.get("content-length", "").isdigit() else None
+        length = response.headers.get("content-length", "")
+        total = int(length) if length.isdigit() else None
         validator = if_range_validator(response.headers.get("etag"), response.headers.get("last-modified"))
         part = destination.with_name(destination.name + ".part")
         meta = destination.with_name(destination.name + ".part.json")

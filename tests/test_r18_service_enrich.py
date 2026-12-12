@@ -90,12 +90,12 @@ async def test_backfill_dry_run_and_partial_failure_preserve_manual_fields(tmp_p
     first = "FIXTURE-123"
     start = datetime(2026, 11, 27, tzinfo=UTC)
     with database.session() as session:
-        work = Work(
+        original = Work(
             title="Existing title", family="jav", primary_code=first, created_at=start,
             actors=["Edited cast"], tags=["Existing tag"], field_locks=["plot"],
             artwork=[{"kind": "poster", "url": "https://images.example.com/local.jpg"}],
         )
-        session.add(work)
+        session.add(original)
         session.add_all(
             Work(
                 title="Existing title", family="jav", primary_code=f"OTHER-{100 + idx}",
@@ -104,7 +104,7 @@ async def test_backfill_dry_run_and_partial_failure_preserve_manual_fields(tmp_p
             for idx in range(100)
         )
         session.flush()
-        work_id = work.id
+        work_id = original.id
 
     calls: list[list[str]] = []
     offline = True
@@ -143,7 +143,10 @@ async def test_backfill_dry_run_and_partial_failure_preserve_manual_fields(tmp_p
         assert resumed.batches_completed == 2 and resumed.processed == 101
         assert resumed.updated == 1 and resumed.not_found == 99 and resumed.error is None
         assert calls[-1] == calls[-2] == ["OTHER-199"]
-        assert await enrich_existing_jav_from_service(database, provider, run_id="test-run", resume=True) == resumed
+        assert (
+            await enrich_existing_jav_from_service(database, provider, run_id="test-run", resume=True)
+            == resumed
+        )
         assert len(calls) == 5
     finally:
         await provider.aclose()

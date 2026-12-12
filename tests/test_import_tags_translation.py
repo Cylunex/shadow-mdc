@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
+from typing import Never
 
 import httpx
 import pytest
+from sqlalchemy import select
 
+import shadow_mdc.services.post_ingest as pi
+from shadow_mdc.config import Settings
+from shadow_mdc.db.models import Work
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import ProviderRecord
 from shadow_mdc.enums import ContentFamily
@@ -27,7 +33,7 @@ def _record(code: str = "ABC-001") -> ProviderRecord:
         code=code,
         title=JA_TITLE,
         plot=JA_PLOT,
-        tags=["巨乳"],
+        tags=("巨乳",),
         family=ContentFamily.JAV,
         language="ja",
     )
@@ -46,7 +52,11 @@ def _make_source_db(path: Path) -> None:
 
 def _import(repo: Repository, src: Path, tmp: Path) -> int:
     return _import_formal_works_from_portable_db(
-        repo=repo, portable_db=src, source_data_dir=tmp / "srcdata", target_artwork_dir=tmp / "art", dry_run=False
+        repo=repo,
+        portable_db=src,
+        source_data_dir=tmp / "srcdata",
+        target_artwork_dir=tmp / "art",
+        dry_run=False,
     )
 
 
@@ -63,13 +73,8 @@ def test_import_merges_custom_tags_and_translations_idempotently(tmp_path: Path)
         with target.session() as session:
             _import(Repository(session), src, tmp_path)
     with target.session() as session:
-        work = Repository(session).find_work_by_code("ABC-001") if hasattr(Repository, "find_work_by_code") else None
-        if work is None:
-            from sqlalchemy import select
-
-            from shadow_mdc.db.models import Work
-
-            work = session.scalars(select(Work)).one()
+        work = Repository(session).find_work_by_code("ABC-001")
+        assert work is not None
         assert work.tags == ["巨乳", "nas-only", "评分:7", "boss-rating"]
         assert work.title == "邻居的垃圾房"
         assert work.original_title == JA_TITLE
@@ -92,10 +97,6 @@ def test_import_respects_locks_and_manual_edits(tmp_path: Path) -> None:
     with target.session() as session:
         _import(Repository(session), src, tmp_path)
     with target.session() as session:
-        from sqlalchemy import select
-
-        from shadow_mdc.db.models import Work
-
         work = session.scalars(select(Work)).one()
         assert work.title == "我的标题"
         assert work.plot == JA_PLOT
@@ -129,12 +130,13 @@ async def test_post_ingest_failure_does_not_raise(tmp_path: Path) -> None:
             assert work.title == JA_TITLE
 
         class Raises:
-            async def translate_work(self, repo, work):  # noqa: ANN001
+            async def translate_work(self, repo: Repository, work: Work) -> Never:
                 raise RuntimeError("x")
 
         with db.session() as session:
             repo = Repository(session)
-            assert await translate_after_ingest(repo, repo.upsert_provider_record(_record(), overwrite=False), Raises()) == "failed"
+            work = repo.upsert_provider_record(_record(), overwrite=False)
+            assert await translate_after_ingest(repo, work, Raises()) == "failed"
 
 
 @pytest.mark.asyncio
@@ -162,12 +164,14 @@ async def test_backfill_translates_bounded_and_resumable(tmp_path: Path) -> None
         assert third.scanned == 0
 
 
-def test_seed_script_wrapper_runs_hook_and_preserves_exit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    import shadow_mdc.services.post_ingest as pi
-
+def test_seed_script_wrapper_runs_hook_and_preserves_exit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     calls: list[object] = []
 
-    async def fake(settings, database, *, since=None, **_):  # noqa: ANN001
+    async def fake(
+        settings: Settings, database: Database, *, since: datetime | None = None, **_: object,
+    ) -> Never:
         calls.append(since)
         raise RuntimeError("translation down")
 

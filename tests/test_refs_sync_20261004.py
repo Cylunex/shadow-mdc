@@ -9,7 +9,7 @@ import asyncio
 import gzip
 import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -57,7 +57,9 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def _json_fixture(name: str) -> dict[str, Any]:
-    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+    payload = json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+    assert isinstance(payload, dict)
+    return payload
 
 
 def _database(tmp_path: Path) -> Database:
@@ -69,7 +71,8 @@ def _database(tmp_path: Path) -> Database:
 # --- challenge detection (javinizer-go challengedetect) ---------------------------
 
 CF_PAGE = """<!DOCTYPE html><html><head><title>Just a moment...</title></head>
-<body><div id="challenge-running"></div><script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script>
+<body><div id="challenge-running"></div>\
+<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script>
 </body></html>"""
 
 
@@ -234,7 +237,10 @@ def test_app_api_movie_detail_survives_reviews_failure() -> None:
     assert record.reviews == ()
 
 
-def _api_handler(responses: dict[str, Any], seen: list[httpx.Request]):
+type _Handler = Callable[[httpx.Request], Coroutine[None, None, httpx.Response]]
+
+
+def _api_handler(responses: dict[str, Any], seen: list[httpx.Request]) -> _Handler:
     async def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         for path, payload in responses.items():
@@ -258,7 +264,9 @@ def test_app_api_rankings_signed_request_and_host_fallback() -> None:
 
     async def run() -> list[Any]:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            api = JavDBAppApi(client, hosts=("https://down.test", "https://up.test"), clock=lambda: 1700000000)
+            api = JavDBAppApi(
+                client, hosts=("https://down.test", "https://up.test"), clock=lambda: 1700000000
+            )
             return await api.rankings("uncensored", "week")
 
     movies = asyncio.run(run())
@@ -272,7 +280,8 @@ def test_app_api_rankings_signed_request_and_host_fallback() -> None:
 def test_app_api_auth_envelope_raises_auth_required() -> None:
     seen: list[httpx.Request] = []
     handler = _api_handler(
-        {"/api/v1/movies/top": {"success": 0, "action": "JWTVerificationError", "message": "token required"}}, seen
+        {"/api/v1/movies/top": {"success": 0, "action": "JWTVerificationError", "message": "token required"}},
+        seen,
     )
 
     async def run() -> None:
@@ -304,7 +313,9 @@ async def test_javdb_search_uses_saved_token_only_on_configured_app_hosts(respon
                 return httpx.Response(401)
             if response == "redirect":
                 return httpx.Response(302, headers={"Location": "https://external.test/collect"})
-            return httpx.Response(200, json={"success": 1, "data": {"movies": [movie] if response == "success" else []}})
+            return httpx.Response(
+                200, json={"success": 1, "data": {"movies": [movie] if response == "success" else []}}
+            )
         if request.url.path == f"/api/v4/movies/{movie_id}":
             return httpx.Response(200, json=fixture)
         return httpx.Response(200, json=_json_fixture("javdb_api_reviews.json"))
@@ -330,7 +341,9 @@ RANKINGS_HTML = """<html><body><nav><a href="/rankings/movies?p=daily&t=censored
 <div class="video-title"><strong>SONE-001</strong> HTML title</div></a></div></div></body></html>"""
 
 
-def _discover_with(api_handler, html_handler) -> tuple[DiscoverService, list[httpx.AsyncClient]]:
+def _discover_with(
+    api_handler: _Handler, html_handler: _Handler,
+) -> tuple[DiscoverService, list[httpx.AsyncClient]]:
     api_client = httpx.AsyncClient(transport=httpx.MockTransport(api_handler))
     html_client = httpx.AsyncClient(transport=httpx.MockTransport(html_handler))
     api = JavDBAppApi(api_client, hosts=("https://api.test",))
@@ -390,7 +403,9 @@ def test_browse_rankings_prefers_app_api(tmp_path: Path) -> None:
         discover, clients = _discover_with(api_handler, html_handler)
         try:
             with _database(tmp_path).session() as session:
-                return await discover.browse(Repository(session), provider="javdb", list_name="rankings_daily")
+                return await discover.browse(
+                    Repository(session), provider="javdb", list_name="rankings_daily"
+                )
         finally:
             for client in clients:
                 await client.aclose()
@@ -489,7 +504,9 @@ def test_magnet_flags_cd_suffix_is_not_subtitle() -> None:
 
 def test_magnet_score_penalises_samples_and_tiny_files() -> None:
     full = magnet_quality_score(name="SONE-001 1080p", size_bytes=5 << 30, has_subtitle=False, hd=False)
-    sample = magnet_quality_score(name="SONE-001 sample 1080p", size_bytes=5 << 30, has_subtitle=False, hd=False)
+    sample = magnet_quality_score(
+        name="SONE-001 sample 1080p", size_bytes=5 << 30, has_subtitle=False, hd=False
+    )
     tiny = magnet_quality_score(name="SONE-001 1080p", size_bytes=100 << 20, has_subtitle=False, hd=False)
     assert full > tiny > sample
 
@@ -536,14 +553,18 @@ class _TruncatedStream(httpx.SyncByteStream):
         raise httpx.ReadError("connection reset")
 
 
-def _dump_transport(*, cut: int | None, range_status: int = 206, blocked: bool = False) -> tuple[httpx.MockTransport, list[httpx.Request]]:
+def _dump_transport(
+    *, cut: int | None, range_status: int = 206, blocked: bool = False
+) -> tuple[httpx.MockTransport, list[httpx.Request]]:
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         if request.url.path == "/dumps/latest":
             if blocked:
-                return httpx.Response(403, text=CF_PAGE, headers={"content-type": "text/html"}, request=request)
+                return httpx.Response(
+                    403, text=CF_PAGE, headers={"content-type": "text/html"}, request=request
+                )
             return httpx.Response(302, headers={"location": DUMP_URL}, request=request)
         headers = {"etag": ETAG, "accept-ranges": "bytes", "content-type": "application/gzip"}
         range_header = request.headers.get("range")
@@ -553,10 +574,14 @@ def _dump_transport(*, cut: int | None, range_status: int = 206, blocked: bool =
             if range_status == 200:
                 return httpx.Response(200, stream=httpx.ByteStream(PAYLOAD), headers=headers, request=request)
             headers["content-range"] = f"bytes {start}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}"
-            return httpx.Response(206, stream=httpx.ByteStream(PAYLOAD[start:]), headers=headers, request=request)
+            return httpx.Response(
+                206, stream=httpx.ByteStream(PAYLOAD[start:]), headers=headers, request=request
+            )
         headers["content-length"] = str(len(PAYLOAD))
         if cut is not None:
-            return httpx.Response(200, stream=_TruncatedStream(PAYLOAD, cut), headers=headers, request=request)
+            return httpx.Response(
+                200, stream=_TruncatedStream(PAYLOAD, cut), headers=headers, request=request
+            )
         return httpx.Response(200, stream=httpx.ByteStream(PAYLOAD), headers=headers, request=request)
 
     return httpx.MockTransport(handler), seen
@@ -587,12 +612,11 @@ def test_r18_download_skips_complete_file(tmp_path: Path) -> None:
 
 def test_r18_download_resumes_from_existing_part_file(tmp_path: Path) -> None:
     transport, _seen = _dump_transport(cut=len(PAYLOAD) // 2)
-    with pytest.raises(R18DumpDownloadError):
-        with httpx.Client(transport=transport) as client:
-            download_latest_dump(
-                tmp_path, client=client, latest_url="https://r18.test/dumps/latest",
-                sleep=lambda _s: None, max_resume_attempts=0,
-            )
+    with pytest.raises(R18DumpDownloadError), httpx.Client(transport=transport) as client:
+        download_latest_dump(
+            tmp_path, client=client, latest_url="https://r18.test/dumps/latest",
+            sleep=lambda _s: None, max_resume_attempts=0,
+        )
     assert (tmp_path / "r18dev_dump_2026-09-29.sql.gz.part").is_file()
     transport, _seen = _dump_transport(cut=10)
     result = _download(tmp_path, transport)
@@ -635,15 +659,18 @@ def test_known_prefix_table_and_candidates() -> None:
 def test_merge_actor_names_dedups_romaji_and_japanese() -> None:
     table = ActressNameMap.from_mapping({"Mikami Yua": "三上悠亜"})
     assert merge_actor_names(["Yua Mikami"], ["三上悠亜"], name_map=table) == ["三上悠亜"]
-    assert merge_actor_names(["三上悠亜"], ["Yua Mikami", "河北彩花"], name_map=table) == ["三上悠亜", "河北彩花"]
+    assert merge_actor_names(["三上悠亜"], ["Yua Mikami", "河北彩花"], name_map=table) == [
+        "三上悠亜",
+        "河北彩花",
+    ]
     assert actor_identity_forms("Mikami Yua", table) & actor_identity_forms("Yua  Mikami", table)
 
 
 # --- MGStage label prefixes (javinizer-go mgstage) ---------------------------------
 
 MGSTAGE_DETAIL = """<html><body><div class="common_detail_cover"><h1>Fixture MG title</h1></div>
-<div class="detail_left"><table><tr><th>品番：</th><td>200GANA-2850</td></tr>
-<tr><th>出演：</th><td><a href="/x">Actress A</a></td></tr></table></div></body></html>"""
+<div class="detail_left"><table><tr><th>品番\uff1a</th><td>200GANA-2850</td></tr>
+<tr><th>出演\uff1a</th><td><a href="/x">Actress A</a></td></tr></table></div></body></html>"""
 MGSTAGE_LANDING = "<html><body><h1>MGS動画</h1></body></html>"
 
 
@@ -663,7 +690,9 @@ def test_mgstage_tries_label_prefix_and_keeps_requested_code() -> None:
     async def run() -> list[Any]:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             provider = MgstageProvider(client, "https://mg.test")
-            return await provider.search(IdentityHints(term="GANA-2850", mode=QueryMode.CODE, code="GANA-2850"))
+            return await provider.search(
+                IdentityHints(term="GANA-2850", mode=QueryMode.CODE, code="GANA-2850")
+            )
 
     records = asyncio.run(run())
     assert requested == ["/product/product_detail/GANA-2850/", "/product/product_detail/200GANA-2850/"]
@@ -675,7 +704,8 @@ def test_mgstage_tries_label_prefix_and_keeps_requested_code() -> None:
 JAVBUS_REAL = """<html><body>
 <nav><a href="https://www.javbus.com/star/navstar">人氣女優</a><a href="/genre/nav">類別</a></nav>
 <div class="container"><h3>SONE-001 Real title</h3>
-<div class="row movie"><div class="col-md-9 screencap"><a class="bigImage" href="/pics/cover/x_b.jpg"><img src="/pics/cover/x_b.jpg"></a></div>
+<div class="row movie"><div class="col-md-9 screencap">\
+<a class="bigImage" href="/pics/cover/x_b.jpg"><img src="/pics/cover/x_b.jpg"></a></div>
 <div class="col-md-3 info">
 <p><span class="header">識別碼:</span> <span style="color:#CC0000;">SONE-001</span></p>
 <p><span class="header">發行日期:</span> 2024-01-02</p>
@@ -766,7 +796,7 @@ def test_artwork_prefers_awsimgsrc_and_falls_back_on_404(tmp_path: Path) -> None
     jpeg = b"\xff\xd8\xff\xe0" + b"0" * 64
     seen: list[str] = []
 
-    def make_handler(mirror_status: int):
+    def make_handler(mirror_status: int) -> _Handler:
         async def handler(request: httpx.Request) -> httpx.Response:
             seen.append(request.url.host)
             if request.url.host == "awsimgsrc.dmm.com" and mirror_status != 200:

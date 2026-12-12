@@ -25,7 +25,9 @@ FIXTURES = Path(__file__).parent / "fixtures" / "javranking"
 
 
 def _load_fixture_index() -> dict[str, object]:
-    return json.loads((FIXTURES / "search-index.json").read_text(encoding="utf-8"))
+    index = json.loads((FIXTURES / "search-index.json").read_text(encoding="utf-8"))
+    assert isinstance(index, dict)
+    return index
 
 
 def test_parse_search_index_fixture() -> None:

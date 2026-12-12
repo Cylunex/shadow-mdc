@@ -8,6 +8,7 @@ from xml.etree import ElementTree
 
 import pytest
 
+from shadow_mdc.db.models import Work
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import ProviderRecord
 from shadow_mdc.enums import ContentFamily
@@ -34,7 +35,7 @@ def _nfo(path: Path, extra: str) -> Path:
     return path
 
 
-def _scraped(repository: Repository) -> object:
+def _scraped(repository: Repository) -> Work:
     return repository.upsert_provider_record(
         ProviderRecord(
             provider="javdb",

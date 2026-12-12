@@ -47,7 +47,7 @@ def test_works_list_is_lean_and_cached(tmp_path: Path, monkeypatch: pytest.Monke
         plot="Should not appear in list payload",
         family=ContentFamily.JAV,
         actors=("Actor A", "Actor B"),
-        tags=["巨乳", "中出"],
+        tags=("巨乳", "中出"),
     )
 
     with TestClient(app) as client:

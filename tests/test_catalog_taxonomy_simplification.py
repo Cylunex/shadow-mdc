@@ -99,7 +99,8 @@ def test_genres_move_to_tags_without_changing_language_or_losing_source_markers(
         client.get("/api/catalog/playlists", headers={"X-Catalog-Owner": "test"}).json()[0]["work_ids"] == []
     )
     with runtime.database.session() as session:
-        assert session.get(Work, "a").tags == ["forum"]  # type: ignore[union-attr]
+        updated = session.get(Work, "a")
+        assert updated is not None and updated.tags == ["forum"]
 
 
 def test_runtime_boundaries_facets_playlists_and_mobile_share_the_same_filter(client: TestClient) -> None:

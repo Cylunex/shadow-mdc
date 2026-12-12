@@ -2,7 +2,16 @@ import hashlib
 import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
-from xml.etree.ElementTree import Element, ParseError, SubElement, TreeBuilder, XMLParser, fromstring, indent, tostring
+from xml.etree.ElementTree import (
+    Element,
+    ParseError,
+    SubElement,
+    TreeBuilder,
+    XMLParser,
+    fromstring,
+    indent,
+    tostring,
+)
 
 from ..db.models import ExternalIdentity, MediaAsset, Work
 from ..domain import MediaTechnicalInfo, NfoActorCredit, NfoDetails
@@ -46,8 +55,11 @@ def build_nfo(
     if label:
         SubElement(movie, "label").text = label
     if getattr(work, "rating_value", None) is not None and work.rating_max:
-        rating = SubElement(SubElement(movie, "ratings"), "rating",
-                            {"name": work.rating_source or "default", "max": str(work.rating_max), "default": "true"})
+        rating = SubElement(
+            SubElement(movie, "ratings"),
+            "rating",
+            {"name": work.rating_source or "default", "max": str(work.rating_max), "default": "true"},
+        )
         _element(rating, "value", work.rating_value)
         _element(rating, "votes", work.rating_count)
     if work.category and work.category != "Other":
@@ -144,7 +156,8 @@ def merge_export_nfo(
     if current is None:
         return desired, proposed
     try:
-        existing = fromstring(current, parser=XMLParser(target=TreeBuilder(insert_comments=True, insert_pis=True)))
+        parser = XMLParser(target=TreeBuilder(insert_comments=True, insert_pis=True))
+        existing = fromstring(current, parser=parser)
         incoming = fromstring(desired)
     except ParseError:
         return None

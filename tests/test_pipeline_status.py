@@ -7,9 +7,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from shadow_mdc.services.media_server import MediaServerSettings
+from shadow_mdc.services.pan import PanSettings, RemoteVideo
 from shadow_mdc.services.pipeline_status import build_pipeline_status
 from shadow_mdc.services.strm_export import export_work
-from shadow_mdc.services.pan import PanSettings, RemoteVideo
 
 
 def _video(fid: str, name: str) -> RemoteVideo:

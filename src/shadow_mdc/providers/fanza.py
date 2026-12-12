@@ -109,6 +109,10 @@ class FanzaRankingItem(BaseModel):
     source_url: str
 
 
+def _graphql_object(value: object) -> dict[str, object]:
+    return value if isinstance(value, dict) else {}
+
+
 class FanzaProvider(HttpProvider):
     def __init__(self, client: httpx.AsyncClient, base_url: str, retries: int = 1):
         super().__init__(client, retries)
@@ -224,9 +228,9 @@ class FanzaProvider(HttpProvider):
                 "variables": {"limit": max(1, limit)},
             }
             raw = await self._graphql(payload, referer_term="daily")
-            contents = (
-                ((raw.get("data") or {}).get("legacySearchPPV") or {}).get("result") or {}
-            ).get("contents")
+            data = _graphql_object(raw.get("data"))
+            search = _graphql_object(data.get("legacySearchPPV"))
+            contents = _graphql_object(search.get("result")).get("contents")
             if not isinstance(contents, list):
                 return []
             items: list[FanzaRankingItem] = []
@@ -301,15 +305,15 @@ class FanzaProvider(HttpProvider):
             },
         }
         raw = await self._graphql(payload, referer_term=referer_term)
-        ranking = (raw.get("data") or {}).get("ppvContentRanking") or {}
-        rows = ranking.get("items") if isinstance(ranking, dict) else None
+        data = _graphql_object(raw.get("data"))
+        rows = _graphql_object(data.get("ppvContentRanking")).get("items")
         if not isinstance(rows, list):
             return []
         items: list[FanzaRankingItem] = []
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            content = row.get("content") if isinstance(row.get("content"), dict) else {}
+            content = _graphql_object(row.get("content"))
             rank = int(row.get("rank") or 0) or (len(items) + 1)
             merged = dict(content)
             if row.get("id") and not merged.get("id"):
@@ -327,7 +331,7 @@ class FanzaProvider(HttpProvider):
                 "variables": {"id": content_id},
             }
         )
-        content = ((raw.get("data") or {}).get("ppvContent") or {})
+        content = _graphql_object(raw.get("data")).get("ppvContent")
         if not isinstance(content, dict) or not content.get("id"):
             raise ProviderError(self.descriptor.id, "parse", f"content missing for {content_id}")
         title = str(content.get("title") or "").strip()
@@ -337,11 +341,11 @@ class FanzaProvider(HttpProvider):
         parsed, family = extract_code(code or "")
         if parsed is None or family is not ContentFamily.JAV:
             raise ProviderError(self.descriptor.id, "parse", "valid JAV code missing")
-        package = content.get("packageImage") if isinstance(content.get("packageImage"), dict) else {}
+        package = _graphql_object(content.get("packageImage"))
         thumb = package.get("largeUrl") or package.get("mediumUrl")
         artwork_list: list[Artwork] = []
         if thumb:
-            artwork_list.append(Artwork(url=str(thumb), kind="poster"))
+            artwork_list.append(Artwork.model_validate({"url": str(thumb), "kind": "poster"}))
         raw_samples = content.get("sampleImages")
         if isinstance(raw_samples, list):
             for sample in raw_samples:
@@ -349,7 +353,7 @@ class FanzaProvider(HttpProvider):
                     continue
                 sample_url = sample.get("largeUrl") or sample.get("mediumUrl")
                 if sample_url:
-                    artwork_list.append(Artwork(url=str(sample_url), kind="sample"))
+                    artwork_list.append(Artwork.model_validate({"url": str(sample_url), "kind": "sample"}))
         artwork = tuple(artwork_list)
         actresses = tuple(
             str(a.get("name")).strip()
@@ -366,9 +370,9 @@ class FanzaProvider(HttpProvider):
             for d in (content.get("directors") or [])
             if isinstance(d, dict) and str(d.get("name") or "").strip()
         )
-        maker = content.get("maker") if isinstance(content.get("maker"), dict) else {}
-        label = content.get("label") if isinstance(content.get("label"), dict) else {}
-        series = content.get("series") if isinstance(content.get("series"), dict) else {}
+        maker = _graphql_object(content.get("maker"))
+        label = _graphql_object(content.get("label"))
+        series = _graphql_object(content.get("series"))
         source_url = f"{self._base_url}/digital/videoa/-/detail/=/cid={quote(content_id)}/"
         return ProviderRecord(
             provider=self.descriptor.id,
@@ -588,7 +592,7 @@ def content_id_to_code(content_id: str) -> str | None:
 
 
 def _ranking_from_content(
-    content: dict,
+    content: dict[str, object],
     *,
     rank: int,
     base_url: str,
@@ -597,11 +601,12 @@ def _ranking_from_content(
     title = str(content.get("title") or "").strip()
     if not content_id or not title:
         return None
-    package = content.get("packageImage") if isinstance(content.get("packageImage"), dict) else {}
+    package = _graphql_object(content.get("packageImage"))
     thumb = package.get("largeUrl") or package.get("mediumUrl")
+    cast = content.get("actresses")
     actresses = tuple(
         str(a.get("name")).strip()
-        for a in (content.get("actresses") or [])
+        for a in (cast if isinstance(cast, (list, tuple)) else ())
         if isinstance(a, dict) and a.get("name") and str(a.get("name")).strip()
     )
     source_url = f"{base_url.rstrip('/')}/digital/videoa/-/detail/=/cid={content_id}/"

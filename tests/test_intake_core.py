@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import HttpUrl
 
 from shadow_mdc.api import app
 from shadow_mdc.db.models import WorkMagnet
@@ -16,6 +18,7 @@ from shadow_mdc.domain import Artwork, ProviderRecord
 from shadow_mdc.enums import ContentFamily, MediaCategory
 from shadow_mdc.media.magnets import MagnetLink
 from shadow_mdc.providers.base import SearchBatch
+from shadow_mdc.services.discover import DiscoverSeedResult
 
 TOKEN = "test-mcp-token-123"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -24,9 +27,9 @@ HASH_BAD = "A" * 40
 
 
 def _record(code: str = "SSIS-123", *, with_cover: bool = False) -> ProviderRecord:
-    artwork = ()
+    artwork: tuple[Artwork, ...] = ()
     if with_cover:
-        artwork = (Artwork(kind="cover", url=f"https://cdn.example/{code}/cover.jpg"),)
+        artwork = (Artwork(kind="cover", url=HttpUrl(f"https://cdn.example/{code}/cover.jpg")),)
     return ProviderRecord(
         provider="javdb",
         external_id="x123",
@@ -64,23 +67,25 @@ def _magnets() -> tuple[MagnetLink, ...]:
     )
 
 
+class _IntakeClient(TestClient):
+    submitted: list[str]
+
+
 @pytest.fixture
-def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_IntakeClient]:
     data_dir = tmp_path / "data"
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(data_dir))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{data_dir / 'mcp.db'}")
     monkeypatch.setenv("SHADOW_MDC_MCP_TOKEN", TOKEN)
-    with TestClient(app) as test_client:
-        rt = test_client.app.state.runtime
+    with _IntakeClient(app) as test_client:
+        rt = app.state.runtime
         monkeypatch.setattr(
             rt.providers, "search", AsyncMock(return_value=SearchBatch(records=(_record(),), failures=()))
         )
         monkeypatch.setattr(rt.discover, "list_magnets", AsyncMock(return_value=_magnets()))
         monkeypatch.setattr(rt.discover, "r18_record", AsyncMock(return_value=None))
 
-        async def fake_seed(repo: Repository, **kwargs: object):  # type: ignore[no-untyped-def]
-            from shadow_mdc.services.discover import DiscoverSeedResult
-
+        async def fake_seed(repo: Repository, **kwargs: object) -> DiscoverSeedResult:
             work = repo.upsert_provider_record(_record(), overwrite=False)
             return DiscoverSeedResult(
                 work_id=work.id, created=True, title=work.title, primary_code=work.primary_code, fallback=None
@@ -98,7 +103,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-
         monkeypatch.setattr(pan, "backend", lambda: "openlist")
         monkeypatch.setattr(pan, "offline_target", lambda: "/115/云下载")
         monkeypatch.setattr(pan, "submit_offline_url", AsyncMock(side_effect=fake_submit))
-        test_client.submitted = submitted  # type: ignore[attr-defined]
+        test_client.submitted = submitted
         yield test_client
 
 
@@ -145,7 +150,7 @@ def test_metadata_provider_selection_and_explicit_off(client: TestClient) -> Non
     search.assert_not_awaited()
 
 
-def test_offline_dry_run_plans_without_writes(client: TestClient) -> None:
+def test_offline_dry_run_plans_without_writes(client: _IntakeClient) -> None:
     out = client.post(
         "/api/intake/v1/offline", json={"code": "ｓｓｉｓ－１２３", "dry_run": True}, headers=AUTH  # noqa: RUF001
     ).json()
@@ -153,24 +158,24 @@ def test_offline_dry_run_plans_without_writes(client: TestClient) -> None:
     assert out["action"] == "planned"
     assert out["magnet"]["info_hash"] == HASH_GOOD
     assert out["work_id"] is None
-    assert client.submitted == []  # type: ignore[attr-defined]
-    rt = client.app.state.runtime
+    assert client.submitted == []
+    rt = app.state.runtime
     with rt.database.session() as session:
         assert Repository(session).find_work_by_code("SSIS-123") is None
 
 
-def test_offline_add_submits_then_idempotent(client: TestClient) -> None:
+def test_offline_add_submits_then_idempotent(client: _IntakeClient) -> None:
     first = client.post("/api/intake/v1/offline", json={"code": "SSIS-123"}, headers=AUTH)
     assert first.status_code == 200, first.text
     body = first.json()
     assert body["action"] == "submitted"
     job_id = body["job_id"]
     assert job_id and body["job"]["stage"] == "downloading"
-    assert client.submitted and client.submitted[0].endswith(HASH_GOOD)  # type: ignore[attr-defined]
+    assert client.submitted and client.submitted[0].endswith(HASH_GOOD)
 
     again = client.post("/api/intake/v1/offline", json={"code": "SSIS-123"}, headers=AUTH).json()
     assert again["action"] == "running" and again["job_id"] == job_id
-    assert len(client.submitted) == 1  # type: ignore[attr-defined]
+    assert len(client.submitted) == 1
 
     job = client.get(f"/api/intake/v1/jobs/{job_id}", headers=AUTH).json()
     assert job["code"] == "SSIS-123" and job["status"] == "running"
@@ -179,7 +184,7 @@ def test_offline_add_submits_then_idempotent(client: TestClient) -> None:
     assert client.get("/api/intake/v1/jobs/nope", headers=AUTH).status_code == 404
 
     # Simulate poller completion → in library with subtitle.
-    rt = client.app.state.runtime
+    rt = app.state.runtime
     strm_dir = Path(rt.settings.data_dir) / "strm" / "SSIS-123"
     strm_dir.mkdir(parents=True)
     (strm_dir / "SSIS-123.strm").write_text("x")
@@ -201,7 +206,7 @@ def test_offline_add_submits_then_idempotent(client: TestClient) -> None:
 
 
 def test_offline_add_hunting_goes_to_want_list(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    rt = client.app.state.runtime
+    rt = app.state.runtime
     monkeypatch.setattr(rt.discover, "list_magnets", AsyncMock(return_value=()))
     out = client.post("/api/intake/v1/offline", json={"code": "SSIS-123"}, headers=AUTH).json()
     assert out["action"] == "hunting"
@@ -209,7 +214,7 @@ def test_offline_add_hunting_goes_to_want_list(client: TestClient, monkeypatch: 
 
 
 def test_offline_add_existing_magnet_rows(client: TestClient) -> None:
-    rt = client.app.state.runtime
+    rt = app.state.runtime
     with rt.database.session() as session:
         repo = Repository(session)
         work = repo.upsert_provider_record(_record(), overwrite=True)
@@ -256,7 +261,7 @@ def _magnet_uri(info_hash: str, *, dn: str | None = None) -> str:
     return uri
 
 
-def test_offline_magnet_dry_run_jav_dn(client: TestClient) -> None:
+def test_offline_magnet_dry_run_jav_dn(client: _IntakeClient) -> None:
     """dn with a clear 番号 reuses the code-based plan (scrape path), no writes."""
 
     magnet = _magnet_uri(HASH_MAG, dn="SSIS-123-C.mp4")
@@ -269,13 +274,13 @@ def test_offline_magnet_dry_run_jav_dn(client: TestClient) -> None:
     assert out["code"] == "SSIS-123"
     assert out["magnet"]["info_hash"] == HASH_MAG
     assert out["dry_run"] is True
-    assert client.submitted == []  # type: ignore[attr-defined]
-    rt = client.app.state.runtime
+    assert client.submitted == []
+    rt = app.state.runtime
     with rt.database.session() as session:
         assert Repository(session).find_work_by_code("SSIS-123") is None
 
 
-def test_offline_magnet_dry_run_non_jav(client: TestClient) -> None:
+def test_offline_magnet_dry_run_non_jav(client: _IntakeClient) -> None:
     magnet = _magnet_uri(HASH_MAG, dn="My Homemade Clip Vol.3")
     out = client.post(
         "/api/intake/v1/offline/magnet",
@@ -291,22 +296,22 @@ def test_offline_magnet_dry_run_non_jav(client: TestClient) -> None:
     assert out["inspect"] is not None
     assert out["inspect"]["likely_non_jav"] is True
     assert out["inspect"]["info_hash"] == HASH_MAG
-    assert client.submitted == []  # type: ignore[attr-defined]
-    rt = client.app.state.runtime
+    assert client.submitted == []
+    rt = app.state.runtime
     with rt.database.session() as session:
         assert Repository(session).find_work_by_provider_identity("magnet-ingest", HASH_MAG) is None
 
 
-def test_offline_magnet_submit_non_jav_and_dedup(client: TestClient) -> None:
+def test_offline_magnet_submit_non_jav_and_dedup(client: _IntakeClient) -> None:
     magnet = _magnet_uri(HASH_MAG, dn="Western Scene NoCode")
-    rt = client.app.state.runtime
+    rt = app.state.runtime
 
     async def fake_submit(url: str, **kwargs: object) -> dict[str, object]:
-        client.submitted.append(url)  # type: ignore[attr-defined]
+        client.submitted.append(url)
         return {"info_hash": HASH_MAG, "remote_task_id": "tm1"}
 
     monkey_pan = rt.pan_service
-    monkey_pan.submit_offline_url = AsyncMock(side_effect=fake_submit)  # type: ignore[method-assign]
+    monkey_pan.submit_offline_url = AsyncMock(side_effect=fake_submit)
 
     first = client.post(
         "/api/intake/v1/offline/magnet",
@@ -320,7 +325,7 @@ def test_offline_magnet_submit_non_jav_and_dedup(client: TestClient) -> None:
     assert body["work_id"] and body["job_id"]
     assert body["metadata"]["title"] == "Western Scene NoCode"
     assert "magnet-ingest" in (body["metadata"]["tags"] or [])
-    assert client.submitted and HASH_MAG in client.submitted[0]  # type: ignore[attr-defined]
+    assert client.submitted and HASH_MAG in client.submitted[0]
 
     with rt.database.session() as session:
         work = Repository(session).find_work_by_provider_identity("magnet-ingest", HASH_MAG)
@@ -335,7 +340,7 @@ def test_offline_magnet_submit_non_jav_and_dedup(client: TestClient) -> None:
     ).json()
     assert again["action"] == "running"
     assert again["job_id"] == body["job_id"]
-    assert len(client.submitted) == 1  # type: ignore[attr-defined]
+    assert len(client.submitted) == 1
 
 
 def test_offline_magnet_code_override(client: TestClient) -> None:
@@ -357,7 +362,7 @@ def test_offline_magnet_rejects_bad_uri(client: TestClient) -> None:
     )
     assert bad.status_code == 422
 
-def test_magnet_inspect_jav_dn(client: TestClient) -> None:
+def test_magnet_inspect_jav_dn(client: _IntakeClient) -> None:
     magnet = _magnet_uri(
         HASH_MAG,
         dn="SSIS-123-C.1080p.中字",
@@ -376,10 +381,10 @@ def test_magnet_inspect_jav_dn(client: TestClient) -> None:
     assert out["quality"]["size_bytes"] == 6442450944
     assert out["library_state"] == "absent"
     assert any("tracker.example" in t for t in out["trackers"])
-    assert client.submitted == []  # type: ignore[attr-defined]
+    assert client.submitted == []
 
 
-def test_magnet_inspect_non_jav_dn(client: TestClient) -> None:
+def test_magnet_inspect_non_jav_dn(client: _IntakeClient) -> None:
     magnet = _magnet_uri(HASH_MAG, dn="My Homemade Clip Vol.3 VR")
     out = client.post(
         "/api/intake/v1/magnet/inspect",
@@ -392,11 +397,13 @@ def test_magnet_inspect_non_jav_dn(client: TestClient) -> None:
     assert out["quality"]["vr"] is True
     assert out["library_state"] == "absent"
     assert out["preview_url"] is None  # no invent
-    assert client.submitted == []  # type: ignore[attr-defined]
+    assert client.submitted == []
 
 
-def test_magnet_inspect_known_code_with_poster(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    rt = client.app.state.runtime
+def test_magnet_inspect_known_code_with_poster(
+    client: _IntakeClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt = app.state.runtime
     poster = "https://cdn.example/SSIS-123/cover.jpg"
     monkeypatch.setattr(
         rt.discover,
@@ -417,11 +424,11 @@ def test_magnet_inspect_known_code_with_poster(client: TestClient, monkeypatch: 
     assert out["preview_url"] == poster
     assert out["quality"]["uhd_4k"] is True
     assert out["quality"]["has_subtitle"] is True
-    assert client.submitted == []  # type: ignore[attr-defined]
+    assert client.submitted == []
 
 
-def test_magnet_inspect_already_in_library(client: TestClient) -> None:
-    rt = client.app.state.runtime
+def test_magnet_inspect_already_in_library(client: _IntakeClient) -> None:
+    rt = app.state.runtime
     magnet = _magnet_uri(HASH_MAG, dn="SSIS-123-C")
     # Seed catalog + running offline task for this hash
     with rt.database.session() as session:
@@ -450,5 +457,5 @@ def test_magnet_inspect_already_in_library(client: TestClient) -> None:
     assert out["work_id"] == work_id
     assert out["job_id"]
     assert out["preview_url"] == "https://cdn.example/SSIS-123/cover.jpg"
-    assert client.submitted == []  # type: ignore[attr-defined]
+    assert client.submitted == []
 

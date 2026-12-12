@@ -129,7 +129,10 @@ def filter_works_for_subscription(
         if isinstance(actors, (list, tuple)):
             cast_count = len(actors)
         else:
-            cast_count = int(work.get("cast_count") or 0)
+            count = work.get("cast_count") or 0
+            if not isinstance(count, (int, float, str, bytes, bytearray)):
+                raise TypeError("cast_count must be numeric")
+            cast_count = int(count)
         if not cast_within_limit(cast_count, max_cast):
             continue
         kept.append(work)

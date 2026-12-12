@@ -72,7 +72,8 @@ def test_true_conflicts_stay_ambiguous(tmp_path: Path) -> None:
     with R18DumpStore(db) as store:
         assert store.match_video("ABC-001").row is None
         assert len(store.match_video("ABC-001").ambiguous) == 2
-        assert store._unique("content_id", "xyz00009").row is None
+        match = store._unique("content_id", "xyz00009")
+        assert match is not None and match.row is None
 
 
 def test_legacy_db_digital_mono_hits(tmp_path: Path) -> None:
@@ -96,18 +97,21 @@ def test_unique_hit_and_case_preserved_with_fold_alias(tmp_path: Path) -> None:
     db = tmp_path / "r18.db"
     import_dump_to_sqlite(dump, db, progress_every=0)
     with R18DumpStore(db) as store:
-        row = store._unique("content_id_fold", "h_123abc00042").row
+        match = store._unique("content_id_fold", "h_123abc00042")
+        assert match is not None
+        row = match.row
         assert row is not None and row["content_id"] == "H_123ABC00042"  # original case kept
 
 
 def test_dvd_id_norm_is_nfkc(tmp_path: Path) -> None:
-    assert _dvd_keys("ＳＳＩＳ－１２３") == _dvd_keys("SSIS-123")
-    dump = _dump(tmp_path / "d.sql.gz", [_video("ssis00123", "ＳＳＩＳ－１２３", "T", "digital")])
+    fullwidth = "\uff33\uff33\uff29\uff33\uff0d\uff11\uff12\uff13"
+    assert _dvd_keys(fullwidth) == _dvd_keys("SSIS-123")
+    dump = _dump(tmp_path / "d.sql.gz", [_video("ssis00123", fullwidth, "T", "digital")])
     db = tmp_path / "r18.db"
     import_dump_to_sqlite(dump, db, progress_every=0)
     with R18DumpStore(db) as store:
         assert store.build_record("SSIS-123") is not None
-        assert store.build_record("ＳＳＩＳ－１２３") is not None
+        assert store.build_record(fullwidth) is not None
 
 
 def test_legacy_v1_db_still_readable(tmp_path: Path) -> None:
@@ -121,7 +125,8 @@ def test_legacy_v1_db_still_readable(tmp_path: Path) -> None:
         )
     with R18DumpStore(db) as store:
         assert store._has_fold_column() is False
-        assert store._unique("lower(content_id)", "abc00001").row is not None
+        match = store._unique("lower(content_id)", "abc00001")
+        assert match is not None and match.row is not None
 
 
 def test_validation_failure_keeps_old_dump(tmp_path: Path) -> None:

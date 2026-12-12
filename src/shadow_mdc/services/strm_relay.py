@@ -145,7 +145,9 @@ class StrmRelay:
             ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS picks_directory ON picks(directory);
         """)
-        if path is not None and database.execute("SELECT 1 FROM metadata WHERE key='scanned'").fetchone() is None:
+        if path is not None and database.execute(
+            "SELECT 1 FROM metadata WHERE key='scanned'"
+        ).fetchone() is None:
             self._restore_previous_index(database, path.with_suffix(".json"))
         return database
 

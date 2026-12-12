@@ -82,7 +82,10 @@ def test_stats_record_per_work() -> None:
 
 @pytest.mark.asyncio
 async def test_auto_offline_new_works_noop_without_ids() -> None:
-    assert await auto_offline_new_works(settings=object(), database=None, discover=None, work_ids=["dry-run"]) is None  # type: ignore[arg-type]
+    assert await auto_offline_new_works(
+        settings=object(), database=None, discover=None,  # type: ignore[arg-type]
+        work_ids=["dry-run"],
+    ) is None
 
 
 def test_sync_script_passes_proxy_and_bundle() -> None:
@@ -93,7 +96,9 @@ def test_sync_script_passes_proxy_and_bundle() -> None:
     assert "|| true" not in text.split("auto-offline every work")[-1].split("advance export baseline")[0]
 
 
-@pytest.mark.parametrize("script", ["seed_codes.py", "seed_weekly_vr.py", "seed_daily_hot.py", "seed_daily_chart.py"])
+@pytest.mark.parametrize(
+    "script", ["seed_codes.py", "seed_weekly_vr.py", "seed_daily_hot.py", "seed_daily_chart.py"]
+)
 def test_intake_scripts_auto_offline_default_on(script: str) -> None:
     text = (ROOT / "scripts" / script).read_text(encoding="utf-8")
     assert '"--auto-offline"' in text and "default=True" in text and '"--no-auto-offline"' in text

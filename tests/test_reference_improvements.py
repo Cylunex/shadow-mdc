@@ -15,8 +15,8 @@ from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import IdentityHints, ProviderRecord
 from shadow_mdc.enums import ContentFamily, QueryMode
 from shadow_mdc.media.nfo_import import (
-    nfo_provider_record,
     apply_nfo_locked_fields,
+    nfo_provider_record,
     parse_movie_nfo,
     resolve_sidecar_nfo,
     sibling_artwork_paths,

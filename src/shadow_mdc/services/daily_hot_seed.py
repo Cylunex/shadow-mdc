@@ -11,9 +11,10 @@ import json
 import logging
 import math
 import re
-from datetime import date, datetime, timezone
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Awaitable, Callable, Mapping, Sequence
 from urllib.parse import quote
 
 import httpx
@@ -22,8 +23,8 @@ from selectolax.parser import HTMLParser
 
 from ..db.repository import Repository
 from ..identity import extract_code
-from ..normalize_code import normalize_code, to_comparison_key
 from ..media.artwork import ArtworkStore
+from ..normalize_code import normalize_code, to_comparison_key
 from ..providers.challenge import challenge_kind
 from ..providers.impersonate import FALLBACK_STATUSES, ImpersonateError, impersonated_get
 from .daily_chart_seed import merge_tags
@@ -181,52 +182,51 @@ def extract_codes_from_text(text: str) -> list[str]:
 
 
 def mention_points(weight: int, engagement: float = 0.0) -> float:
-    """Weight × (1 + log1p(engagement)) so seeders/upvotes boost without dominating."""
+    """Scale weight by 1 + log1p(engagement) so seeders/upvotes boost without dominating."""
 
     return float(weight) * (1.0 + math.log1p(max(0.0, engagement)))
 
 
+@dataclass(slots=True)
+class _HotBucket:
+    code: str
+    title_hint: str | None
+    score: float = 0.0
+    mention_count: int = 0
+    sources: set[str] = field(default_factory=set)
+    max_engagement: float = 0.0
+
+
 def score_mentions(mentions: Sequence[CodeMention]) -> list[HotCandidate]:
-    buckets: dict[str, dict[str, object]] = {}
+    buckets: dict[str, _HotBucket] = {}
     for mention in mentions:
         code = mention.code.strip().upper()
         if not code:
             continue
         bucket = buckets.get(code)
         if bucket is None:
-            bucket = {
-                "code": code,
-                "score": 0.0,
-                "mention_count": 0,
-                "sources": set(),
-                "title_hint": mention.title_hint,
-                "max_engagement": 0.0,
-            }
+            bucket = _HotBucket(code=code, title_hint=mention.title_hint)
             buckets[code] = bucket
-        bucket["score"] = float(bucket["score"]) + mention_points(mention.weight, mention.engagement)
-        bucket["mention_count"] = int(bucket["mention_count"]) + 1
-        sources = bucket["sources"]
-        assert isinstance(sources, set)
-        sources.add(mention.source)
-        if mention.engagement > float(bucket["max_engagement"]):
-            bucket["max_engagement"] = float(mention.engagement)
+        bucket.score += mention_points(mention.weight, mention.engagement)
+        bucket.mention_count += 1
+        bucket.sources.add(mention.source)
+        if mention.engagement > bucket.max_engagement:
+            bucket.max_engagement = mention.engagement
         if mention.title_hint and (
-            not bucket["title_hint"] or len(mention.title_hint) > len(str(bucket["title_hint"]))
+            not bucket.title_hint or len(mention.title_hint) > len(bucket.title_hint)
         ):
-            bucket["title_hint"] = mention.title_hint
+            bucket.title_hint = mention.title_hint
 
     candidates: list[HotCandidate] = []
     for bucket in buckets.values():
-        sources = bucket["sources"]
-        assert isinstance(sources, set)
         candidates.append(
             HotCandidate(
-                code=str(bucket["code"]),
-                score=float(bucket["score"]),
-                mention_count=int(bucket["mention_count"]),
-                sources=tuple(sorted(sources)),
-                title_hint=bucket["title_hint"] if isinstance(bucket["title_hint"], str) else None,
-                max_engagement=float(bucket["max_engagement"]),
+                code=bucket.code,
+                score=bucket.score,
+                mention_count=bucket.mention_count,
+                sources=tuple(sorted(bucket.sources)),
+                title_hint=bucket.title_hint,
+                max_engagement=bucket.max_engagement,
             )
         )
     candidates.sort(key=lambda c: (-c.score, -c.mention_count, -c.max_engagement, c.code))
@@ -358,7 +358,9 @@ def parse_x_mirror_html(html: str, *, source: str = "x_twitter") -> list[CodeMen
     return mentions
 
 
-def parse_reddit_hot_json(payload: str | Mapping[str, object], *, source: str = "reddit") -> list[CodeMention]:
+def parse_reddit_hot_json(
+    payload: str | Mapping[str, object], *, source: str = "reddit",
+) -> list[CodeMention]:
     data = json.loads(payload) if isinstance(payload, str) else payload
     if not isinstance(data, Mapping):
         raise ValueError("reddit payload must be an object")
@@ -470,7 +472,9 @@ def parse_freejavbt_rank_html(html: str, *, source: str) -> list[CodeMention]:
     return mentions
 
 
-def parse_javdb_latest_html(html: str, *, source: str = "javdb_latest", base_url: str = "https://javdb.com") -> list[CodeMention]:
+def parse_javdb_latest_html(
+    html: str, *, source: str = "javdb_latest", base_url: str = "https://javdb.com",
+) -> list[CodeMention]:
     weight = int(SOURCE_WEIGHTS.get(source, 1))
     root = HTMLParser(html)
     mentions: list[CodeMention] = []
@@ -513,7 +517,9 @@ def parse_javdb_latest_html(html: str, *, source: str = "javdb_latest", base_url
     return mentions
 
 
-def parse_javlibrary_mostwanted_html(html: str, *, source: str = "javlibrary_mostwanted") -> list[CodeMention]:
+def parse_javlibrary_mostwanted_html(
+    html: str, *, source: str = "javlibrary_mostwanted",
+) -> list[CodeMention]:
     if _is_antibot_html(html):
         raise RuntimeError("JavLibrary returned antibot/captcha page")
     weight = int(SOURCE_WEIGHTS.get(source, 1))
@@ -561,7 +567,7 @@ async def collect_x_twitter(fetch: FetchText) -> tuple[list[CodeMention], Source
                 mentions.extend(batch)
                 got_any = True
                 break
-            except Exception as exc:  # noqa: BLE001 - degrade per mirror
+            except Exception as exc:  # degrade per mirror
                 errors.append(f"{url}: {type(exc).__name__}: {exc}")
         if got_any:
             # One successful query is enough to mark source usable; keep scanning queries.
@@ -582,7 +588,7 @@ async def collect_reddit(fetch: FetchText) -> tuple[list[CodeMention], SourceSta
                 raise RuntimeError("reddit returned HTML/block page instead of JSON")
             batch = parse_reddit_hot_json(payload)
             mentions.extend(batch)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             errors.append(f"{url}: {type(exc).__name__}: {exc}")
     if mentions:
         return mentions, SourceStatus(source="reddit", ok=True, mentions=len(mentions), detail="ok")
@@ -603,7 +609,7 @@ async def collect_sukebei(fetch: FetchText) -> tuple[list[CodeMention], list[Sou
             batch = parse_sukebei_list_html(html, source=source)
             mentions.extend(batch)
             statuses.append(SourceStatus(source=source, ok=True, mentions=len(batch), detail="ok"))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             statuses.append(
                 SourceStatus(source=source, ok=False, mentions=0, detail=f"{type(exc).__name__}: {exc}")
             )
@@ -641,7 +647,7 @@ async def collect_secondary_hot(fetch: FetchText) -> tuple[list[CodeMention], li
             batch = parser(html)
             mentions.extend(batch)
             statuses.append(SourceStatus(source=source, ok=True, mentions=len(batch), detail="ok"))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             statuses.append(
                 SourceStatus(source=source, ok=False, mentions=0, detail=f"{type(exc).__name__}: {exc}")
             )
@@ -693,6 +699,7 @@ async def seed_daily_hot(
     """Collect buzz codes, score, resolve via discover waterfall, seed top N."""
 
     day = run_day or date.today()
+    fetch: FetchText
     if fetch_text is None:
         if http_client is None:
             raise ValueError("http_client or fetch_text is required")
@@ -787,7 +794,7 @@ async def seed_daily_hot(
                     source_fallback=seed_result.fallback,
                 )
             )
-        except Exception as exc:  # noqa: BLE001 - continue remaining candidates
+        except Exception as exc:  # continue remaining candidates
             failures.append(
                 SeedFailure(
                     code=candidate.code,
@@ -817,4 +824,4 @@ async def seed_daily_hot(
 
 
 def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()

@@ -106,7 +106,7 @@ def studio_for_vr_code(code: str) -> str | None:
         "VRKM": "KMPVR",
         "BIBIVR": "KMPVR-bibi-",
         "AJVR": "アリスJAPAN",
-        "DSVR": "ダスッ！",
+        "DSVR": "ダスッ\uff01",
         "URVRSP": "unfinished",
         "CRVR": "CRYSTAL VR",
         "JUVR": "Madonna",

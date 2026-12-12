@@ -40,8 +40,12 @@ def test_mention_points_and_score_mentions_prefer_multi_source() -> None:
     mentions = (
         CodeMention(code="SSIS-999", source="x_twitter", weight=SOURCE_WEIGHTS["x_twitter"], engagement=10),
         CodeMention(code="SSIS-999", source="reddit", weight=SOURCE_WEIGHTS["reddit"], engagement=50),
-        CodeMention(code="SONE-001", source="sukebei_seeders", weight=SOURCE_WEIGHTS["sukebei_seeders"], engagement=5),
-        CodeMention(code="IPZZ-001", source="freejavbt_day", weight=SOURCE_WEIGHTS["freejavbt_day"], engagement=20),
+        CodeMention(
+            code="SONE-001", source="sukebei_seeders", weight=SOURCE_WEIGHTS["sukebei_seeders"], engagement=5
+        ),
+        CodeMention(
+            code="IPZZ-001", source="freejavbt_day", weight=SOURCE_WEIGHTS["freejavbt_day"], engagement=20
+        ),
     )
     ranked = score_mentions(mentions)
     assert ranked[0].code == "SSIS-999"

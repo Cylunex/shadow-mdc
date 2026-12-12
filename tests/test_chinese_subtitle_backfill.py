@@ -92,7 +92,9 @@ def test_backfill_matches_each_part_and_resumes_within_a_directory(tmp_path: Pat
         return httpx.Response(200, text=f'<a id="download_zh-CN" href="{req.url.path}.srt">Download</a>')
 
     def fetcher() -> SubtitleCatFetcher:
-        return SubtitleCatFetcher(client=httpx.Client(transport=httpx.MockTransport(upstream)), min_interval_seconds=0)
+        return SubtitleCatFetcher(
+            client=httpx.Client(transport=httpx.MockTransport(upstream)), min_interval_seconds=0
+        )
 
     job = SubtitleBackfillJob(database=db, fetcher_factory=fetcher)
     with db.session() as session:

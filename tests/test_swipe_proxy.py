@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from shadow_mdc.config import Settings
@@ -14,8 +16,9 @@ from shadow_mdc.swipe_proxy import create_swipe_proxy_router
 
 def test_swipe_health_unset_upstream() -> None:
     # Settings may coerce empty; force blank via model if needed
-    router = create_swipe_proxy_router(Settings.model_construct(swipe_upstream_url="", swipe_proxy_timeout_seconds=30.0))
-    from fastapi import FastAPI
+    router = create_swipe_proxy_router(
+        Settings.model_construct(swipe_upstream_url="", swipe_proxy_timeout_seconds=30.0)
+    )
 
     app = FastAPI()
     app.include_router(router)
@@ -34,33 +37,31 @@ def test_swipe_proxy_maps_paths(monkeypatch: pytest.MonkeyPatch) -> None:
         status_code = 200
         headers = httpx.Headers({"content-type": "application/json", "x-test": "1"})
 
-        async def aiter_raw(self):
+        async def aiter_raw(self) -> AsyncIterator[bytes]:
             yield b'{"ok":true}'
 
-        async def aclose(self):
+        async def aclose(self) -> None:
             return None
 
     class FakeClient:
-        def __init__(self, *args, **kwargs):
+        def __init__(self, *args: object, **kwargs: object) -> None:
             clients.append(self)
 
-        async def __aenter__(self):
+        async def __aenter__(self) -> FakeClient:
             return self
 
-        async def __aexit__(self, *args):
+        async def __aexit__(self, *args: object) -> None:
             await self.aclose()
 
-        async def send(self, req, stream=False):
+        async def send(self, req: httpx.Request, stream: bool = False) -> FakeStreamResp:
             requests.append(req)
             seen.append(str(req.url))
             return FakeStreamResp()
 
-        async def aclose(self):
+        async def aclose(self) -> None:
             return None
 
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
-
-    from fastapi import FastAPI
 
     app = FastAPI()
     app.include_router(
@@ -78,7 +79,10 @@ def test_swipe_proxy_maps_paths(monkeypatch: pytest.MonkeyPatch) -> None:
         assert seen and seen[0].startswith("http://127.0.0.1:8791/api/feed")
 
         seen.clear()
-        resp = client.get("/api/swipe/api/hls?u=http://example.invalid/a.m3u8", headers={"Authorization": "Bearer secret", "Cookie": "user=secret"})
+        resp = client.get(
+            "/api/swipe/api/hls?u=http://example.invalid/a.m3u8",
+            headers={"Authorization": "Bearer secret", "Cookie": "user=secret"},
+        )
         assert resp.status_code == 200
         assert "/api/hls" in seen[0]
         assert client.get("/api/swipe/health").json()["ok"] is True

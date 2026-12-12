@@ -1,5 +1,5 @@
-from shadow_mdc.db.repository import _looks_japanese, _merge_plot_fields
 from shadow_mdc.db.models import Work
+from shadow_mdc.db.repository import _looks_japanese, _merge_plot_fields
 
 
 def test_looks_japanese_detects_kana() -> None:

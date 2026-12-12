@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -336,7 +337,7 @@ def test_strm_relay_caches_signed_url_and_isolates_cancel(tmp_path: Path) -> Non
         async def video_play_url(self, pick_code: str, *, user_agent: str) -> str | None:
             return None
 
-    async def _read(factory):
+    async def _read[T](factory: Callable[[], Awaitable[T]]) -> T:
         return await factory()
 
     pan = SimpleNamespace(

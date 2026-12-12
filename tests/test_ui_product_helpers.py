@@ -9,10 +9,10 @@ from shadow_mdc.services.studio_guard import (
     reject_non_jav_studio_label,
 )
 from shadow_mdc.services.subscriptions import (
+    SubscriptionQueueItem,
     cast_within_limit,
     filter_works_for_subscription,
     merge_queue_items,
-    SubscriptionQueueItem,
 )
 from shadow_mdc.services.work_status import compute_work_status, status_badges
 
@@ -40,7 +40,7 @@ def test_non_jav_studio_guard() -> None:
 def test_subscription_filter_helpers() -> None:
     assert cast_within_limit(3, 3) is True
     assert cast_within_limit(4, 3) is False
-    works = [
+    works: list[dict[str, object]] = [
         {"title": "A", "release_date": "2026-01-01", "actors": ["x"], "code": "A-1"},
         {"title": "B", "release_date": "2025-01-01", "actors": ["x"], "code": "B-1"},
         {"title": "C", "release_date": "2026-06-01", "actors": ["a", "b", "c", "d"], "code": "C-1"},

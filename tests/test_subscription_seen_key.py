@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import date
 from pathlib import Path
 
+from shadow_mdc.db.models import Work
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import ProviderRecord
 from shadow_mdc.enums import ContentFamily, MediaCategory
@@ -13,7 +15,9 @@ from shadow_mdc.services.subscriptions import (
     ActorSubscription,
     SubscriptionQueueItem,
     filter_unseen_works,
+    filter_works_for_subscription,
     merge_seen_codes,
+    queue_item_seen_key,
     subscription_item_key,
 )
 
@@ -25,7 +29,7 @@ def test_subscription_item_key_prefers_code() -> None:
 
 
 def test_filter_unseen_skips_known_codes() -> None:
-    works = [
+    works: list[dict[str, object]] = [
         {"code": "A-1", "title": "One"},
         {"code": "B-2", "title": "Two"},
         {"code": "A-1", "title": "Dup"},
@@ -113,7 +117,7 @@ def test_scan_skips_seen_after_queue_cleared(tmp_path: Path) -> None:
                 family=ContentFamily.JAV,
                 category=MediaCategory.JAPAN,
                 source_url="https://javdb.com/v/seen1",
-                actors=["Star A"],
+                actors=("Star A",),
                 release_date=date(2026, 10, 1),
             ),
             overwrite=True,
@@ -127,7 +131,7 @@ def test_scan_skips_seen_after_queue_cleared(tmp_path: Path) -> None:
                 family=ContentFamily.JAV,
                 category=MediaCategory.JAPAN,
                 source_url="https://javdb.com/v/fresh1",
-                actors=["Star A"],
+                actors=("Star A",),
                 release_date=date(2026, 10, 2),
             ),
             overwrite=True,
@@ -148,24 +152,16 @@ def test_scan_skips_seen_after_queue_cleared(tmp_path: Path) -> None:
     # Point the app at this temp store/db via monkeypatch-style override is heavy;
     # exercise the store path used by scan directly instead.
     prefs = store.load()
-    from collections import defaultdict
-
-    from shadow_mdc.services.subscriptions import (
-        filter_works_for_subscription,
-        filter_unseen_works,
-        merge_seen_codes,
-        queue_item_seen_key,
-    )
 
     with database.session() as session:
         repo = Repository(session)
-        by_actor: dict[str, list] = defaultdict(list)
+        by_actor: dict[str, list[Work]] = defaultdict(list)
         for actor, work in repo.list_actor_work_relations():
             by_actor[actor.name].append(work)
             by_actor[actor.id].append(work)
         sub = prefs.subscriptions[0]
         works = by_actor.get(sub.actor_name) or []
-        payloads = [
+        payloads: list[dict[str, object]] = [
             {
                 "release_date": w.release_date,
                 "actors": list(w.actors or []),
@@ -181,7 +177,8 @@ def test_scan_skips_seen_after_queue_cleared(tmp_path: Path) -> None:
         )
         known = merge_seen_codes(sub.seen_codes, [])
         fresh, keys = filter_unseen_works(matched, seen_codes=known)
-        assert sorted(item["code"] for item in fresh) == ["FRESH-001", "SEEN-001"]
+        assert len(fresh) == 2
+        assert {item["code"] for item in fresh} == {"FRESH-001", "SEEN-001"}
         store.append_queue_and_mark_seen(
             [
                 SubscriptionQueueItem(

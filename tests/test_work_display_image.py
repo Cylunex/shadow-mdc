@@ -4,7 +4,7 @@ from shadow_mdc.db.models import Work
 from shadow_mdc.media.artwork import resolve_work_display_image
 
 
-def _work(work_id: str, artwork: list[dict]) -> Work:
+def _work(work_id: str, artwork: list[dict[str, object]]) -> Work:
     return Work(
         id=work_id,
         title="fixture",

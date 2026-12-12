@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -293,7 +294,7 @@ def test_relay_uses_sidecar_pick_code_so_only_downurl_hits_api(tmp_path: Path) -
             calls.append(f"downurl:{pick_code}")
             return f"https://cdn.115/{pick_code}?t={future}"
 
-    async def _read(factory):
+    async def _read[T](factory: Callable[[], Awaitable[T]]) -> T:
         return await factory()
 
     pan = SimpleNamespace(
@@ -310,7 +311,7 @@ def test_relay_uses_sidecar_pick_code_so_only_downurl_hits_api(tmp_path: Path) -
     assert calls == ["downurl:pc77"]
     restarted = StrmRelay(pan, index_dir=index_dir)  # type: ignore[arg-type]
     with pytest.MonkeyPatch.context() as patch:
-        def no_walk(*_args):
+        def no_walk(*_args: object) -> None:
             pytest.fail("A known manifest should be resolved without walking the export tree after restart")
 
         patch.setattr(restarted, "_build_sidecar_index", no_walk)

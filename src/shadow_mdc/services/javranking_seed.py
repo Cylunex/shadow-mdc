@@ -362,10 +362,10 @@ async def seed_javranking(
                 filtered = curated_videos_as_search(disk, index_videos=loaded.videos)
                 revision = local.revision or revision
             else:
-                disk = cache.read_curated_list(ranking_slug)
-                if disk is not None and disk.kind == "videos" and disk.videos:
-                    filtered = curated_videos_as_search(disk, index_videos=loaded.videos)
-                    revision = disk.revision or revision
+                cached = cache.read_curated_list(ranking_slug)
+                if cached is not None and cached.kind == "videos" and cached.videos:
+                    filtered = curated_videos_as_search(cached, index_videos=loaded.videos)
+                    revision = cached.revision or revision
 
     existing_keys: set[str] = set()
     considered: list[JavRankingCandidate] = []

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
-import hashlib
 
 from shadow_mdc.media.parts import directory_volume_merge_code, parse_letter_volume
 from shadow_mdc.normalize_code import is_format_equivalent
@@ -136,7 +137,7 @@ def test_obsolete_export_queue_removes_absent_codes_and_retries(
     present = {"ONSD-340A"}
     notifications: list[tuple[list[str], str]] = []
 
-    def notify(paths, kind: str) -> None:
+    def notify(paths: Sequence[str], kind: str) -> None:
         notifications.append((list(paths), kind))
 
     # First drain: A still in library → skip (drop from queue); B removed + notified.
@@ -156,7 +157,7 @@ def test_obsolete_export_queue_removes_absent_codes_and_retries(
     queue.mark(["ONSD-340A"])
     present.clear()
 
-    def boom(paths, kind: str) -> None:
+    def boom(paths: Sequence[str], kind: str) -> None:
         raise RuntimeError("notification unavailable")
 
     failed = queue.drain(settings=settings, code_exists=lambda _code: False, notify=boom)
@@ -213,7 +214,8 @@ def test_scanner_binds_letter_volumes_to_directory_code(tmp_path: Path) -> None:
         for asset in assets:
             hints = asset.hints or {}
             assert hints.get("code") == "ONSD-340"
-            assert "directory-volume-merge" in (hints.get("alias_evidence") or [])
+            evidence = hints.get("alias_evidence")
+            assert isinstance(evidence, list) and "directory-volume-merge" in evidence
 
 
 def test_remove_export_dirs_keeps_custom_sidecars(tmp_path: Path) -> None:

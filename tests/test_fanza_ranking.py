@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from shadow_mdc.providers.fanza import content_id_to_code, _ranking_from_content
+from shadow_mdc.providers.fanza import _ranking_from_content, content_id_to_code
 
 
 def test_content_id_to_code_strips_padding() -> None:

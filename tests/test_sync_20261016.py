@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from shadow_mdc.media.atomicfile import write_bytes, write_text
+from shadow_mdc.media.atomicfile import write_text
 from shadow_mdc.services.r18_dump import import_dump_to_sqlite
 from shadow_mdc.services.r18_dump_download import (
     EOF_PROBE_HEADER_TIMEOUT,
@@ -144,7 +144,10 @@ def test_import_cancel_rolls_back_and_deletes_temp_db(tmp_path: Path) -> None:
 COPY public.derived_maker (id, name_en, name_ja) FROM stdin;
 1\tS1\tStudio
 \\.
-COPY public.derived_video (content_id, dvd_id, title_en, title_ja, comment_en, comment_ja, runtime_mins, release_date, sample_url, maker_id, label_id, series_id, jacket_full_url, jacket_thumb_url, gallery_full_first, gallery_full_last, gallery_thumb_first, gallery_thumb_last, site_id, service_code) FROM stdin;
+COPY public.derived_video (content_id, dvd_id, title_en, title_ja,\
+ comment_en, comment_ja, runtime_mins, release_date, sample_url, maker_id, label_id, series_id,\
+ jacket_full_url, jacket_thumb_url, gallery_full_first, gallery_full_last,\
+ gallery_thumb_first, gallery_thumb_last, site_id, service_code) FROM stdin;
 ssis001\tSSIS-001\tEN\tJA\t\\N\t\\N\t60\t2020-01-01\t\\N\t1\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t1\tdvd
 \\.
 """

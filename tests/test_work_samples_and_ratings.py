@@ -14,8 +14,8 @@ from shadow_mdc.enums import ContentFamily, MediaCategory, QueryMode
 from shadow_mdc.media.screenshots import capture_sample_frames
 from shadow_mdc.providers.fanza import FanzaProvider
 from shadow_mdc.providers.html_fields import sample_image_artwork
-from shadow_mdc.providers.javbus import JavBusProvider
 from shadow_mdc.providers.jav321 import Jav321Provider
+from shadow_mdc.providers.javbus import JavBusProvider
 from shadow_mdc.providers.r18dev import R18DevProvider
 from shadow_mdc.providers.ratings import parse_hreview_rating, parse_short_reviews
 
@@ -162,7 +162,9 @@ def test_capture_sample_frames_writes_ratio_files(
         Path(args[-1]).write_bytes(b"\xff\xd8frame")
         return CompletedProcess(args, 0, "", "")
 
-    monkeypatch.setattr("shadow_mdc.media.screenshots.shutil.which", lambda command: "ffmpeg" if command == "ffmpeg" else None)
+    monkeypatch.setattr(
+        "shadow_mdc.media.screenshots.shutil.which", lambda command: "ffmpeg" if command == "ffmpeg" else None
+    )
     monkeypatch.setattr("shadow_mdc.media.screenshots.subprocess.run", fake_ffmpeg_run)
     frames = capture_sample_frames(source, out, duration_seconds=100.0, ratios=(0.1, 0.5), limit=2)
     assert len(frames) == 2
@@ -187,7 +189,9 @@ def test_work_samples_api_prefers_web_then_local_fallback(
         Path(args[-1]).write_bytes(b"\xff\xd8generated-frame")
         return CompletedProcess(args, 0, "", "")
 
-    monkeypatch.setattr("shadow_mdc.media.screenshots.shutil.which", lambda command: "ffmpeg" if command == "ffmpeg" else None)
+    monkeypatch.setattr(
+        "shadow_mdc.media.screenshots.shutil.which", lambda command: "ffmpeg" if command == "ffmpeg" else None
+    )
     monkeypatch.setattr("shadow_mdc.media.screenshots.subprocess.run", fake_ffmpeg_run)
 
     with TestClient(app) as client:
@@ -202,10 +206,9 @@ def test_work_samples_api_prefers_web_then_local_fallback(
             json={"actor": "CreatorOne", "category": "Europe"},
         )
         assert assigned.status_code == 200
-        work_id = assigned.json()["work_id"] if "work_id" in assigned.json() else None
+        work_id = assigned.json().get("work_id")
         if work_id is None:
             work_id = client.get("/api/assets").json()[0]["work_id"]
-        # Seed a remote sample URL on the work via artwork prefer path: patch DB through refresh not available.
         # Call generate samples — with no web samples, ffmpeg should fill.
         generated = client.post(f"/api/works/{work_id}/samples?target_count=3")
         assert generated.status_code == 200, generated.text

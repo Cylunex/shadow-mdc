@@ -6,14 +6,16 @@ import asyncio
 from datetime import date
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import httpx
 
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import ProviderRecord
 from shadow_mdc.enums import ContentFamily, MediaCategory
+from shadow_mdc.services import pan_poller as poller_module
 from shadow_mdc.services.media_server import MediaServerStore
-from shadow_mdc.services.pan import PanApiError, PanService
+from shadow_mdc.services.pan import PanApiError, PanService, ScanPacer
 from shadow_mdc.services.pan_poller import PanOfflinePoller
 
 
@@ -133,19 +135,13 @@ def test_poll_completion_exports_relay_and_reconcile_deletes(tmp_path: Path) -> 
 
             # Source gone on 115 → folder removed + Deleted notify.
             fake.gone = {"v1", "v2"}
-            import shadow_mdc.services.pan_poller as poller_module
 
-            original = poller_module.ScanPacer
-
-            class _NoWait(original):  # type: ignore[misc,valid-type]
+            class _NoWait(ScanPacer):
                 async def wait(self) -> None:
                     return None
 
-            poller_module.ScanPacer = _NoWait  # type: ignore[misc]
-            try:
+            with patch.object(poller_module, "ScanPacer", _NoWait):
                 result = await poller.reconcile()
-            finally:
-                poller_module.ScanPacer = original  # type: ignore[misc]
             assert [path.name for path in result.removed] == ["ABC-123"]
             assert not folder.exists()
             assert poller.notifier.pending["/media/strm/Unknown Studio/ABC-123"] == "Deleted"

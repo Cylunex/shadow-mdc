@@ -121,7 +121,7 @@ def test_browser_hls_and_range_are_scoped_to_a_resolved_episode(
     assert "set-cookie" not in media.headers
     assert mdc.get(segment, headers={"Range": "bytes=0-2,5-9"}).status_code == 416
     assert mdc.get(root + "/made-up").status_code == 404
-    mdc.app.state.runtime.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_MOBILE_TOKEN"))
+    app.state.runtime.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_MOBILE_TOKEN"))
     auth = {"Authorization": "Bearer REPLACE_MOBILE_TOKEN"}
     mobile = mdc.post(item.replace("/api/tvbox", "/api/media/v1/tvbox") + "/watch",
                       headers=auth, json={"episode_id": episode}).raise_for_status().json()["url"]

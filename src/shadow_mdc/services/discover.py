@@ -291,7 +291,7 @@ class DiscoverService:
                 else:
                     assert spec is not None
                     movies = await self._javdb_api.rankings(spec.zone, spec.period)
-            except Exception as exc:  # noqa: BLE001 - fall back to the HTML scrape
+            except Exception as exc:  # fall back to the HTML scrape
                 api_note = f"app API failed: {type(exc).__name__}: {exc}"
                 logger.warning("javdb app API %s failed, falling back to HTML: %s", list_name, api_note)
             else:
@@ -405,7 +405,8 @@ class DiscoverService:
             if dump_record is None:
                 raise
             record = dump_record
-        fallback = R18_PROVIDER_ID if record.provider == R18_PROVIDER_ID and provider != R18_PROVIDER_ID else None
+        used_dump = record.provider == R18_PROVIDER_ID and provider != R18_PROVIDER_ID
+        fallback = R18_PROVIDER_ID if used_dump else None
         existing = repo.find_work_by_code(record.code) if record.code else None
         created = existing is None
         work = repo.upsert_provider_record(record, overwrite=False)
@@ -456,7 +457,7 @@ class DiscoverService:
             if include_magnets and record.provider == "javdb" and self._javdb is not None:
                 try:
                     magnets = await self._javdb.magnets(record.source_url or record.external_id)
-                except Exception as exc:  # noqa: BLE001 - surface per-source
+                except Exception as exc:  # surface per-source
                     magnets_error = f"{type(exc).__name__}: {exc}"
             hits.append(
                 ProviderSearchHit(
@@ -624,7 +625,7 @@ class DiscoverService:
             return None
         try:
             return await self._javdb_api.movie_detail(movie_id)
-        except Exception as exc:  # noqa: BLE001 - caller falls back further
+        except Exception as exc:  # caller falls back further
             logger.warning("javdb app API detail %s failed: %s: %s", movie_id, type(exc).__name__, exc)
             return None
 

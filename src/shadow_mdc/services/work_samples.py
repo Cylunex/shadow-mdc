@@ -64,7 +64,10 @@ async def acquire_work_artwork(
         if latest is None:
             repo.rollback()
             raise ValueError("作品已被移除")
-        original = {item.get("url"): item.get("local_path") for item in snapshot.artwork if isinstance(item.get("url"), str)}
+        original = {
+            item.get("url"): item.get("local_path")
+            for item in snapshot.artwork if isinstance(item.get("url"), str)
+        }
         filtered = {url: path for url, path in local_paths.items() if any(
             item.get("url") == url and item.get("local_path") == original.get(url) for item in latest.artwork
         )}
@@ -197,7 +200,10 @@ async def enrich_work_samples(
     ]
     latest = repo.begin_artwork_update(work_id)
     current_asset = repo.get_asset(asset_id)
-    if not latest or not current_asset or current_asset.work_id != work_id or current_asset.path != input_path or "artwork" in (latest.field_locks or []):
+    if (
+        not latest or not current_asset or current_asset.work_id != work_id
+        or current_asset.path != input_path or "artwork" in (latest.field_locks or [])
+    ):
         repo.rollback()
         shutil.rmtree(samples_dir, ignore_errors=True)
         return SampleEnrichResult(work_id, result.downloaded, result.cached, 0, sample_total,

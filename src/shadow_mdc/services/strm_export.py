@@ -377,7 +377,9 @@ def plan_strm_entries(
                 label = _PART_RE.sub("", Path(item.name).stem).strip(" ._-")
                 part_label = f" 第{part}段" if part is not None else ""
                 name = f"{stem} - {safe_stem(label)[:48]}{part_label} [{key}].strm"
-            result.append(StrmEntry(name, item.file_id, item.pick_code, item.relative_path or item.name, item.sign))
+            result.append(StrmEntry(
+                name, item.file_id, item.pick_code, item.relative_path or item.name, item.sign,
+            ))
     return result
 
 
@@ -460,7 +462,10 @@ def _sidecar(directory: Path) -> dict[str, object]:
 
 
 def _basename(name: object) -> bool:
-    return isinstance(name, str) and bool(name) and name not in {".", "..", SIDECAR_NAME} and "/" not in name and "\\" not in name
+    return (
+        isinstance(name, str) and bool(name) and name not in {".", "..", SIDECAR_NAME}
+        and "/" not in name and "\\" not in name
+    )
 
 
 def _digest_file(path: Path) -> str | None:
@@ -479,8 +484,12 @@ def _can_publish(path: Path, previous: str | None) -> bool:
 
 def _digests(payload: dict[str, object], key: str) -> dict[str, str]:
     raw = payload.get(key)
-    return {name: value for name, value in raw.items() if _basename(name)
-            and isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)} if isinstance(raw, dict) else {}
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        name: value for name, value in raw.items()
+        if _basename(name) and isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
+    }
 
 
 def _owned(directory: Path, payload: dict[str, object]) -> dict[str, str]:
@@ -526,7 +535,8 @@ def export_changes_since(revision: int) -> tuple[int, set[Path] | None]:
 
 
 def export_source_scope(source: SourceFingerprint) -> str:
-    return hashlib.sha256(json.dumps([source.backend, source.account_id, source.directory_id]).encode()).hexdigest()
+    scope = json.dumps([source.backend, source.account_id, source.directory_id])
+    return hashlib.sha256(scope.encode()).hexdigest()
 
 
 def read_sidecar_scope(directory: Path) -> str | None:
@@ -647,7 +657,11 @@ def _write_details(
     encoded = output.encode("utf-8")
     if encoded != previous:
         _write_planned(directory, payload, nfo_path.name, hashlib.sha256(encoded).hexdigest())
-        if nfo_path.is_symlink() or (existed and nfo_path.read_bytes() != previous) or (not existed and os.path.lexists(nfo_path)):
+        if (
+            nfo_path.is_symlink()
+            or (existed and nfo_path.read_bytes() != previous)
+            or (not existed and os.path.lexists(nfo_path))
+        ):
             raise OSError("NFO changed during export")
         write_nfo(nfo_path, output)
         result.changed_paths.append(nfo_path)
@@ -719,7 +733,9 @@ def export_work(
         old_ids = {entry.name: entry.file_id for entry in previous}
         nfo_fields = _digests(payload, "nfo_fields")
         if work is not None:
-            nfo_fields = _write_details(directory, payload, owned, work, identities or [], result, series_names)
+            nfo_fields = _write_details(
+                directory, payload, owned, work, identities or [], result, series_names,
+            )
         published: list[StrmEntry] = []
         previous_names = {entry.file_id: entry.name for entry in previous}
         for entry, locator in locators:
@@ -1151,9 +1167,7 @@ def is_generated_export_name(filename: str, code: str) -> bool:
     if folded in _ART_NAMES:
         return True
     match = _CD_STREAM_RE.match(name)
-    if match and safe_stem(match.group("stem")) == stem:
-        return True
-    return False
+    return match is not None and safe_stem(match.group("stem")) == stem
 
 
 def cleanup_generated_export_files(directory: Path, code: str) -> list[Path]:
@@ -1203,7 +1217,10 @@ def remove_export_dirs_for_code(root: Path, code: str) -> list[Path]:
                 touched.append(directory)
             with contextlib.suppress(OSError):
                 parent = directory.parent
-                if parent != root and _is_within(parent, root) and parent.is_dir() and not any(parent.iterdir()):
+                if (
+                    parent != root and _is_within(parent, root)
+                    and parent.is_dir() and not any(parent.iterdir())
+                ):
                     parent.rmdir()
     return touched
 

@@ -27,6 +27,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 from urllib.parse import urljoin
@@ -181,62 +182,63 @@ def candidate_key(*, code: str | None, provider: str, external_id: str) -> str:
     return f"{provider}:{external_id}"
 
 
+@dataclass(slots=True)
+class _VrBucket:
+    key: str
+    provider: str
+    external_id: str
+    source_url: str
+    code: str | None
+    title: str
+    thumb_url: str | None
+    score: float
+    sources: set[str]
+    actresses: tuple[str, ...]
+
+
 def score_hits(hits: Sequence[_RawHit]) -> list[VrCandidate]:
-    buckets: dict[str, dict[str, object]] = {}
+    buckets: dict[str, _VrBucket] = {}
     for hit in hits:
         key = candidate_key(code=hit.code, provider=hit.provider, external_id=hit.external_id)
         bucket = buckets.get(key)
         points = float(hit.weight) * list_rank_points(hit.rank_hint)
         if bucket is None:
-            buckets[key] = {
-                "key": key,
-                "provider": hit.provider,
-                "external_id": hit.external_id,
-                "source_url": hit.source_url,
-                "code": hit.code,
-                "title": hit.title,
-                "thumb_url": hit.thumb_url,
-                "score": points,
-                "sources": {hit.source},
-                "actresses": list(hit.actresses),
-            }
+            buckets[key] = _VrBucket(
+                key=key, provider=hit.provider, external_id=hit.external_id,
+                source_url=hit.source_url, code=hit.code, title=hit.title,
+                thumb_url=hit.thumb_url, score=points, sources={hit.source}, actresses=hit.actresses,
+            )
             continue
-        bucket["score"] = float(bucket["score"]) + points
-        sources = bucket["sources"]
-        assert isinstance(sources, set)
-        sources.add(hit.source)
-        if hit.code and not bucket["code"]:
-            bucket["code"] = hit.code
-        if hit.title and (not bucket["title"] or len(hit.title) > len(str(bucket["title"]))):
-            bucket["title"] = hit.title
-        if hit.thumb_url and not bucket["thumb_url"]:
-            bucket["thumb_url"] = hit.thumb_url
+        bucket.score += points
+        bucket.sources.add(hit.source)
+        if hit.code and not bucket.code:
+            bucket.code = hit.code
+        if len(hit.title) > len(bucket.title):
+            bucket.title = hit.title
+        if hit.thumb_url and not bucket.thumb_url:
+            bucket.thumb_url = hit.thumb_url
         # Prefer FANZA provider identity when available for seeding.
         if hit.provider == "fanza":
-            bucket["provider"] = hit.provider
-            bucket["external_id"] = hit.external_id
-            bucket["source_url"] = hit.source_url
-        if hit.actresses and not bucket["actresses"]:
-            bucket["actresses"] = list(hit.actresses)
+            bucket.provider = hit.provider
+            bucket.external_id = hit.external_id
+            bucket.source_url = hit.source_url
+        if hit.actresses and not bucket.actresses:
+            bucket.actresses = hit.actresses
 
     candidates: list[VrCandidate] = []
     for bucket in buckets.values():
-        sources = bucket["sources"]
-        assert isinstance(sources, set)
-        actresses = bucket["actresses"]
-        assert isinstance(actresses, list)
         candidates.append(
             VrCandidate(
-                key=str(bucket["key"]),
-                provider=str(bucket["provider"]),
-                external_id=str(bucket["external_id"]),
-                source_url=str(bucket["source_url"]),
-                code=bucket["code"] if isinstance(bucket["code"], str) else None,
-                title=str(bucket["title"]),
-                thumb_url=bucket["thumb_url"] if isinstance(bucket["thumb_url"], str) else None,
-                score=float(bucket["score"]),
-                sources=tuple(sorted(sources)),
-                actresses=tuple(str(a) for a in actresses if a),
+                key=bucket.key,
+                provider=bucket.provider,
+                external_id=bucket.external_id,
+                source_url=bucket.source_url,
+                code=bucket.code,
+                title=bucket.title,
+                thumb_url=bucket.thumb_url,
+                score=bucket.score,
+                sources=tuple(sorted(bucket.sources)),
+                actresses=tuple(a for a in bucket.actresses if a),
             )
         )
     candidates.sort(key=lambda c: (-c.score, c.code or c.key))
@@ -562,6 +564,7 @@ async def seed_weekly_vr(
     """Collect VR popularity, pick top N not already in library, seed + tag + posters."""
 
     day = run_day or date.today()
+    fetch: FetchText
     if fetch_text is None:
         if http_client is None:
             raise ValueError("http_client or fetch_text is required")
@@ -657,7 +660,7 @@ async def seed_weekly_vr(
                             category=MediaCategory.JAPAN
                             if candidate.code
                             else MediaCategory.OTHER,
-                            artwork=(Artwork(url=candidate.thumb_url, kind="poster"),),
+                            artwork=(Artwork.model_validate({"url": candidate.thumb_url, "kind": "poster"}),),
                             tags=tuple(updated_tags),
                         )
                         work = repo.upsert_provider_record(record, overwrite=False)
@@ -750,7 +753,7 @@ async def _seed_candidate(
 
     artwork: tuple[Artwork, ...] = ()
     if candidate.thumb_url:
-        artwork = (Artwork(url=candidate.thumb_url, kind="poster"),)
+        artwork = (Artwork.model_validate({"url": candidate.thumb_url, "kind": "poster"}),)
     family = ContentFamily.JAV if candidate.code else ContentFamily.UNKNOWN
     category = MediaCategory.JAPAN if candidate.code else MediaCategory.OTHER
     # Ensure code parses when present.

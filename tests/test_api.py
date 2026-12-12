@@ -6,6 +6,7 @@ from subprocess import CompletedProcess
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import HttpUrl
 
 from shadow_mdc.api import app
 from shadow_mdc.db.models import MediaAsset, Work
@@ -123,7 +124,9 @@ def test_library_scan_api_smoke(
         assert item["hints"]["code"] == "SSIS-123"
         assert item["hints"]["mode"] == "code"
 
-        (media_dir / "SSIS-123.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\n测试字幕\n", encoding="utf-8")
+        (media_dir / "SSIS-123.srt").write_text(
+            "1\n00:00:01,000 --> 00:00:02,000\n测试字幕\n", encoding="utf-8"
+        )
         with app.state.runtime.database.session() as session:
             session.add(Work(id="local-work", title="Local movie", primary_code="SSIS-123"))
             session.flush()
@@ -185,7 +188,9 @@ def test_non_jav_local_video_requires_screenshot_but_strm_does_not(
         Path(args[-1]).write_bytes(b"\xff\xd8generated-frame")
         return CompletedProcess(args, 0, "", "")
 
-    monkeypatch.setattr("shadow_mdc.media.screenshots.shutil.which", lambda command: "ffmpeg" if command == "ffmpeg" else None)
+    monkeypatch.setattr(
+        "shadow_mdc.media.screenshots.shutil.which", lambda command: "ffmpeg" if command == "ffmpeg" else None
+    )
     monkeypatch.setattr("shadow_mdc.media.screenshots.subprocess.run", fake_ffmpeg_run)
 
     with TestClient(app) as client:
@@ -921,7 +926,7 @@ def test_lookup_releases_writer_before_provider_and_artwork_io(
     record = ProviderRecord(
         provider="lookup-fixture", external_id="sone-118", code="SONE-118",
         title="本地标题", family=ContentFamily.JAV,
-        artwork=(Artwork(url="https://images.example/cover.jpg", kind="thumb"),),
+        artwork=(Artwork(url=HttpUrl("https://images.example/cover.jpg"), kind="thumb"),),
     )
 
     class ConcurrentProvider(LookupProvider):
