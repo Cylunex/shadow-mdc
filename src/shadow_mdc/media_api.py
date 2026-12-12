@@ -22,7 +22,7 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from .catalog_api import build_catalog_router, catalog_credit_names, catalog_text_match
-from .db.models import MediaEmbyBinding, Work
+from .db.models import MediaEmbyBinding, Work, WorkTaxonomy
 from .db.repository import Repository
 from .media.artwork import package_portrait
 from .media.local_playback import LocalSubtitle, WorkSubtitle, local_playback
@@ -49,6 +49,9 @@ class MediaCard(BaseModel):
     actors: list[str]
     duration_ms: int | None
     poster: str | None = None
+    year: int | None = None
+    rating_value: float | None = None
+    rating_max: float | None = None
 
 
 class MediaPage(BaseModel):
@@ -117,10 +120,12 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
 
     router = APIRouter(prefix="/api/media/v1", dependencies=[Depends(authorize)])
 
-    def card(work: Work, *, detail: bool = False) -> MediaCard:
+    def card(work: Work, explicit_year: int | None, *, detail: bool = False) -> MediaCard:
         return MediaCard(
             id=work.id, title=work.title, code=work.primary_code,
             overview=work.plot if detail else None, actors=work.actors,
+            year=explicit_year or (work.release_date.year if work.release_date else None),
+            rating_value=work.rating_value, rating_max=work.rating_max,
             duration_ms=work.runtime_seconds * 1000 if work.runtime_seconds else None,
             poster=f"/api/media/v1/works/{work.id}/poster",
         )
@@ -140,7 +145,9 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
         limit: Annotated[int, Query(ge=1, le=100)] = 60,
     ) -> MediaPage:
         query = q.strip()[:200]
-        statement = select(Work)
+        statement = select(Work, WorkTaxonomy.release_year).outerjoin(
+            WorkTaxonomy, WorkTaxonomy.work_id == Work.id,
+        )
         query_hash = hashlib.sha256(query.encode()).hexdigest()
         if cursor:
             try:
@@ -158,14 +165,16 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
         with runtime(request).database.session() as session:
             if query:
                 statement = statement.where(catalog_text_match(runtime(request), session, query))
-            rows = list(session.scalars(statement))
+            rows = session.execute(statement).all()
             page = rows[:limit]
-            names = catalog_credit_names(runtime(request), session, page)
-            items = [card(work).model_copy(update={"actors": names[work.id]})
-                     if work.id in names else card(work) for work in page]
+            names = catalog_credit_names(runtime(request), session, [work for work, _ in page])
+            items = [card(work, year) for work, year in page]
+            for item in items:
+                if item.id in names:
+                    item.actors = names[item.id]
             next_cursor = None
             if len(rows) > limit:
-                last = page[-1]
+                last = page[-1][0]
                 next_cursor = base64.urlsafe_b64encode(json.dumps(
                     [last.created_at.isoformat(), last.id, query_hash],
                 ).encode()).decode()
@@ -174,11 +183,16 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
     @router.get("/works/{work_id}", response_model=MediaCard)
     def detail(work_id: str, request: Request) -> MediaCard:
         with runtime(request).database.session() as session:
-            work = session.get(Work, work_id)
-            if work is None:
+            row = session.execute(
+                select(Work, WorkTaxonomy.release_year)
+                .outerjoin(WorkTaxonomy, WorkTaxonomy.work_id == Work.id)
+                .where(Work.id == work_id)
+            ).one_or_none()
+            if row is None:
                 raise HTTPException(404, "work not found")
+            work, year = row
             names = catalog_credit_names(runtime(request), session, [work])
-            result = card(work, detail=True)
+            result = card(work, year, detail=True)
             if work_id in names:
                 result.actors = names[work_id]
             return result

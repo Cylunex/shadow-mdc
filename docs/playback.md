@@ -33,6 +33,12 @@ Schema 示例（示例域名为 `example.invalid`，**勿提交真实站点**）
 | GET | `/api/works/{id}/player` | 应用内 HLS 播放页 |
 | GET | `/api/intake/v1/play/{code}` | Skill `playback.code`：按番号解析（需服务令牌） |
 
+### Media 的作品与播放计划
+
+- 移动端的 `GET /api/media/v1/works` 和 `GET /api/media/v1/works/{id}` 都返回 `year`、`rating_value` 和 `rating_max`。年份优先采用人工分类中的发行年，缺失时取发行日期。评分和满分沿用来源量表，未知时为空。
+- `POST /api/media/v1/works/{id}/plan?online=true` 返回可用在线线路。探测通过或跳过时均保留候选的 `version_id`、`source_id` 和 `mime_type`，探测失败仍剔除。跳过探测时 `probe_ok` 为空。
+- 客户端按连接、作品、版本关联历史。播放地址失效时重新获取计划并匹配原版本。如果该版本已经下线，请用户选择其他线路，避免把旧时间套在不同剪辑上。
+
 ## 安全与合规
 
 - 片源 URL / API base **禁止**写入仓库、PR、skill 描述或公开文档。

@@ -478,7 +478,9 @@ async def probe_m3u8_url(
             url,
             timeout=timeout_seconds,
             follow_redirects=True,
-            headers={"Accept": "application/vnd.apple.mpegurl,application/x-mpegURL,audio/mpegurl,text/plain,*/*"},
+            headers={
+                "Accept": "application/vnd.apple.mpegurl,application/x-mpegURL,audio/mpegurl,text/plain,*/*",
+            },
         ) as response:
             status = response.status_code
             if status >= 400:
@@ -531,7 +533,7 @@ async def probe_m3u8_url(
                 return result
             try:
                 text = buf.decode("utf-8", errors="replace")
-            except Exception:  # noqa: BLE001
+            except Exception:
                 result = M3u8ProbeResult(
                     ok=False,
                     reason="decode_error",
@@ -854,7 +856,7 @@ async def resolve_play(
                         code=code,
                         timeout_seconds=search_timeout,
                     )
-                except Exception as exc:  # noqa: BLE001 — isolate flaky upstreams
+                except Exception as exc:  # Isolate flaky upstreams.
                     logger.info("playback: vod provider %s failed", provider.name)
                     failures.append(
                         PlayProbeFailure(
@@ -924,27 +926,12 @@ async def resolve_play(
                                 )
                             )
                             continue
-                        gated = PlaySource(
-                            kind=cand.kind,
-                            label=cand.label,
-                            url=cand.url,
-                            playable_in_app=True,
-                            provider=cand.provider,
-                            note=cand.note,
-                            probe_ok=True,
-                            probe_reason="ok",
-                        )
-                    else:
-                        gated = PlaySource(
-                            kind=cand.kind,
-                            label=cand.label,
-                            url=cand.url,
-                            playable_in_app=True,
-                            provider=cand.provider,
-                            note=cand.note,
-                            probe_ok=None,
-                            probe_reason="probe_skipped",
-                        )
+                    # Probing changes availability only. Keep the source identity and format
+                    # used by mobile history, handoff and URL renewal.
+                    gated = cand.model_copy(update={
+                        "probe_ok": True if sites.m3u8_probe_enabled else None,
+                        "probe_reason": "ok" if sites.m3u8_probe_enabled else "probe_skipped",
+                    })
                     seen_urls.add(gated.url)
                     sources.append(gated)
                     vod_added += 1
@@ -983,14 +970,16 @@ PLAYER_HTML = """<!DOCTYPE html>
   header { display:flex; gap:12px; align-items:center; padding:12px 16px; border-bottom:1px solid #2a2f3a; }
   header a { color:var(--accent); text-decoration:none; }
   h1 { font-size:16px; margin:0; font-weight:600; }
-  main { display:grid; grid-template-columns: 1fr 280px; gap:16px; padding:16px; max-width:1200px; margin:0 auto; }
+  main { display:grid; grid-template-columns: 1fr 280px; gap:16px; padding:16px;
+         max-width:1200px; margin:0 auto; }
   @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
   .stage { background:#000; border-radius:10px; overflow:hidden; aspect-ratio:16/9; }
   video { width:100%; height:100%; background:#000; }
   .sources { background:var(--card); border-radius:10px; padding:12px; max-height:70vh; overflow:auto; }
   .sources h2 { margin:0 0 8px; font-size:13px; color:var(--muted); font-weight:600; }
-  .src { display:block; width:100%; text-align:left; margin:0 0 6px; padding:8px 10px; border:1px solid #2a2f3a;
-         border-radius:8px; background:transparent; color:var(--fg); cursor:pointer; font-size:13px; }
+  .src { display:block; width:100%; text-align:left; margin:0 0 6px; padding:8px 10px;
+         border:1px solid #2a2f3a; border-radius:8px; background:transparent;
+         color:var(--fg); cursor:pointer; font-size:13px; }
   .src.active, .src:hover { border-color:var(--accent); }
   .src small { display:block; color:var(--muted); margin-top:2px; font-size:11px; word-break:break-all; }
   .note { color:var(--muted); font-size:12px; padding:8px 16px 16px; }
@@ -1009,7 +998,7 @@ PLAYER_HTML = """<!DOCTYPE html>
     <div id="list"></div>
   </aside>
 </main>
-<p class="note">媒体库条目与外站在新标签打开；仅 HLS(m3u8) 在本页播放。不经本服务代传字节。</p>
+<p class="note">媒体库条目与外站在新标签打开。仅 HLS(m3u8) 在本页播放。不经本服务代传字节。</p>
 <script>
 const SOURCES = __SOURCES_JSON__;
 const video = document.getElementById('v');

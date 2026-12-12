@@ -2,6 +2,7 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from pathlib import Path
 from threading import Event
 from unittest.mock import AsyncMock
@@ -22,9 +23,34 @@ from shadow_mdc.db.models import (
     Work,
     WorkActor,
     WorkCollection,
+    WorkTaxonomy,
 )
 from shadow_mdc.services.media_server import MediaServerSettings
 from shadow_mdc.services.playback import PlayResolveResult, PlaySource
+
+
+def test_mobile_detail_and_search_return_the_same_year_and_rating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'card.db'}")
+    with TestClient(app) as client:
+        runtime = app.state.runtime
+        runtime.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_MOBILE_TOKEN"))
+        client.headers["Authorization"] = "Bearer REPLACE_MOBILE_TOKEN"
+        with runtime.database.session() as session:
+            session.add(Work(id="a", title="First", release_date=date(2020, 1, 1),
+                             rating_value=4.5, rating_max=5))
+            session.add(Work(id="b", title="Second", release_date=date(2021, 1, 1)))
+            session.flush()
+            session.add(WorkTaxonomy(work_id="a", release_year=2022))
+        root = "/api/media/v1/works"
+        cards = {row["id"]: row for row in client.get(root).json()["items"]}
+        detail = client.get(f"{root}/a").json()
+        for card in (cards["a"], detail):
+            assert card["year"] == 2022
+            assert card["rating_value"] == 4.5 and card["rating_max"] == 5
+        assert cards["b"]["year"] == 2021
 
 
 def test_automatic_emby_resolve_keeps_concurrent_manual_binding(

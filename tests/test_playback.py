@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 
 import httpx
@@ -10,15 +11,24 @@ import pytest
 from fastapi.testclient import TestClient
 
 from shadow_mdc.api import app
+from shadow_mdc.db.repository import Repository
+from shadow_mdc.domain import ProviderRecord
+from shadow_mdc.enums import ContentFamily, MediaCategory
+from shadow_mdc.services import playback as playback_mod
 from shadow_mdc.services.media_server import MediaServerSettings
 from shadow_mdc.services.playback import (
     PlaybackSettings,
     PlaybackSitesFile,
+    VodProviderConfig,
+    clear_m3u8_probe_cache,
     expand_site_url,
     extract_m3u8_urls,
     load_sites_from_settings,
+    probe_m3u8_url,
     resolve_play,
+    search_vod_provider,
     type_name_banned,
+    validate_m3u8_playlist_text,
 )
 
 
@@ -118,8 +128,6 @@ async def test_resolve_play_external_only() -> None:
 
 @pytest.mark.asyncio
 async def test_search_vod_skips_banned_and_non_whitelist() -> None:
-    from shadow_mdc.services.playback import VodProviderConfig, search_vod_provider
-
     provider = VodProviderConfig(
         name="ExCMS",
         base_url="https://cms.example.invalid/api.php/provide/vod",
@@ -163,11 +171,6 @@ async def test_search_vod_skips_banned_and_non_whitelist() -> None:
 
 
 def test_play_api_with_local_sites(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from datetime import date
-
-    from shadow_mdc.domain import ProviderRecord
-    from shadow_mdc.enums import ContentFamily, MediaCategory
-
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     (data_dir / "playback-sites.local.json").write_text(
@@ -193,10 +196,8 @@ def test_play_api_with_local_sites(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     with TestClient(app) as client:
         missing = client.get("/api/works/no-such/play")
         assert missing.status_code == 404
-        rt = client.app.state.runtime
+        rt = app.state.runtime
         with rt.database.session() as session:
-            from shadow_mdc.db.repository import Repository
-
             repo = Repository(session)
             work = repo.upsert_provider_record(
                 ProviderRecord(
@@ -229,8 +230,6 @@ def test_play_api_with_local_sites(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
 
 def test_validate_m3u8_playlist_text_gate() -> None:
-    from shadow_mdc.services.playback import validate_m3u8_playlist_text
-
     assert validate_m3u8_playlist_text("") == "empty"
     assert validate_m3u8_playlist_text("<html>error</html>") == "html"
     assert validate_m3u8_playlist_text("not a playlist") == "not_m3u8"
@@ -253,8 +252,6 @@ def test_validate_m3u8_playlist_text_gate() -> None:
 
 @pytest.mark.asyncio
 async def test_probe_m3u8_rejects_html_empty_truncated_and_accepts_media() -> None:
-    from shadow_mdc.services.playback import clear_m3u8_probe_cache, probe_m3u8_url
-
     clear_m3u8_probe_cache()
     media = "#EXTM3U\n#EXTINF:2.0,\nhttps://cdn.example.invalid/a.ts\n#EXT-X-ENDLIST\n"
     master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhi.m3u8\n"
@@ -311,17 +308,12 @@ async def test_probe_m3u8_rejects_html_empty_truncated_and_accepts_media() -> No
 async def test_resolve_play_failover_order_emby_then_vod_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     """Emby preferred when in library; bad m3u8 skipped; good m3u8 kept; failures surfaced."""
 
-    from shadow_mdc.services import playback as playback_mod
-    from shadow_mdc.services.playback import (
-        PlaybackSitesFile,
-        clear_m3u8_probe_cache,
-        resolve_play,
-    )
-
     clear_m3u8_probe_cache()
     call_order: list[str] = []
 
-    async def fake_emby(settings, client, *, code, timeout=12.0):  # noqa: ANN001
+    async def fake_emby(
+        settings: MediaServerSettings, client: httpx.AsyncClient, *, code: str, timeout: float = 12.0,
+    ) -> dict[str, str]:
         call_order.append("emby")
         return {
             "Id": "item-1",
@@ -451,13 +443,46 @@ async def test_resolve_play_failover_order_emby_then_vod_probe(monkeypatch: pyte
 
 
 @pytest.mark.asyncio
-async def test_resolve_play_skips_failed_probe_without_emby() -> None:
-    from shadow_mdc.services.playback import (
-        PlaybackSitesFile,
-        clear_m3u8_probe_cache,
-        resolve_play,
-    )
+@pytest.mark.parametrize("probe", [True, False])
+async def test_mobile_plan_preserves_version_and_format_after_probe(probe: bool) -> None:
+    sites = PlaybackSitesFile.model_validate({
+        "vod_providers": [{
+            "name": "Fixture", "base_url": "https://example.com/provide/vod",
+            "whitelist_type_ids": [1], "enabled": True,
+        }],
+        "m3u8_probe_enabled": probe,
+    })
+    attempts = 0
 
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        if request.url.path == "/provide/vod":
+            attempts += 1
+            return httpx.Response(200, json={"list": [{
+                "type_id": 1, "vod_id": 7, "vod_name": "ABC-123", "vod_play_from": "sample",
+                "vod_play_url": f"HD$https://example.com/main.m3u8?expires={attempts}",
+            }]})
+        assert probe and request.url.path == "/main.m3u8"
+        return httpx.Response(200, text="#EXTM3U\n#EXTINF:1.0,\nseg.ts\n#EXT-X-ENDLIST\n")
+
+    ids: list[str] = []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        for _ in range(2):
+            result = await resolve_play(
+                work_id="work", code="ABC-123", title=None, media=MediaServerSettings(enabled=False),
+                sites=sites, client=client, vod_client=client,
+            )
+            [source] = result.sources
+            assert source.playable_in_app
+            assert source.probe_ok is (True if probe else None)
+            assert source.version_id and source.source_id
+            assert source.mime_type == "application/vnd.apple.mpegurl"
+            ids.append(source.version_id)
+    assert attempts == 2 and ids[0] == ids[1]
+
+
+@pytest.mark.asyncio
+async def test_resolve_play_skips_failed_probe_without_emby() -> None:
     clear_m3u8_probe_cache()
     sites = PlaybackSitesFile.model_validate(
         {
