@@ -7,9 +7,12 @@ from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
+from sqlalchemy import event, select
 
+from shadow_mdc.db.models import Actor, Work
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import ProviderRecord
 from shadow_mdc.enums import ContentFamily, MediaCategory
@@ -100,6 +103,58 @@ class _FakePan:
 
     def status(self) -> dict[str, Any]:
         return {"connected": False}
+
+
+async def test_watch_loads_only_subscribed_credits_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = _database(tmp_path)
+    store = LibraryPrefsStore(tmp_path / "prefs.json")
+    with database.session() as session:
+        repo = Repository(session)
+        wanted = _work(repo, "ABC-001", "Other", date(2026, 9, 1))
+        debut = _work(repo, "ABC-002", "Artist", date(2026, 9, 10))
+        ensemble = session.get(Work, _work(repo, "ABC-003", "Artist", date(2026, 9, 30)))
+        assert ensemble is not None
+        ensemble.actors = ["Artist", "Other"]
+        repo.sync_all_work_actors()
+        artist = session.scalar(select(Actor).where(Actor.name == "Artist"))
+        assert artist is not None
+
+    store.set_want(wanted, True)
+    pan = Mock()
+    pan.config_store.load.return_value.subscription_auto_offline = True
+    pan.status.return_value = {"connected": False}
+    service = SubscriptionWatchService(
+        database=database, pan=pan, discover=Mock(), library_prefs_store=store,
+        state_store=SubscriptionWatchStateStore(tmp_path / "state.json"),
+    )
+    processed: list[str] = []
+    queries: list[str] = []
+
+    async def record(work_id: str, *, stats: object, pan_ready: bool) -> bool:
+        processed.append(work_id)
+        return False
+
+    def capture(connection: object, cursor: object, sql: str, *args: object) -> None:
+        if "work_actors" in sql:
+            queries.append(sql)
+
+    monkeypatch.setattr(service, "_process_work", record)
+    event.listen(database.engine, "before_cursor_execute", capture)
+    try:
+        await service.run_once()
+        initial = len(queries)
+        store.upsert_subscription(ActorSubscription(
+            actor_key=artist.id, actor_name="Previous Name", start_date=date(2026, 9, 30), max_cast=1,
+        ))
+        await service.run_once()
+    finally:
+        event.remove(database.engine, "before_cursor_execute", capture)
+    assert processed == [wanted, debut]
+    assert store.load().subscriptions[0].cursor_date == date(2026, 9, 10)
+    assert initial == 0 and len(queries) == 1
+    assert "WHERE" in queries[0] and "works.reviews" not in queries[0] and "works.artwork" not in queries[0]
 
 
 def test_watch_resumes_from_processed_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

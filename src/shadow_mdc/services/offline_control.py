@@ -9,6 +9,7 @@ from typing import Any
 from weakref import WeakValueDictionary
 
 import httpx
+from sqlalchemy import func, select
 
 from ..db.models import PanOfflineTask
 from ..db.repository import Database, Repository
@@ -190,28 +191,30 @@ class OfflineRecoveryController:
             )
         return True
 
-    async def advance_pending(self) -> int:
+    async def advance_pending(self, backend: str) -> int:
         """Advance one queued recovery action (cancel/switch/submit). Returns count."""
 
         with self._database.session() as session:
-            repo = Repository(session)
-            pending_ids: list[str] = []
-            for row in repo.list_pan_offline_tasks(limit=200):
-                if row.status not in {"running", "failed"}:
-                    continue
-                state = load_recovery(row)
-                if state.action:
-                    pending_ids.append(row.id)
-        advanced = 0
-        for task_id in pending_ids[:1]:  # at most one remote action per poll wave
-            try:
-                result = await self.advance(task_id)
-            except Exception:
-                logger.exception("offline recovery advance failed for %s", task_id)
-                continue
-            if result.changed:
-                advanced += 1
-        return advanced
+            checkpoint = PanOfflineTask.recovery_json
+            task_id = session.scalar(
+                select(PanOfflineTask.id)
+                .where(
+                    PanOfflineTask.status.in_(("running", "failed")),
+                    func.coalesce(PanOfflineTask.backend, "115_open") == backend,
+                    checkpoint["current_hash"].as_string() != "",
+                    checkpoint["action"].as_string().in_(("cancel", "switch", "submit")),
+                )
+                .order_by(PanOfflineTask.created_at.desc())
+                .limit(1)
+            )
+        if task_id is None or self._pan.backend() != backend or not self._pan.status().get("connected"):
+            return 0
+        try:
+            result = await self.advance(task_id)
+        except Exception:
+            logger.exception("offline recovery advance failed for %s", task_id)
+            return 0
+        return int(result.changed)
 
     async def advance(self, task_id: str) -> OfflineControlResult:
         async with self._action_locks.setdefault(task_id, asyncio.Lock()):

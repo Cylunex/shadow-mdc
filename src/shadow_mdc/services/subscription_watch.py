@@ -5,16 +5,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import logging
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 
-from ..db.models import SourceSnapshot, Work, WorkMagnet
+from ..db.models import Actor, SourceSnapshot, Work, WorkActor, WorkMagnet
 from ..db.repository import Database, Repository
 from .discover import DiscoverService
 from .library_prefs import LibraryPrefs, LibraryPrefsStore
@@ -24,7 +26,7 @@ from .pan_offline_enqueue import (
     enqueue_work_offline,
     pick_automatic_magnet,
 )
-from .subscriptions import filter_works_for_subscription, initialize_subscription_cursor
+from .subscriptions import ActorSubscription, cast_within_limit, initialize_subscription_cursor
 from .task_events import TaskEventHub
 
 logger = logging.getLogger(__name__)
@@ -131,7 +133,42 @@ class SubscriptionWatchStateStore:
         return status
 
 
-def collect_watch_work_ids(prefs: LibraryPrefs, repo: Repository) -> list[str]:
+@dataclass(frozen=True, slots=True)
+class _WatchCredit:
+    work_id: str
+    release_date: date | None
+    cast_count: int
+
+
+type _Credits = dict[str, list[_WatchCredit]]
+
+
+def _watch_credits(repo: Repository, subscriptions: Iterable[ActorSubscription]) -> _Credits:
+    keys = {key for sub in subscriptions for key in (sub.actor_name, sub.actor_key)}
+    if not keys:
+        return {}
+    # Resolve the small actor set before joining works. The JSON parameter also
+    # keeps large subscriptions under SQLite's bound-variable limit.
+    references = select(func.json_each(json.dumps(sorted(keys))).table_valued("value").c.value)
+    actor_ids = select(Actor.id).where(or_(Actor.id.in_(references), Actor.name.in_(references)))
+    statement = (
+        select(Actor.id, Actor.name, Work.id, Work.release_date, func.json_array_length(Work.actors))
+        .select_from(WorkActor)
+        .join(Actor, Actor.id == WorkActor.actor_id)
+        .join(Work, Work.id == WorkActor.work_id)
+        .where(WorkActor.actor_id.in_(actor_ids))
+    )
+    by_actor: _Credits = defaultdict(list)
+    for actor_id, name, work_id, released, count in repo._session.execute(statement):
+        credit = _WatchCredit(work_id, released, count or 0)
+        by_actor[name].append(credit)
+        by_actor[actor_id].append(credit)
+    return by_actor
+
+
+def collect_watch_work_ids(
+    prefs: LibraryPrefs, repo: Repository, *, credits: _Credits | None = None,
+) -> list[str]:
     """Combine wanted works, accepted queue and subscription matches, minus dismissed."""
 
     dismissed: set[str] = set()
@@ -146,55 +183,38 @@ def collect_watch_work_ids(prefs: LibraryPrefs, repo: Repository) -> list[str]:
 
     targets: set[str] = set(prefs.want_list) | accepted
 
-    by_actor: dict[str, list[Work]] = defaultdict(list)
-    for actor, work in repo.list_actor_work_relations():
-        by_actor[actor.name].append(work)
-        by_actor[actor.id].append(work)
-
-    for sub in prefs.subscriptions:
-        if not sub.enabled:
-            continue
-        works = by_actor.get(sub.actor_name) or by_actor.get(sub.actor_key) or []
-        payloads: list[dict[str, object]] = []
-        for work in works:
-            payloads.append(
-                {
-                    "release_date": work.release_date,
-                    "actors": list(work.actors or []),
-                    "title": work.title,
-                    "code": work.primary_code,
-                    "work_id": work.id,
-                    "cast_count": len(work.actors or []),
-                }
-            )
-        matched = filter_works_for_subscription(
-            payloads, start_date=sub.effective_start_date(), max_cast=sub.max_cast
+    enabled = [sub for sub in prefs.subscriptions if sub.enabled]
+    if credits is None:
+        credits = _watch_credits(repo, enabled)
+    for sub in enabled:
+        works = credits.get(sub.actor_name) or credits.get(sub.actor_key) or []
+        start = sub.effective_start_date()
+        targets.update(
+            work.work_id for work in works
+            if (work.release_date is None or work.release_date >= start)
+            and cast_within_limit(work.cast_count, sub.max_cast)
         )
-        for matched_work in matched:
-            work_id = matched_work.get("work_id")
-            if isinstance(work_id, str) and work_id:
-                targets.add(work_id)
 
     return sorted(work_id for work_id in targets if work_id not in dismissed)
 
 
-def ensure_subscription_cursors(prefs: LibraryPrefs, repo: Repository) -> tuple[LibraryPrefs, bool]:
+def ensure_subscription_cursors(
+    prefs: LibraryPrefs, repo: Repository, *, credits: _Credits | None = None,
+) -> tuple[LibraryPrefs, bool]:
     """Initialise cursors for subscriptions that predate cursor support."""
 
     pending = [sub for sub in prefs.subscriptions if not sub.cursor_initialized]
     if not pending:
         return prefs, False
-    by_actor: dict[str, list[Work]] = defaultdict(list)
-    for actor, work in repo.list_actor_work_relations():
-        by_actor[actor.name].append(work)
-        by_actor[actor.id].append(work)
+    if credits is None:
+        credits = _watch_credits(repo, pending)
     updated = []
     for sub in prefs.subscriptions:
         if sub.cursor_initialized:
             updated.append(sub)
             continue
-        works = by_actor.get(sub.actor_name) or by_actor.get(sub.actor_key) or []
-        updated.append(initialize_subscription_cursor(sub, [work.release_date for work in works]))
+        works = credits.get(sub.actor_name) or credits.get(sub.actor_key) or []
+        updated.append(initialize_subscription_cursor(sub, (work.release_date for work in works)))
     return prefs.model_copy(update={"subscriptions": updated}), True
 
 
@@ -262,8 +282,11 @@ class SubscriptionWatchService:
         prefs = self._prefs.load()
         with self._database.session() as session:
             repo = Repository(session)
-            prefs, changed = ensure_subscription_cursors(prefs, repo)
-            all_ids = collect_watch_work_ids(prefs, repo)
+            credits = _watch_credits(
+                repo, (sub for sub in prefs.subscriptions if sub.enabled or not sub.cursor_initialized)
+            )
+            prefs, changed = ensure_subscription_cursors(prefs, repo, credits=credits)
+            all_ids = collect_watch_work_ids(prefs, repo, credits=credits)
         if changed:
             self._prefs.replace_subscriptions(list(prefs.subscriptions))
 

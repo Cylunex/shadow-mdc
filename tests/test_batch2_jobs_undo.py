@@ -59,6 +59,35 @@ def test_strm_dir_helpers(tmp_path: Path) -> None:
     assert directory_code(multi, strm) == "ABP-002"
 
 
+@pytest.mark.parametrize("fail_on", ["create", "close"])
+async def test_backfill_finalizes_even_when_fetcher_lifecycle_fails(tmp_path: Path, fail_on: str) -> None:
+    database = _db(tmp_path)
+    root = tmp_path / "strm"
+    root.mkdir()
+
+    class Fetcher(FakeFetcher):
+        def close(self) -> None:
+            raise OSError("close failed")
+
+    def factory() -> Fetcher:
+        if fail_on == "create":
+            raise RuntimeError("setup failed")
+        return Fetcher()
+
+    job = SubtitleBackfillJob(database=database, fetcher_factory=factory)
+    started = job.start(root, limit=None, dry_run=True, restart=False)
+    assert started.task_id is not None
+    assert not job.resume_if_running()
+    await job.shutdown()
+    assert not job.running
+    assert job.status().status == ("failed" if fail_on == "create" else "done")
+    with database.session() as session:
+        task = Repository(session).get_task_run(started.task_id)
+        assert task is not None and task.finished_at is not None
+        assert task.status == ("failed" if fail_on == "create" else "succeeded")
+        assert task.error == ("setup failed" if fail_on == "create" else None)
+
+
 def test_backfill_is_resumable_and_skips_existing(tmp_path: Path) -> None:
     root = tmp_path / "strm"
     _strm_library(root)

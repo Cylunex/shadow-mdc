@@ -11,17 +11,20 @@ import logging
 from datetime import date
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from shadow_mdc.api import app
+from shadow_mdc.db.models import PanOfflineTask
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import ProviderRecord
 from shadow_mdc.enums import ContentFamily, MediaCategory
 from shadow_mdc.services import pan_poller as poller_module
 from shadow_mdc.services.media_server import MediaServerStore
+from shadow_mdc.services.offline_recovery import begin_cancel, seed_recovery
 from shadow_mdc.services.openlist import (
     build_openlist_d_url,
     code_pattern,
@@ -738,6 +741,58 @@ def _poller(database: Database, pan: PanService, data_dir: Path, http: httpx.Asy
         http=http,
         data_dir=data_dir,
     )
+
+
+@pytest.mark.parametrize("backend", ["openlist", "115_open"])
+async def test_idle_poll_resumes_one_pending_action_only_on_connected_backend(
+    tmp_path: Path, backend: str,
+) -> None:
+    database, work_id = _database(tmp_path)
+    other = "openlist" if backend == "115_open" else "115_open"
+    with database.session() as session:
+        repo = Repository(session)
+        for key, source in (("A", backend), ("B", backend), ("C", other)):
+            checkpoint = seed_recovery(info_hash=key * 40, magnet_id=None, url=None)
+            repo.create_pan_offline_task(
+                work_id=work_id, info_hash=key * 40, directory_id=TARGET,
+                backend=None if source == "115_open" and key == "A" else source,
+                remote_task_id=key, status="failed", recovery_json=begin_cancel(checkpoint).to_dict(),
+            )
+        # These newer, completed rows must not hide a persisted action after a restart.
+        session.add_all(
+            PanOfflineTask(
+                work_id=work_id, info_hash=f"{index:040x}", directory_id=TARGET, status="done",
+                backend=backend,
+            )
+            for index in range(201)
+        )
+    pan = Mock(spec=PanService)
+    pan.config_store = Mock()
+    pan.config_store.load.return_value.pan_backend = backend
+    pan.backend.return_value = backend
+    pan.openlist = Mock()
+    cancel = pan.openlist.cancel_offline_task = AsyncMock()
+    remove = pan.get_client.return_value.remove_offline_history = AsyncMock()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(204))) as http:
+        poller = _poller(database, pan, tmp_path, http)
+        pan.status.return_value = {"connected": False}
+        assert not await poller.poll_once()
+        cancel.assert_not_awaited()
+        remove.assert_not_awaited()
+        pan.status.return_value = {"connected": True}
+        assert await poller.poll_once()
+        assert cancel.await_count + remove.await_count == 1
+        assert await poller.poll_once()
+        assert not await poller.poll_once()
+    if backend == "openlist":
+        assert {call.args[0] for call in cancel.await_args_list} == {"A", "B"}
+        remove.assert_not_awaited()
+    else:
+        assert {call.args[0] for call in remove.await_args_list} == {"A" * 40, "B" * 40}
+        cancel.assert_not_awaited()
+    with database.session() as session:
+        failed = Repository(session).list_pan_offline_tasks(status="failed")
+        assert [row.backend for row in failed] == [other]
 
 
 def test_poll_progress_completion_export_rewrite_reconcile(

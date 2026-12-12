@@ -184,6 +184,8 @@ class SubtitleBackfillJob:
     def resume_if_running(self) -> bool:
         """Called at startup: continue a backfill that was running when the process died."""
 
+        if self.running:
+            return False
         with self.database.session() as session:
             repo = Repository(session)
             checkpoint = repo.get_checkpoint(CHECKPOINT_KEY)
@@ -234,12 +236,13 @@ class SubtitleBackfillJob:
             # A directory-only checkpoint did not visit the other versions/parts.
             cursor.last_dir = None
             stats = BackfillStats()
-        fetcher = self.fetcher_factory()
+        fetcher: SubtitleFetcherLike | None = None
         final_status = "done"
         reason: str | None = None
         consecutive_errors = 0
         lookups_this_run = 0
         try:
+            fetcher = self.fetcher_factory()
             directories = list(self.dir_lister(Path(cursor.root)))
             stats.total_dirs = len(directories)
             for directory in directories:
@@ -287,7 +290,11 @@ class SubtitleBackfillJob:
         finally:
             close_fn = getattr(fetcher, "close", None)
             if callable(close_fn):
-                close_fn()
+                try:
+                    close_fn()
+                except Exception as exc:
+                    # Closing the HTTP client must not lose the checkpoint or block app shutdown.
+                    log.warning("subtitle backfill fetcher close failed: %s", type(exc).__name__)
         self._reason = reason
         self._finish(task_id, final_status, cursor, stats, reason)
         return final_status

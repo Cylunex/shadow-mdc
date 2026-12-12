@@ -305,13 +305,23 @@ class PanOfflinePoller:
 
     # ------------------------------------------------------------------ polling
 
+    async def _finish_poll(self, backend: str, *, had_running: bool) -> bool:
+        # A failed task may still have a queued action, even after the last running row is gone.
+        advanced = await self.recovery.advance_pending(backend)
+        if not had_running and not advanced:
+            return False
+        if self._task_events is not None:
+            self._task_events.notify()
+        return True
+
     async def poll_once(self) -> bool:
         if self._pan.config_store.load().pan_backend == "openlist":
             return await self.poll_openlist_once()
         with self._database.session() as session:
             repo = Repository(session)
-            if not repo.list_running_pan_offline_tasks(backend="115_open"):
-                return False
+            had_running = bool(repo.list_running_pan_offline_tasks(backend="115_open"))
+        if not had_running:
+            return await self._finish_poll("115_open", had_running=False)
 
         status = self._pan.status()
         if not status.get("connected"):
@@ -382,11 +392,7 @@ class PanOfflinePoller:
         for completion in completions:
             await self._complete(completion, cfg)
 
-        await self.recovery.advance_pending()
-
-        if self._task_events is not None:
-            self._task_events.notify()
-        return True
+        return await self._finish_poll("115_open", had_running=True)
 
     async def _complete(self, completion: _Completion, cfg: PanSettings) -> None:
         source = self._pan.source_fingerprint()
@@ -548,7 +554,7 @@ class PanOfflinePoller:
                 )
             ]
         if not rows:
-            return False
+            return await self._finish_poll("openlist", had_running=False)
         service = self._pan.openlist
         if not service.configured():
             return True
@@ -637,10 +643,7 @@ class PanOfflinePoller:
                 await self._complete_openlist(done_id, done_target, done_url, started_at, cfg, listings)
             except Exception as exc:
                 logger.warning("OpenList completion failed: %s", type(exc).__name__)
-        await self.recovery.advance_pending()
-        if self._task_events is not None:
-            self._task_events.notify()
-        return True
+        return await self._finish_poll("openlist", had_running=True)
 
     async def _complete_openlist(
         self,
