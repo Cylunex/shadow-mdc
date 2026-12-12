@@ -336,9 +336,16 @@ def extract_vod_tracks(value: str | None, groups: str | None = None) -> list[Vod
             url = url.strip()
             if not url.startswith(("http://", "https://")) or url in seen:
                 continue
+            try:
+                parsed = urlsplit(url)
+                if not parsed.hostname or parsed.port == 0:
+                    continue
+            except ValueError:
+                # A malformed host or port must not discard the other parts of this release.
+                continue
             seen.add(url)
             identity = (group_name + ":" + label.strip() if group_name and label.strip()
-                        else label.strip() + ":" + urlsplit(url).path)
+                        else label.strip() + ":" + parsed.path)
             tracks.append(VodTrack(url=url, identity=identity, label=label.strip()))
     counts: dict[str, int] = {}
     for track in tracks:
@@ -411,6 +418,9 @@ def validate_m3u8_playlist_text(text: str) -> str | None:
     return None
 
 
+type _ProbeKey = tuple[str, int]
+
+
 class _M3u8ProbeCache:
     """Small TTL LRU for probe outcomes (success and hard failures). Truncation
     / empty / HTML are stored as failures so the player does not retry them as
@@ -420,22 +430,22 @@ class _M3u8ProbeCache:
     def __init__(self, *, max_entries: int = _PROBE_CACHE_MAX, ttl_s: float = _PROBE_CACHE_TTL_S) -> None:
         self._max = max_entries
         self._ttl = ttl_s
-        self._entries: OrderedDict[str, tuple[float, M3u8ProbeResult]] = OrderedDict()
+        self._entries: OrderedDict[_ProbeKey, tuple[float, M3u8ProbeResult]] = OrderedDict()
 
-    def get(self, url: str) -> M3u8ProbeResult | None:
-        hit = self._entries.get(url)
+    def get(self, key: _ProbeKey) -> M3u8ProbeResult | None:
+        hit = self._entries.get(key)
         if hit is None:
             return None
         ts, result = hit
         if time.monotonic() - ts > self._ttl:
-            self._entries.pop(url, None)
+            self._entries.pop(key, None)
             return None
-        self._entries.move_to_end(url)
+        self._entries.move_to_end(key)
         return result
 
-    def put(self, url: str, result: M3u8ProbeResult) -> None:
-        self._entries[url] = (time.monotonic(), result)
-        self._entries.move_to_end(url)
+    def put(self, key: _ProbeKey, result: M3u8ProbeResult) -> None:
+        self._entries[key] = (time.monotonic(), result)
+        self._entries.move_to_end(key)
         while len(self._entries) > self._max:
             self._entries.popitem(last=False)
 
@@ -467,12 +477,17 @@ async def probe_m3u8_url(
     ``resolve_play`` and suitable for an in-app player preflight.
     """
 
+    key = (url, max_bytes)
     if use_cache:
-        cached = _PROBE_CACHE.get(url)
+        cached = _PROBE_CACHE.get(key)
         if cached is not None:
             return cached
 
     started = time.monotonic()
+    status: int | None = None
+    reason: str | None
+    buf = bytearray()
+    cacheable = False
     try:
         async with client.stream(
             "GET",
@@ -484,108 +499,35 @@ async def probe_m3u8_url(
             },
         ) as response:
             status = response.status_code
-            if status >= 400:
-                result = M3u8ProbeResult(
-                    ok=False,
-                    reason=f"http_{status}",
-                    status_code=status,
-                    elapsed_ms=int((time.monotonic() - started) * 1000),
-                )
-                if use_cache:
-                    _PROBE_CACHE.put(url, result)
-                return result
-            buf = bytearray()
-            truncated = False
-            async for chunk in response.aiter_bytes():
-                if not chunk:
-                    continue
-                remaining = max_bytes - len(buf)
-                if remaining <= 0:
-                    truncated = True
-                    break
-                if len(chunk) > remaining:
-                    buf.extend(chunk[:remaining])
-                    truncated = True
-                    break
-                buf.extend(chunk)
-            elapsed_ms = int((time.monotonic() - started) * 1000)
-            if truncated:
-                # Discard — truncated playlists must not pollute keys / cache-as-ok.
-                result = M3u8ProbeResult(
-                    ok=False,
-                    reason="truncated",
-                    status_code=status,
-                    bytes_read=len(buf),
-                    elapsed_ms=elapsed_ms,
-                )
-                if use_cache:
-                    _PROBE_CACHE.put(url, result)
-                return result
-            if not buf:
-                result = M3u8ProbeResult(
-                    ok=False,
-                    reason="empty",
-                    status_code=status,
-                    bytes_read=0,
-                    elapsed_ms=elapsed_ms,
-                )
-                if use_cache:
-                    _PROBE_CACHE.put(url, result)
-                return result
-            try:
-                text = buf.decode("utf-8", errors="replace")
-            except Exception:
-                result = M3u8ProbeResult(
-                    ok=False,
-                    reason="decode_error",
-                    status_code=status,
-                    bytes_read=len(buf),
-                    elapsed_ms=elapsed_ms,
-                )
-                if use_cache:
-                    _PROBE_CACHE.put(url, result)
-                return result
-            reason = validate_m3u8_playlist_text(text)
-            if reason is not None:
-                result = M3u8ProbeResult(
-                    ok=False,
-                    reason=reason,
-                    status_code=status,
-                    bytes_read=len(buf),
-                    elapsed_ms=elapsed_ms,
-                )
-                if use_cache:
-                    _PROBE_CACHE.put(url, result)
-                return result
-            result = M3u8ProbeResult(
-                ok=True,
-                reason="ok",
-                status_code=status,
-                bytes_read=len(buf),
-                elapsed_ms=elapsed_ms,
-            )
-            if use_cache:
-                _PROBE_CACHE.put(url, result)
-            return result
+            if status != 200:
+                reason = f"http_{status}"
+            else:
+                async for chunk in response.aiter_bytes():
+                    remaining = max_bytes - len(buf)
+                    if len(chunk) > remaining:
+                        buf.extend(chunk[:remaining])
+                        reason = "truncated"
+                        break
+                    buf.extend(chunk)
+                else:
+                    reason = validate_m3u8_playlist_text(buf.decode("utf-8", errors="replace"))
+        # A timeout, partial HTTP response or temporary outage says nothing about the next probe.
+        cacheable = status in (200, 404, 410)
     except httpx.TimeoutException:
-        result = M3u8ProbeResult(
-            ok=False,
-            reason="timeout",
-            elapsed_ms=int((time.monotonic() - started) * 1000),
-        )
-        if use_cache:
-            _PROBE_CACHE.put(url, result)
-        return result
-    except httpx.HTTPError as exc:
-        result = M3u8ProbeResult(
-            ok=False,
-            reason=f"http_error:{type(exc).__name__}",
-            elapsed_ms=int((time.monotonic() - started) * 1000),
-        )
-        if use_cache:
-            _PROBE_CACHE.put(url, result)
-        return result
+        reason = "timeout"
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        reason = f"http_error:{type(exc).__name__}"
 
+    result = M3u8ProbeResult(
+        ok=reason is None,
+        reason=reason or "ok",
+        status_code=status,
+        bytes_read=len(buf),
+        elapsed_ms=int((time.monotonic() - started) * 1000),
+    )
+    if use_cache and cacheable:
+        _PROBE_CACHE.put(key, result)
+    return result
 
 
 async def probe_video_url(
@@ -610,7 +552,7 @@ async def probe_video_url(
                 ok=valid, reason="ok" if valid else "invalid_video",
                 elapsed_ms=int((time.monotonic() - started) * 1000),
             )
-    except httpx.HTTPError:
+    except (httpx.HTTPError, httpx.InvalidURL):
         return M3u8ProbeResult(ok=False, reason="video_probe_failed")
 
 
@@ -642,7 +584,6 @@ async def search_vod_provider(
     for q in (raw, raw.replace("-", ""), raw.upper(), raw.upper().replace("-", "")):
         if q and q not in queries:
             queries.append(q)
-    rows: list[Any] = []
     timeout = timeout_seconds if timeout_seconds is not None else provider.timeout_seconds
     for wd in queries:
         try:
@@ -660,10 +601,15 @@ async def search_vod_provider(
             continue
         candidate = payload.get("list")
         if isinstance(candidate, list) and candidate:
-            rows = candidate
-            break
-    if not rows:
-        return []
+            sources = _vod_sources(provider, candidate, raw)
+            if sources:
+                return sources
+    return []
+
+
+def _vod_sources(provider: VodProviderConfig, rows: list[object], code: str) -> list[PlaySource]:
+    """Only a matching, allowed result with a usable track ends the spelling search."""
+
     whitelist = set(provider.whitelist_type_ids)
     sources: list[PlaySource] = []
     for row in rows:

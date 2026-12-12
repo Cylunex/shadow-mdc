@@ -181,6 +181,7 @@ class RematerializeResult:
     failed: list[Path] = field(default_factory=list)
     nfo_written: int = 0
     artwork_written: int = 0
+    modified: list[Path] = field(default_factory=list)
 
 
 def safe_stem(value: str) -> str:
@@ -1089,6 +1090,8 @@ def rematerialize_layout(
                 if updates.changed:
                     write_sidecar(directory, code, entries, work_id=work.id, managed=owned, nfo_fields=fields,
                                   source_scope=read_sidecar_scope(directory))
+                    if same:
+                        result.modified.append(directory)
                 result.nfo_written += sum(path.name == "movie.nfo" for path in updates.changed_paths)
                 result.artwork_written += sum(path.name != "movie.nfo" for path in updates.changed_paths)
     return result

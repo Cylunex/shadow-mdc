@@ -73,10 +73,6 @@ def create_swipe_proxy_router(settings: Settings) -> APIRouter:
                 status_code=503,
             )
 
-    @router.api_route(
-        "/{path:path}",
-        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
-    )
     async def proxy(path: str, request: Request) -> Response:
         upstream = (settings.swipe_upstream_url or "").rstrip("/")
         if not upstream:
@@ -127,6 +123,9 @@ def create_swipe_proxy_router(settings: Settings) -> APIRouter:
             media_type=media_type,
         )
 
+    # Separate operations keep generated clients from conflating different HTTP verbs.
+    for method in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
+        router.add_api_route("/{path:path}", proxy, methods=[method])
     return router
 
 

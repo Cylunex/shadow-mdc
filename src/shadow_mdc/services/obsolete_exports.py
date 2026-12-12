@@ -14,6 +14,7 @@ import os
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Lock
 
 from .pan import PanSettings
 from .strm_export import map_to_emby_path, remove_export_dirs_for_code
@@ -36,34 +37,36 @@ class ObsoleteExportQueue:
     def __init__(self, state_path: Path | None) -> None:
         self._state_path = state_path
         self._codes: list[str] = []
+        self._lock = Lock()
         self._load()
 
     @property
     def codes(self) -> tuple[str, ...]:
-        return tuple(self._codes)
+        with self._lock:
+            return tuple(self._codes)
 
     def mark(self, codes: Iterable[str]) -> int:
         """Append unique non-empty codes; returns how many were newly queued."""
 
-        added = 0
-        known = {item.casefold() for item in self._codes}
-        for raw in codes:
-            code = str(raw or "").strip()
-            if not code:
-                continue
-            key = code.casefold()
-            if key in known:
-                continue
-            self._codes.append(code)
-            known.add(key)
-            added += 1
-        if added:
-            self._save()
-        return added
+        with self._lock:
+            added = 0
+            known = {item.casefold() for item in self._codes}
+            for raw in codes:
+                code = str(raw or "").strip()
+                key = code.casefold()
+                if not code or key in known:
+                    continue
+                self._codes.append(code)
+                known.add(key)
+                added += 1
+            if added:
+                self._save()
+            return added
 
     def clear(self) -> None:
-        self._codes = []
-        self._save()
+        with self._lock:
+            self._codes = []
+            self._save()
 
     def drain(
         self,
@@ -74,14 +77,13 @@ class ObsoleteExportQueue:
     ) -> ObsoleteExportDrainResult:
         """Delete export dirs for queued codes that no longer exist in the library.
 
-        Codes that still have a Work stay queued until absent (or are dropped when
-        the caller stops marking them). Removal/notify failures keep the code for
-        the next drain attempt.
+        Skip codes still in the library. Keep failed checks, removals or notifications
+        for the next drain attempt.
         """
 
         result = ObsoleteExportDrainResult()
         root = (settings.strm_output_root or "").strip()
-        pending = list(self._codes)
+        pending = self.codes
         kept: list[str] = []
         for code in pending:
             result.attempted.append(code)
@@ -112,9 +114,12 @@ class ObsoleteExportQueue:
                     kept.append(code)
                     continue
             # Success (including "nothing on disk"): drop from queue.
-        self._codes = kept
-        result.remaining = list(kept)
-        self._save()
+        # A scan may enqueue more codes while the worker checks the database and filesystem.
+        completed = set(pending).difference(kept)
+        with self._lock:
+            self._codes = [code for code in self._codes if code not in completed]
+            result.remaining = list(self._codes)
+            self._save()
         return result
 
     def _load(self) -> None:

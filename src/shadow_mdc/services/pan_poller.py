@@ -12,6 +12,7 @@ import contextlib
 import json
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -972,9 +973,8 @@ class PanOfflinePoller:
             self._notifier.enqueue(
                 [map_to_emby_path(target, cfg) for _, target in result.moved], "Created"
             )
-        elif result.nfo_written or result.artwork_written:
-            # In-place metadata refresh for folders already on the new layout.
-            self._notifier.enqueue([map_to_emby_path(root, cfg)], "Modified")
+        if result.modified:
+            self._notifier.enqueue([map_to_emby_path(path, cfg) for path in result.modified], "Modified")
         now = datetime.now(UTC).isoformat()
         self.maintenance.last_rematerialize_at = now
         self.maintenance.last_rematerialize = {
@@ -1006,16 +1006,18 @@ class PanOfflinePoller:
             with self._database.session() as session:
                 return Repository(session).find_work_by_code(code) is not None
 
+        loop = asyncio.get_running_loop()
+
+        def notify(paths: Sequence[str], kind: str) -> None:
+            # The notifier's queue and asyncio.Event belong to the poller's event loop.
+            loop.call_soon_threadsafe(self._notifier.enqueue, list(paths), kind)
+
         async with self._maintenance_lock:
             previous = self.maintenance.running
             self.maintenance.running = "obsolete-exports"
             try:
                 result = await asyncio.to_thread(
-                    lambda: self.obsolete_exports.drain(
-                        settings=cfg,
-                        code_exists=code_exists,
-                        notify=lambda paths, kind: self._notifier.enqueue(list(paths), kind),
-                    )
+                    self.obsolete_exports.drain, settings=cfg, code_exists=code_exists, notify=notify,
                 )
             finally:
                 self.maintenance.running = previous

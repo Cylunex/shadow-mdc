@@ -1255,7 +1255,8 @@ async def pan_strm_reconcile(request: Request) -> dict[str, object]:
 _STRM_PLAY_PREFIX = "/api/strm/play"
 
 
-@app.api_route(_STRM_PLAY_PREFIX + "/{file_id}", methods=["GET", "HEAD"])
+@app.get(_STRM_PLAY_PREFIX + "/{file_id}")
+@app.head(_STRM_PLAY_PREFIX + "/{file_id}")
 async def strm_play(
     file_id: str,
     request: Request,
@@ -1302,7 +1303,8 @@ async def strm_play(
         raise
 
 
-@app.api_route(_STRM_PLAY_PREFIX + "/{key}/{resource}", methods=["GET", "HEAD"])
+@app.get(_STRM_PLAY_PREFIX + "/{key}/{resource}")
+@app.head(_STRM_PLAY_PREFIX + "/{key}/{resource}")
 async def strm_play_resource(key: str, resource: str, request: Request) -> Response:
     return await _strm_stream_response(request, key, resource)
 
@@ -1383,7 +1385,8 @@ async def pan_openlist_files(
     }
 
 
-@app.api_route("/api/strm/openlist/{remote_path:path}", methods=["GET", "HEAD"])
+@app.get("/api/strm/openlist/{remote_path:path}")
+@app.head("/api/strm/openlist/{remote_path:path}")
 async def strm_openlist_play(
     remote_path: str,
     request: Request,
@@ -1792,7 +1795,8 @@ def _local_play_sources(files: list[LocalMediaFile], work_id: str, code: str | N
     return sources
 
 
-@app.api_route("/api/works/{work_id}/local/{asset_id}", methods=["GET", "HEAD"])
+@app.get("/api/works/{work_id}/local/{asset_id}")
+@app.head("/api/works/{work_id}/local/{asset_id}")
 def work_local_video(work_id: str, asset_id: str, repo: Repo) -> FileResponse:
     asset = repo.get_asset(asset_id)
     path = _local_play_path(repo, asset) if asset is not None and asset.work_id == work_id else None
