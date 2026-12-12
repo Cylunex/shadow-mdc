@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 from typing import cast as type_cast
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.params import Depends
 from fastapi.responses import FileResponse
 from PIL import Image, UnidentifiedImageError
@@ -47,7 +47,12 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from .catalog_duration import DURATION_BANDS, duration_condition, work_duration
 from .catalog_gaps import GAP_NAMES, MetadataGap, catalog_year, gap_conditions
-from .catalog_management import CatalogFilter, build_management_router, organization_relationships
+from .catalog_management import (
+    CatalogFilter,
+    build_management_router,
+    organization_relationships,
+    playlist_owner,
+)
 from .catalog_series import find_series, series_relationships
 from .classifications import DURATION_FORM_IDS, ClassificationSelection, classification_dimensions
 from .db.catalog_index import refresh_work_codes, work_codes
@@ -58,6 +63,8 @@ from .db.models import (
     CatalogPersonMerge,
     CatalogPersonRecord,
     CatalogPersonReference,
+    CatalogPlaylist,
+    CatalogPlaylistRule,
     CatalogSeries,
     Collection,
     MediaAsset,
@@ -188,6 +195,14 @@ class CatalogPage(BaseModel):
     items: list[CatalogCard]
     next_cursor: str | None
     total: int
+
+
+class PlaylistPage(BaseModel):
+    name: str
+    revision: int
+    items: list[CatalogCard]
+    total: int
+    next_offset: int | None
 
 
 CatalogPerson = PersonDocument
@@ -808,18 +823,24 @@ def build_catalog_router(
                 value = last.created_at.isoformat()
             encoded = json.dumps([scope, value, last.id]).encode()
             next_cursor = base64.urlsafe_b64encode(encoded).decode()
+        cards = work_cards(request, session, rows[:filters.limit], taxonomies)
+        return CatalogPage(items=cards, next_cursor=next_cursor, total=total)
+
+    def work_cards(
+        request: Request, session: Session, rows: list[Work], taxonomies: dict[str, WorkTaxonomy],
+    ) -> list[CatalogCard]:
         poster_prefix = "/api/media/v1" if prefix != "/api/catalog" else "/api"
-        names = catalog_credit_names(runtime(request), session, rows[:filters.limit])
+        names = catalog_credit_names(runtime(request), session, rows)
         cards = [_card(w, poster_prefix).model_copy(update={
             "year": taxonomies[w.id].release_year or (w.release_date.year if w.release_date else None),
-        }) if w.id in taxonomies else _card(w, poster_prefix) for w in rows[:filters.limit]]
-        refs = work_classifications(session, rows[:filters.limit])
+        }) if w.id in taxonomies else _card(w, poster_prefix) for w in rows]
+        refs = work_classifications(session, rows)
         cards = [card.model_copy(update={"classification_refs": refs[card.id]}) for card in cards]
         cards = [card.model_copy(update={"actors": names[card.id]})
                  if card.id in names else card for card in cards]
         if prefix == "/api/catalog":
             images = resolve_work_display_images(
-                rows[:filters.limit], data_dir=runtime(request).settings.data_dir,
+                rows, data_dir=runtime(request).settings.data_dir,
             )
             local_ids = set(session.scalars(select(MediaAsset.work_id).where(
                 MediaAsset.work_id.in_([card.id for card in cards]),
@@ -831,7 +852,50 @@ def build_catalog_router(
                 honor = ranking.lookup_honors(card.code)
                 if honor:
                     card.javranking_rank, card.javranking_score = honor.rank, honor.score
-        return CatalogPage(items=cards, next_cursor=next_cursor, total=total)
+        return cards
+
+    if prefix != "/api/catalog":
+        @router.get("/playlists/{playlist_id}/page")
+        def playlist_page(
+            playlist_id: str, request: Request,
+            x_catalog_owner: str | None = Header(default=None),
+            offset: int = Query(default=0, ge=0), limit: int = Query(default=48, ge=1, le=100),
+            revision: int | None = Query(default=None, ge=1),
+            q: str = Query(default="", max_length=200),
+        ) -> PlaylistPage:
+            namespace = playlist_owner(x_catalog_owner)
+            with runtime(request).database.session() as session:
+                playlist = session.get(CatalogPlaylist, playlist_id)
+                if playlist is None or playlist.owner != namespace:
+                    raise HTTPException(404, "playlist not found")
+                if revision is not None and playlist.revision != revision:
+                    raise HTTPException(409, "片单已更新。请从第一页重新读取")
+                rule = session.get(CatalogPlaylistRule, playlist_id)
+                if rule is None:
+                    # Page in saved order without binding thousands of ids or returning every member.
+                    members = func.json_each(CatalogPlaylist.work_ids).table_valued("key", "value")
+                    statement = select(Work).select_from(CatalogPlaylist).join(members, true()).join(
+                        Work, Work.id == members.c.value,
+                    ).where(CatalogPlaylist.id == playlist_id, CatalogPlaylist.owner == namespace).order_by(
+                        members.c.key,
+                    )
+                else:
+                    filters = CatalogFilter.model_validate(rule.filters)
+                    statement = ordered_playlist_works(filters, request, session)
+                if q.strip():
+                    statement = statement.where(catalog_text_match(runtime(request), session, q.strip()))
+                matching = statement.with_only_columns(Work.id).order_by(None).subquery()
+                total = session.scalar(select(func.count()).select_from(matching)) or 0
+                rows = list(session.scalars(statement.offset(offset).limit(limit)))
+                taxonomies = {entry.work_id: entry for entry in session.scalars(
+                    select(WorkTaxonomy).where(WorkTaxonomy.work_id.in_([w.id for w in rows])),
+                )}
+                end = offset + len(rows)
+                return PlaylistPage(
+                    name=playlist.name, revision=playlist.revision,
+                    items=work_cards(request, session, rows, taxonomies), total=total,
+                    next_offset=end if rows and end < total else None,
+                )
 
     @router.post("/works/query")
     def works(filters: CatalogFilter, request: Request) -> CatalogPage:
@@ -1029,7 +1093,8 @@ def build_catalog_router(
                 spellings.join(ancestors, true()),
             ).cte().prefix_with("MATERIALIZED")
             tags = list(session.execute(
-                select(paths.c.identity, func.min(paths.c.raw), func.count(func.distinct(work_tags.c.work_id)))
+                select(paths.c.identity, func.min(paths.c.raw),
+                       func.count(func.distinct(work_tags.c.work_id)))
                 .select_from(paths.join(work_tags, work_tags.c.raw == paths.c.raw)
                              .join(tag_base, tag_base.c.id == work_tags.c.work_id))
                 .group_by(paths.c.identity),

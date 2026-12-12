@@ -136,6 +136,7 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             "browse", "search", "detail", "emby", "binding", "catalog", "playback_plan",
             "people_v2", "people_cards_paged", "playlists", "organizations", "media_mime",
             "tvbox_v1", "tvbox_groups", "tvbox_stream", "work_filters", "work_subtitles",
+            "playlist_pages_v1",
         ]}
 
     @router.get("/works", response_model=MediaPage)
@@ -364,8 +365,11 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
         raise HTTPException(404, "subtitle unavailable")
 
     @router.post("/works/{work_id}/plan", response_model=OnlinePlan)
-    async def playback_plan(work_id: str, request: Request, online: bool = False) -> OnlinePlan:
-        if not online:
+    async def playback_plan(
+        work_id: str, request: Request, online: bool = False,
+        version_id: Annotated[str | None, Query(pattern=r"^[A-Za-z0-9_-]{1,128}$")] = None,
+    ) -> OnlinePlan:
+        if not online and version_id is None:
             with runtime(request).database.session() as session:
                 has_binding = session.get(MediaEmbyBinding, work_id) is not None
             try:
@@ -387,7 +391,7 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 PlaybackSettings(sites_path=str(sites_path) if sites_path else None),
                 data_dir=app.settings.data_dir,
             ),
-            client=app.http,
+            client=app.http, version_id=version_id,
         )
         sources = [source for source in result.sources
                    if source.playable_in_app and source.probe_ok is not False]

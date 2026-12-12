@@ -185,8 +185,8 @@ def test_mobile_work_filters_and_authenticated_sidecar(
     (tmp_path / "private").write_text("private")
     source = PlaySource(kind="direct_video", label="Online", url="https://example.com/movie.mp4",
                         playable_in_app=True)
-    monkeypatch.setattr("shadow_mdc.media_api.resolve_play", AsyncMock(return_value=PlayResolveResult(
-        work_id="a", sources=[source])))
+    resolver = AsyncMock(return_value=PlayResolveResult(work_id="a", sources=[source]))
+    monkeypatch.setattr("shadow_mdc.media_api.resolve_play", resolver)
     with TestClient(app) as client:
         runtime = app.state.runtime
         runtime.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_MOBILE_TOKEN"))
@@ -203,6 +203,10 @@ def test_mobile_work_filters_and_authenticated_sidecar(
         assert client.get("/api/media/v1/catalog/works/a/filters", headers=headers).json() == [
             {"dimension": "label", "id": "label", "name": "Label"}]
         plan = client.post(f"{prefix}/a/plan?online=true", headers=headers).json()
+        assert resolver.call_args.kwargs["version_id"] is None
+        assert client.post(f"{prefix}/a/plan?version_id=first-cut", headers=headers).status_code == 200
+        assert resolver.call_args.kwargs["version_id"] == "first-cut"
+        assert client.post(f"{prefix}/a/plan?version_id=bad/value", headers=headers).status_code == 422
         [track] = plan["subtitles"]
         assert track["label"] == "Movie.zh.srt" and str(root) not in str(plan)
         url = track["url"]

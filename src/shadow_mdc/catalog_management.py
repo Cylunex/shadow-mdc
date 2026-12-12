@@ -5,10 +5,11 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated, Literal, cast
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from sqlalchemy import Select, delete, func, select, union, update
+from sqlalchemy import Select, delete, exists, false, func, select, union, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
@@ -183,6 +184,33 @@ class PlaylistMember(BaseModel):
     title: str
 
 
+class PlaylistSummary(BaseModel):
+    id: str
+    name: str
+    revision: int
+    work_count: int
+    dynamic: bool
+    contains_work: bool = False
+
+
+class PlaylistDirectory(BaseModel):
+    items: list[PlaylistSummary]
+
+
+class PlaylistMembership(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    work_id: str = Field(min_length=1, max_length=128)
+    revision: int = Field(ge=1)
+    present: bool
+
+
+def playlist_owner(x_catalog_owner: str | None) -> str:
+    # A random client namespace scopes device preferences; it is not an authentication token.
+    if not x_catalog_owner or re.fullmatch(r"[A-Za-z0-9_-]{1,100}", x_catalog_owner) is None:
+        raise HTTPException(400, "a client preference namespace is required")
+    return x_catalog_owner
+
+
 class CodeLookup(BaseModel):
     model_config = ConfigDict(extra="forbid")
     codes: list[Annotated[str, Field(max_length=100)]] = Field(min_length=1, max_length=500)
@@ -279,12 +307,6 @@ def build_management_router(
             return [series_out(row, session, counts.get(row.id, 0)) for row in session.scalars(
                 select(CatalogSeries).order_by(CatalogSeries.name, CatalogSeries.id),
             )]
-
-    def owner(x_catalog_owner: str | None) -> str:
-        # A random client namespace scopes device preferences; it is not an authentication token.
-        if not x_catalog_owner or re.fullmatch(r"[A-Za-z0-9_-]{1,100}", x_catalog_owner) is None:
-            raise HTTPException(400, "a client preference namespace is required")
-        return x_catalog_owner
 
     @router.get("/organizations")
     def organizations(request: Request) -> list[OrganizationOut]:
@@ -492,7 +514,7 @@ def build_management_router(
     def playlists(
         request: Request, x_catalog_owner: str | None = Header(default=None), compact: bool = False,
     ) -> list[PlaylistOut]:
-        namespace = owner(x_catalog_owner)
+        namespace = playlist_owner(x_catalog_owner)
         with runtime(request).database.session() as session:
             statement = select(CatalogPlaylist, CatalogPlaylistRule).outerjoin(
                 CatalogPlaylistRule, CatalogPlaylistRule.playlist_id == CatalogPlaylist.id,
@@ -504,11 +526,78 @@ def build_management_router(
                 for row, rule in session.execute(statement).all()
             ]
 
+    if not writable:
+        @router.get("/playlist-summaries")
+        def playlist_summaries(
+            request: Request, x_catalog_owner: str | None = Header(default=None),
+            work_id: str | None = Query(default=None, min_length=1, max_length=128),
+        ) -> PlaylistDirectory:
+            """Omit member arrays and rules. The quick picker only needs editable manual lists."""
+            namespace = playlist_owner(x_catalog_owner)
+            with runtime(request).database.session() as session:
+                members = func.json_each(CatalogPlaylist.work_ids).table_valued("value")
+                contains = exists(select(1).select_from(members).where(
+                    members.c.value == work_id,
+                )) if work_id is not None else false()
+                statement = select(
+                    CatalogPlaylist.id, CatalogPlaylist.name, CatalogPlaylist.revision,
+                    func.json_array_length(CatalogPlaylist.work_ids), contains, CatalogPlaylistRule,
+                ).select_from(CatalogPlaylist).outerjoin(
+                    CatalogPlaylistRule, CatalogPlaylistRule.playlist_id == CatalogPlaylist.id,
+                ).where(CatalogPlaylist.owner == namespace).order_by(
+                    CatalogPlaylist.created_at, CatalogPlaylist.id,
+                )
+                if work_id is not None:
+                    statement = statement.where(CatalogPlaylistRule.playlist_id.is_(None))
+                items: list[PlaylistSummary] = []
+                for key, name, revision, count, present, rule in session.execute(statement):
+                    if rule is not None:
+                        filters = CatalogFilter.model_validate(rule.filters)
+                        rows = ordered_works(filters, request, session).with_only_columns(Work.id)
+                        matching = rows.order_by(None).subquery()
+                        count = session.scalar(select(func.count()).select_from(matching))
+                    items.append(PlaylistSummary(
+                        id=key, name=name, revision=revision, work_count=count or 0,
+                        dynamic=rule is not None, contains_work=present,
+                    ))
+                return PlaylistDirectory(items=items)
+
+        @router.post("/playlists/{playlist_id}/membership")
+        def set_membership(
+            playlist_id: str, change: PlaylistMembership, request: Request,
+            x_catalog_owner: str | None = Header(default=None),
+        ) -> PlaylistSummary:
+            namespace = playlist_owner(x_catalog_owner)
+            with runtime(request).database.session() as session:
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+                row = session.get(CatalogPlaylist, playlist_id)
+                if row is None or row.owner != namespace:
+                    raise HTTPException(404, "playlist not found")
+                if session.get(CatalogPlaylistRule, row.id) is not None:
+                    raise HTTPException(409, "动态片单按筛选条件更新")
+                # A retry after a lost response must not duplicate or reorder a member.
+                if (change.work_id in row.work_ids) != change.present:
+                    if row.revision != change.revision:
+                        raise HTTPException(409, "片单已更新。请刷新后重试")
+                    if change.present:
+                        if session.get(Work, change.work_id) is None:
+                            raise HTTPException(404, "work not found")
+                        if len(row.work_ids) >= 10000:
+                            raise HTTPException(409, "这份片单已达到上限")
+                        row.work_ids = [*row.work_ids, change.work_id]
+                    else:
+                        row.work_ids = [wid for wid in row.work_ids if wid != change.work_id]
+                    row.revision += 1
+                return PlaylistSummary(
+                    id=row.id, name=row.name, revision=row.revision, work_count=len(row.work_ids),
+                    dynamic=False, contains_work=change.present,
+                )
+
     @router.get("/playlists/{playlist_id}/works")
     def playlist_works(
         playlist_id: str, request: Request, x_catalog_owner: str | None = Header(default=None),
     ) -> list[PlaylistMember]:
-        namespace = owner(x_catalog_owner)
+        namespace = playlist_owner(x_catalog_owner)
         with runtime(request).database.session() as session:
             row = session.get(CatalogPlaylist, playlist_id)
             if row is None or row.owner != namespace:
@@ -519,14 +608,29 @@ def build_management_router(
     def create_playlist(
         payload: PlaylistEdit, request: Request,
         x_catalog_owner: str | None = Header(default=None), compact: bool = False,
+        request_id: UUID | None = None,
     ) -> PlaylistOut:
-        namespace = owner(x_catalog_owner)
+        namespace = playlist_owner(x_catalog_owner)
         with runtime(request).database.session() as session:
             ids = [] if payload.filters is not None else list(dict.fromkeys(payload.work_ids))
+            identity = None
+            if request_id is not None:
+                identity = str(uuid5(NAMESPACE_URL, f"shadow:playlist:{namespace}:{request_id}"))
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+                existing = session.get(CatalogPlaylist, identity)
+                if existing is not None:
+                    saved = session.get(CatalogPlaylistRule, identity)
+                    expected = (payload.filters.model_dump(exclude={"cursor", "limit"})
+                                if payload.filters else None)
+                    if (existing.owner != namespace or existing.name != payload.name
+                            or existing.work_ids != ids
+                            or (saved.filters if saved else None) != expected):
+                        raise HTTPException(409, "片单已变更。请刷新后查看")
+                    return playlist_out(existing, saved, request, session, compact=compact)
             known = set(session.scalars(select(Work.id).where(Work.id.in_(ids))))
             if set(ids) != known:
                 raise HTTPException(404, "one or more works no longer exist")
-            row = CatalogPlaylist(name=payload.name, owner=namespace, work_ids=ids, revision=1)
+            row = CatalogPlaylist(id=identity, name=payload.name, owner=namespace, work_ids=ids, revision=1)
             session.add(row)
             session.flush()
             rule = None
@@ -542,7 +646,7 @@ def build_management_router(
         playlist_id: str, payload: PlaylistEdit, request: Request,
         x_catalog_owner: str | None = Header(default=None), compact: bool = False,
     ) -> PlaylistOut:
-        namespace = owner(x_catalog_owner)
+        namespace = playlist_owner(x_catalog_owner)
         with runtime(request).database.session() as session:
             row = session.get(CatalogPlaylist, playlist_id)
             if row is None or row.owner != namespace:
@@ -575,7 +679,7 @@ def build_management_router(
         playlist_id: str, request: Request, x_catalog_owner: str | None = Header(default=None),
         revision: int | None = Query(default=None, ge=0),
     ) -> None:
-        namespace = owner(x_catalog_owner)
+        namespace = playlist_owner(x_catalog_owner)
         with runtime(request).database.session() as session:
             scoped = select(CatalogPlaylist.id).where(
                 CatalogPlaylist.id == playlist_id, CatalogPlaylist.owner == namespace,

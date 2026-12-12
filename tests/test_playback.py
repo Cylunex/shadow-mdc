@@ -482,6 +482,57 @@ async def test_mobile_plan_preserves_version_and_format_after_probe(probe: bool)
 
 
 @pytest.mark.asyncio
+async def test_requested_part_survives_source_limit_and_skips_other_probes() -> None:
+    clear_m3u8_probe_cache()
+    sites = PlaybackSitesFile.model_validate({
+        "vod_providers": [
+            {"name": name, "base_url": f"https://example.com/{name}", "enabled": True}
+            for name in ("first", "second", "third")
+        ],
+        "external_sites": [{"label": "Example", "url_template": "https://example.com/{code}"}],
+        "vod_max_sources": 1,
+        "m3u8_probe_enabled": True,
+    })
+    paths: list[str] = []
+    signature = "old"
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        paths.append(path)
+        if path.endswith(".m3u8"):
+            return httpx.Response(200, text="#EXTM3U\n#EXTINF:1.0,\nseg.ts\n#EXT-X-ENDLIST\n")
+        return httpx.Response(200, json={"list": [{
+            "type_id": 1, "vod_id": 7, "vod_name": "ABC-123", "vod_play_from": "line",
+            "vod_play_url": f"CD1$https://example.com/a.m3u8#CD2$https://example.com/b.m3u8?sig={signature}",
+        }]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        async def resolve(version_id: str | None) -> playback_mod.PlayResolveResult:
+            return await resolve_play(
+                work_id="work", code="ABC-123", title=None, media=MediaServerSettings(enabled=False),
+                sites=sites, client=client, vod_client=client, version_id=version_id,
+            )
+
+        _, part = await search_vod_provider(sites.vod_providers[1], client, code="ABC-123")
+        assert part.version_id
+        signature = "renewed"
+        paths.clear()
+        result = await resolve(part.version_id)
+        assert paths == ["/first", "/second", "/b.m3u8"]
+        assert result.preferred is not None and result.preferred.version_id == part.version_id
+        assert result.preferred.url.endswith("?sig=renewed")
+        assert result.sources == [result.preferred]
+        paths.clear()
+        missing = await resolve("missing")
+        assert paths == ["/first", "/second", "/third"]
+        assert not missing.sources and missing.preferred is None
+        paths.clear()
+        default = await resolve(None)
+        assert paths == ["/first", "/a.m3u8"]
+        assert default.preferred is not None and default.preferred.url.endswith("a.m3u8")
+
+
+@pytest.mark.asyncio
 async def test_resolve_play_skips_failed_probe_without_emby() -> None:
     clear_m3u8_probe_cache()
     sites = PlaybackSitesFile.model_validate(

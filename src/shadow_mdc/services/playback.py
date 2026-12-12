@@ -746,13 +746,15 @@ async def resolve_play(
     sites: PlaybackSitesFile,
     client: httpx.AsyncClient,
     vod_client: httpx.AsyncClient | None = None,
+    version_id: str | None = None,
 ) -> PlayResolveResult:
     """Resolve play sources with a total budget and ordered failover.
 
     Order: Emby/Jellyfin library hit → external site templates → VOD m3u8
     (search then integrity probe). Probe failures are skipped and recorded in
     ``failures``; already-found sources are still returned when the budget
-    runs out.
+    runs out. A versioned resume only probes the requested VOD cut. Match
+    before the source limit so upstream reordering cannot hide a watched part.
     """
 
     started = time.monotonic()
@@ -763,7 +765,7 @@ async def resolve_play(
     emby_preferred: PlaySource | None = None
 
     query = (code or title or "").strip()
-    if media.enabled and query and _remaining_seconds(deadline) > 0.2:
+    if version_id is None and media.enabled and query and _remaining_seconds(deadline) > 0.2:
         emby_timeout = min(12.0, max(1.0, _remaining_seconds(deadline)))
         t0 = time.monotonic()
         item = await resolve_emby_item(
@@ -816,11 +818,12 @@ async def resolve_play(
                 )
 
     # External templates are cheap (no HTTP); always attach when code present.
-    sources.extend(external_site_sources(sites, code))
+    if version_id is None:
+        sources.extend(external_site_sources(sites, code))
 
     providers = [p for p in sites.vod_providers if p.enabled]
     vod_cap = sites.vod_max_providers
-    source_cap = sites.vod_max_sources
+    source_cap = sites.vod_max_sources if version_id is None else min(1, sites.vod_max_sources)
     if vod_cap > 0 and source_cap > 0 and code and _remaining_seconds(deadline) > 0.3:
         # VOD collect APIs are usually reachable direct from NAS; the app proxy
         # (for JavDB etc.) often slows or empties them — use a short-lived direct
@@ -883,6 +886,8 @@ async def resolve_play(
                 for cand in candidates:
                     if vod_added >= source_cap:
                         break
+                    if version_id is not None and cand.version_id != version_id:
+                        continue
                     if cand.url in seen_urls:
                         continue
                     remaining = _remaining_seconds(deadline)
