@@ -1,4 +1,5 @@
 import hashlib
+import json
 import re
 import shutil
 import tempfile
@@ -487,6 +488,15 @@ def missing_provider_fields(work: Work) -> frozenset[str]:
     """Return vacant catalog fields that a metadata provider may fill."""
     vacant = frozenset(name for name, value in _provider_presence(work).items() if not value)
     return vacant - _protected_provider_fields(work)
+
+
+@dataclass(frozen=True, slots=True)
+class SubscriptionCredit:
+    work_id: str
+    release_date: date | None
+    cast_count: int
+    title: str
+    code: str | None
 
 
 class Repository:
@@ -1228,17 +1238,42 @@ class Repository:
             )
         return [(actor, work) for actor, work in self._session.execute(statement)]
 
-    def release_dates_for_actor(self, *, name: str, actor_id: str | None = None) -> list[date | None]:
-        condition = Actor.name == name
-        if actor_id:
-            condition = or_(condition, Actor.id == actor_id)
+    def subscription_credits(
+        self, names: Mapping[str, str], *, details: bool = False,
+    ) -> dict[str, list[SubscriptionCredit]]:
+        """Resolve stable actor IDs first, with a name fallback for legacy subscriptions."""
+        if not names:
+            return {}
+        # A single JSON parameter keeps large selections below SQLite's bind limit.
+        requested = func.json_each(json.dumps({
+            key: _normalize_actor_name(name) for key, name in names.items()
+        })).table_valued("key", "value")
+        by_id = select(Actor.id).where(Actor.id == requested.c.key).correlate(requested)
+        by_name = select(Actor.id).where(Actor.normalized_name == requested.c.value).correlate(requested)
+        resolved = select(
+            requested.c.key.label("actor_key"),
+            func.coalesce(by_id.scalar_subquery(), by_name.scalar_subquery()).label("actor_id"),
+        ).select_from(requested).cte().prefix_with("MATERIALIZED")
         statement = (
-            select(Work.release_date)
-            .join(WorkActor, WorkActor.work_id == Work.id)
-            .join(Actor, Actor.id == WorkActor.actor_id)
-            .where(condition)
+            select(
+                resolved.c.actor_key, Work.id, Work.release_date, func.json_array_length(Work.actors),
+                Work.title if details else literal(""), Work.primary_code if details else literal(None),
+            )
+            .select_from(resolved)
+            .join(WorkActor, WorkActor.actor_id == resolved.c.actor_id)
+            .join(Work, Work.id == WorkActor.work_id)
+            .where(resolved.c.actor_id.is_not(None))
         )
-        return list(self._session.scalars(statement))
+        if details:
+            statement = statement.order_by(WorkActor.position, Work.release_date, Work.title, Work.id)
+        result: dict[str, list[SubscriptionCredit]] = {key: [] for key in names}
+        for key, work_id, released, count, title, code in self._session.execute(statement):
+            result[key].append(SubscriptionCredit(work_id, released, count or 0, title, code))
+        return result
+
+    def release_dates_for_actor(self, *, name: str, actor_id: str | None = None) -> list[date | None]:
+        key = actor_id or ""
+        return [item.release_date for item in self.subscription_credits({key: name}).get(key, ())]
 
     def actors_for_work(self, work_id: str) -> list[Actor]:
         statement = (

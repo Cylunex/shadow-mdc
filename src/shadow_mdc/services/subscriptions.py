@@ -202,12 +202,12 @@ def merge_queue_items(
 ) -> list[SubscriptionQueueItem]:
     """Deduplicate queue by (actor_key, code|title), prefer existing status."""
 
-    index: dict[str, SubscriptionQueueItem] = {}
+    index: dict[tuple[str, str], SubscriptionQueueItem] = {}
     for item in existing:
-        key = f"{item.actor_key}|{(item.code or item.title).casefold()}"
+        key = (item.actor_key, queue_item_seen_key(item))
         index[key] = item
     for item in incoming:
-        key = f"{item.actor_key}|{(item.code or item.title).casefold()}"
+        key = (item.actor_key, queue_item_seen_key(item))
         if key not in index:
             index[key] = item
     return sorted(index.values(), key=lambda item: item.created_at, reverse=True)

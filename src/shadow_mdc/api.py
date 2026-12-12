@@ -315,7 +315,7 @@ from .services.library_jobs import (
     due_scans,
     library_checkpoint,
 )
-from .services.library_prefs import ActorTagState, LibraryPrefsStore, new_queue_id
+from .services.library_prefs import ActorTagState, LibraryPrefsStore
 from .services.library_search import LibrarySearchIndex
 from .services.local_catalog import (
     build_local_catalog_record,
@@ -394,16 +394,9 @@ from .services.subscription_watch import (
     SubscriptionWatchPoller,
     SubscriptionWatchService,
     SubscriptionWatchStateStore,
+    scan_subscription_queue,
 )
-from .services.subscriptions import (
-    ActorSubscription,
-    SubscriptionQueueItem,
-    filter_unseen_works,
-    filter_works_for_subscription,
-    initialize_subscription_cursor,
-    merge_seen_codes,
-    queue_item_seen_key,
-)
+from .services.subscriptions import ActorSubscription, initialize_subscription_cursor
 from .services.subtitle_backfill import BackfillStatus, SubtitleBackfillJob
 from .services.tag_dictionary import TagDictionaryStore
 from .services.task_events import TaskEventHub
@@ -1607,7 +1600,9 @@ def get_library_prefs(request: Request) -> LibraryPrefsOut:
 
 
 @app.put("/api/library-prefs/want-list", response_model=LibraryPrefsOut)
-def put_want_list(payload: WantListEdit, request: Request) -> LibraryPrefsOut:
+def put_want_list(payload: WantListEdit, request: Request, repo: Repo) -> LibraryPrefsOut:
+    if payload.wanted and repo._session.scalar(select(Work.id).where(Work.id == payload.work_id)) is None:
+        raise HTTPException(404, "work not found")
     prefs = runtime(request).library_prefs_store.set_want(payload.work_id, payload.wanted)
     return LibraryPrefsOut.model_validate(prefs.model_dump())
 
@@ -1667,86 +1662,14 @@ def scan_actor_subscriptions(request: Request, repo: Repo) -> SubscriptionScanOu
     or release-date jitter on listing pages.
     """
 
-    from collections import defaultdict
-    from datetime import date as date_cls
-
-    store = runtime(request).library_prefs_store
-    prefs = store.load()
-    skipped = 0
-    notes: list[str] = []
-    incoming: list[SubscriptionQueueItem] = []
-    seen_by_actor: dict[str, list[str]] = {}
-
-    by_actor: dict[str, list[Work]] = defaultdict(list)
-    for actor, work in repo.list_actor_work_relations():
-        by_actor[actor.name].append(work)
-        by_actor[actor.id].append(work)
-
-    queue_keys_by_actor: dict[str, list[str]] = defaultdict(list)
-    for item in prefs.queue:
-        queue_keys_by_actor[item.actor_key].append(queue_item_seen_key(item))
-
-    for sub in prefs.subscriptions:
-        if not sub.enabled:
-            skipped += 1
-            continue
-        works = by_actor.get(sub.actor_name) or by_actor.get(sub.actor_key) or []
-        payloads: list[dict[str, object]] = []
-        for work in works:
-            payloads.append(
-                {
-                    "release_date": work.release_date,
-                    "actors": list(work.actors or []),
-                    "title": work.title,
-                    "code": work.primary_code,
-                    "work_id": work.id,
-                    "cast_count": len(work.actors or []),
-                }
-            )
-        matched = filter_works_for_subscription(
-            payloads, start_date=sub.effective_start_date(), max_cast=sub.max_cast
-        )
-        # Bootstrap durable seen from prior queue rows so upgrades / pruned
-        # queues do not re-notify works the user already handled.
-        known = merge_seen_codes(sub.seen_codes, queue_keys_by_actor.get(sub.actor_key, []))
-        fresh, fresh_keys = filter_unseen_works(matched, seen_codes=known)
-        seen_by_actor[sub.actor_key] = merge_seen_codes(known, fresh_keys)
-        for match in fresh:
-            release = match.get("release_date")
-            release_date: date_cls | None
-            if isinstance(release, date_cls):
-                release_date = release
-            elif isinstance(release, str) and release:
-                release_date = date_cls.fromisoformat(release[:10])
-            else:
-                release_date = None
-            code_value = match.get("code")
-            work_id = match.get("work_id")
-            cast_count = match.get("cast_count")
-            incoming.append(
-                SubscriptionQueueItem(
-                    id=new_queue_id(),
-                    actor_key=sub.actor_key,
-                    actor_name=sub.actor_name,
-                    work_id=str(work_id) if work_id else None,
-                    code=code_value if isinstance(code_value, str) else None,
-                    title=str(match.get("title") or ""),
-                    release_date=release_date,
-                    cast_count=cast_count if isinstance(cast_count, int) else 0,
-                    status="pending",
-                )
-            )
-    before = len(prefs.queue)
-    store.append_queue_and_mark_seen(incoming, seen_by_actor)
-    after = len(store.load().queue)
-    notes.append(f"queue grew from {before} to {after} (seen-key deduped)")
+    before, after = scan_subscription_queue(runtime(request).library_prefs_store, repo)
+    enabled = sum(item.enabled for item in before.subscriptions)
     return SubscriptionScanOut(
-        scanned_subscriptions=len([item for item in prefs.subscriptions if item.enabled]),
-        queued=after - before,
-        skipped=skipped,
-        notes=notes,
+        scanned_subscriptions=enabled,
+        queued=len(after.queue) - len(before.queue),
+        skipped=len(before.subscriptions) - enabled,
+        notes=[f"queue grew from {len(before.queue)} to {len(after.queue)} (seen-key deduped)"],
     )
-
 
 
 def _playback_sites(app_runtime: Runtime) -> PlaybackSitesFile:
@@ -3474,7 +3397,7 @@ def _execute_scan(
             alias_rules = app_runtime.alias_store.load()
             actor_catalog = sync_actor_catalog_from_relations(
                 app_runtime.actor_store,
-                repo.list_actor_work_relations(),
+                repo.list_actor_work_relations(lean=True),
                 alias_rules,
             )
             effective_alias_rules = enrich_non_jav_actor_aliases(
@@ -4643,7 +4566,7 @@ def get_work(work_id: str, request: Request, repo: Repo) -> WorkDetailOut:
     work = repo.get_work(work_id)
     if work is None:
         raise HTTPException(status_code=404, detail="work not found")
-    return _work_detail_out(repo, work, data_dir=runtime(request).settings.data_dir)
+    return _work_detail_out(repo, work, runtime(request))
 
 
 
@@ -4703,7 +4626,7 @@ def update_work(work_id: str, payload: WorkUpdateRequest, request: Request, repo
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     app_runtime = runtime(request)
     _invalidate_library_caches(app_runtime.response_cache)
-    return _work_detail_out(repo, work, data_dir=app_runtime.settings.data_dir)
+    return _work_detail_out(repo, work, app_runtime)
 
 
 @app.put("/api/works/{work_id}/locks", response_model=WorkDetailOut)
@@ -4715,7 +4638,7 @@ def update_work_locks(work_id: str, payload: WorkLocksRequest, request: Request,
     if unknown:
         raise HTTPException(status_code=422, detail=f"unsupported lock fields: {', '.join(unknown)}")
     repo.set_field_locks(work, list(payload.locks))
-    return _work_detail_out(repo, work, data_dir=runtime(request).settings.data_dir)
+    return _work_detail_out(repo, work, runtime(request))
 
 
 @app.post("/api/works/{work_id}/artwork/prefer", response_model=WorkDetailOut)
@@ -4741,7 +4664,7 @@ def prefer_work_poster(
         directory_index.invalidate(poster_path.parent)
         ensure_list_thumbnail(poster_path.parent, poster_path)
     _invalidate_library_caches(app_runtime.response_cache)
-    return _work_detail_out(repo, work, data_dir=app_runtime.settings.data_dir)
+    return _work_detail_out(repo, work, app_runtime)
 
 
 _FALLBACK_QUOTA: dict[int, RescrapeQuota] = {}
@@ -5915,9 +5838,11 @@ def _attach_actor_javranking(
     return tuple(enriched)
 
 
-def _work_detail_out(repo: Repository, work: Work, *, data_dir: Path | None = None) -> WorkDetailOut:
-    base = _work_out(repo, work)
+def _work_detail_out(repo: Repository, work: Work, app_runtime: Runtime) -> WorkDetailOut:
+    data_dir = app_runtime.settings.data_dir
+    wanted = work.id in app_runtime.library_prefs_store.load().want_list
     assets = [AssetOut.model_validate(item) for item in repo.list_assets_for_work(work.id)]
+    base = _work_out(repo, work, want_list=wanted, has_local_media=bool(assets))
     magnets = [WorkMagnetOut.model_validate(item) for item in repo.list_work_magnets(work.id)]
     javranking = None
     if data_dir is not None and work.primary_code:

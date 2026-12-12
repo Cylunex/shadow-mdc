@@ -45,7 +45,6 @@ from .catalog_management import (
     SeriesEdit,
     SeriesMember,
 )
-from .db.models import Work
 from .intake_core import SubscribeRequest
 from .providers.base import ProviderSelection
 from .services.catalog_people import MergeRequest, PersonEdit
@@ -1194,15 +1193,6 @@ def build_skill_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                     for error in exc.errors(include_input=False, include_context=False)
                 ],
             ) from exc
-        if capability.name == "works.want" and isinstance(parsed, WantedInput):
-            with runtime(request).database.session() as session:
-                if session.get(Work, parsed.work_id) is None:
-                    return SkillResult(
-                        ok=False,
-                        capability=capability.name,
-                        status=404,
-                        result={"detail": "work not found"},
-                    )
         values = parsed.model_dump(
             mode="json",
             exclude_unset=isinstance(
@@ -1231,9 +1221,6 @@ def build_skill_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 json=values if capability.method != "GET" else None,
             )
         result = _JSON.validate_python(response.json()) if response.content else None
-        if capability.name == "works.detail" and response.is_success and isinstance(result, dict):
-            assert isinstance(parsed, WorkInput)
-            result["want_list"] = parsed.work_id in runtime(request).library_prefs_store.load().want_list
         return SkillResult(
             ok=response.is_success
             and not (

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
 from threading import Lock, RLock
@@ -63,6 +64,8 @@ class LibraryPrefsStore:
     def set_want(self, work_id: str, wanted: bool) -> LibraryPrefs:
         with self._lock:
             prefs = self.load()
+            if (work_id in prefs.want_list) == wanted:
+                return prefs
             ids = [item for item in prefs.want_list if item != work_id]
             if wanted:
                 ids.append(work_id)
@@ -144,10 +147,16 @@ class LibraryPrefsStore:
             )
             return self.save(prefs.model_copy(update={"subscriptions": items, "actor_tags": tags}))
 
-    def replace_subscriptions(self, subscriptions: list[ActorSubscription]) -> LibraryPrefs:
+    def update_subscriptions(
+        self, update: Callable[[LibraryPrefs], LibraryPrefs],
+    ) -> tuple[LibraryPrefs, LibraryPrefs]:
+        """Merge a completed catalog read with the latest edits while holding the file lock."""
         with self._lock:
-            prefs = self.load()
-            return self.save(prefs.model_copy(update={"subscriptions": subscriptions}))
+            current = self.load()
+            updated = update(current)
+            if updated != current:
+                self.save(updated)
+            return current, updated
 
     def remove_subscription(self, actor_key: str) -> LibraryPrefs:
         with self._lock:
