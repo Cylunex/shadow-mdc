@@ -1,19 +1,67 @@
 """STRM maintenance and incremental Emby updates using local fixtures."""
 
 import asyncio
+import json
 import threading
 from pathlib import Path
 
 import httpx
 import pytest
 
+from shadow_mdc import api
+from shadow_mdc.config import Settings
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import ProviderRecord
-from shadow_mdc.services.media_server import MediaServerStore
+from shadow_mdc.services.media_server import MediaServerSettings, MediaServerStore
 from shadow_mdc.services.obsolete_exports import ObsoleteExportQueue
 from shadow_mdc.services.pan import PanService, PanSettings, RemoteVideo
 from shadow_mdc.services.pan_poller import PanOfflinePoller
 from shadow_mdc.services.strm_export import export_work
+
+
+async def test_emby_retry_uses_fresh_pool_while_shared_pool_is_exhausted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'catalog.db'}")
+    clients: list[httpx.AsyncClient] = []
+    attempts: list[list[str]] = []
+
+    def make_client(settings: Settings, *, max_connections: int) -> httpx.AsyncClient:
+        def post(request: httpx.Request) -> httpx.Response:
+            if client is api.app.state.runtime.http:
+                raise httpx.PoolTimeout("shared pool exhausted")
+            assert request.url.path == "/Library/Media/Updated"
+            paths = [item["Path"] for item in json.loads(request.content)["Updates"]]
+            attempts.append(paths)
+            if len(attempts) == 2:
+                raise httpx.ConnectError("disconnected")
+            return httpx.Response(204)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(post))
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(api, "_http_client", make_client)
+    async with api.lifespan(api.app):
+        runtime: api.Runtime = api.app.state.runtime
+        runtime.media_server_store.save(MediaServerSettings(
+            enabled=True, base_url="https://emby.example.com", api_key="fixture",
+        ))
+        notifier = runtime.pan_poller.notifier
+        baseline = len(clients)
+        paths = [f"/media/{i}" for i in range(201)]
+        notifier.enqueue(paths, "Created")
+        first = await notifier.flush()
+        assert not first.ok and first.sent == 200
+        assert notifier.pending == {paths[-1]: "Created"}
+        assert len(clients) == baseline + 1 and clients[-1].is_closed
+        assert notifier.retry_now() == 1
+        assert (await notifier.flush()).ok
+        assert not notifier.pending
+        assert attempts == [paths[:200], paths[200:], paths[200:]]
+        assert len(clients) == baseline + 2 and clients[-1].is_closed
+        assert not runtime.http.is_closed
 
 
 def _poller(tmp_path: Path, http: httpx.AsyncClient) -> PanOfflinePoller:

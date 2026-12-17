@@ -12,7 +12,7 @@ import contextlib
 import json
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -121,6 +121,7 @@ class PanOfflinePoller:
         http: httpx.AsyncClient,
         task_events: TaskEventHub | None = None,
         notifier: EmbyNotifier | None = None,
+        notify_client_factory: Callable[[], httpx.AsyncClient] | None = None,
         data_dir: Path | None = None,
         artwork_max_bytes: int = 25 * 1024 * 1024,
         subtitles: SubtitleCatFetcher | None = None,
@@ -132,7 +133,7 @@ class PanOfflinePoller:
         self._task_events = task_events
         self._notifier = notifier or EmbyNotifier(
             load_settings=media_server_store.load,
-            client=http,
+            client=notify_client_factory or http,
             state_path=(data_dir / "pan" / "emby-notify-queue.json") if data_dir else None,
         )
         self._owns_notifier = notifier is None

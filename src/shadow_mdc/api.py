@@ -630,6 +630,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         pan=pan_service,
         media_server_store=media_server_store,
         http=client,
+        # Artwork and translation can exhaust the shared proxy pool. Each
+        # notification flush sends sequential chunks on a fresh connection pool.
+        notify_client_factory=lambda: _http_client(settings, max_connections=1),
         task_events=task_events,
         data_dir=settings.data_dir,
         artwork_max_bytes=settings.artwork_max_bytes,
@@ -2437,9 +2440,8 @@ async def put_media_server(
 async def trigger_media_server_refresh(request: Request) -> dict[str, str]:
     app_runtime = runtime(request)
     try:
-        detail = await refresh_media_server(
-            app_runtime.media_server_store.load(), app_runtime.http
-        )
+        async with _http_client(app_runtime.settings, max_connections=1) as client:
+            detail = await refresh_media_server(app_runtime.media_server_store.load(), client)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"status": "ok", "detail": detail}

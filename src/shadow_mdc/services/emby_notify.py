@@ -95,7 +95,7 @@ class EmbyNotifier:
         self,
         *,
         load_settings: Callable[[], MediaServerSettings],
-        client: httpx.AsyncClient,
+        client: httpx.AsyncClient | Callable[[], httpx.AsyncClient],
         debounce_seconds: float | None = None,
         max_wait_seconds: float = 60.0,
         state_path: Path | None = None,
@@ -104,6 +104,8 @@ class EmbyNotifier:
         wall_clock: Callable[[], float] = time.time,
     ) -> None:
         self._load_settings = load_settings
+        # A supplied client is borrowed. A factory gives each flush its own
+        # pool, shared across chunks and closed even on failure or cancellation.
         self._client = client
         self._debounce_override = debounce_seconds
         self._max_wait = max_wait_seconds
@@ -265,7 +267,9 @@ class EmbyNotifier:
             sent_revisions = {path: item.revision for path, item in due}
             batch = [(path, item.update_type) for path, item in due]
             settings = self._load_settings()
-            result = await post_media_updated(settings, self._client, batch)
+            scope = self._client() if callable(self._client) else contextlib.nullcontext(self._client)
+            async with scope as client:
+                result = await post_media_updated(settings, client, batch)
             self.last_result = result
             if result.ok:
                 # Accepted (or notifications disabled): drop what we sent unless re-enqueued.
