@@ -19,6 +19,7 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from shadow_mdc.config import Settings  # noqa: E402
+from shadow_mdc.http_clients import ExternalClient  # noqa: E402
 from shadow_mdc.db.repository import Database  # noqa: E402
 from shadow_mdc.services.gfriends import GfriendsActorImageResolver  # noqa: E402
 from shadow_mdc.services.gfriends_fill import (  # noqa: E402
@@ -53,7 +54,7 @@ def main() -> int:
     database.initialize()
     http_client = None
     if settings.proxy_url:
-        http_client = __import__("httpx").Client(
+        http_client = ExternalClient(
             timeout=45.0,
             proxy=settings.proxy_url,
             headers={"User-Agent": settings.user_agent},

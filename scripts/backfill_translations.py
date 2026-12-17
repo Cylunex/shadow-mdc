@@ -18,6 +18,7 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from shadow_mdc.config import Settings  # noqa: E402
+from shadow_mdc.http_clients import ExternalAsyncClient  # noqa: E402
 from shadow_mdc.db.models import Work  # noqa: E402
 from shadow_mdc.db.repository import Database  # noqa: E402
 from shadow_mdc.services.post_ingest import (  # noqa: E402
@@ -28,7 +29,6 @@ from shadow_mdc.services.post_ingest import (  # noqa: E402
 
 
 async def _run(args: argparse.Namespace) -> int:
-    import httpx
     from sqlalchemy import select
 
     settings = Settings()
@@ -51,7 +51,7 @@ async def _run(args: argparse.Namespace) -> int:
     if not settings.translation_enabled:
         print(json.dumps({"error": "translation disabled"}))
         return 1
-    async with httpx.AsyncClient(
+    async with ExternalAsyncClient(
         timeout=settings.request_timeout_seconds, follow_redirects=True, proxy=settings.proxy_url
     ) as client:
         stats = await translate_pending_works(

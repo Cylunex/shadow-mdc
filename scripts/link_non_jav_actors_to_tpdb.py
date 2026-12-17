@@ -50,6 +50,7 @@ from actor_avatars import detect_image_ext, image_filename, theporndb_token_from
 from enrich_non_jav_incomplete import scene_to_record  # noqa: E402
 
 from shadow_mdc.config import Settings  # noqa: E402
+from shadow_mdc.http_clients import ExternalClient  # noqa: E402
 from shadow_mdc.db.repository import Database, Repository  # noqa: E402
 from shadow_mdc.domain import ProviderRecord  # noqa: E402
 from shadow_mdc.enums import ContentFamily, MediaCategory  # noqa: E402
@@ -352,12 +353,12 @@ def main() -> int:
     updated_profiles: dict[str, NonJavActorProfile] = {}
     created_records: list[tuple[ProviderRecord, dict[str, Any], NonJavActorProfile]] = []
 
-    with httpx.Client(
+    with ExternalClient(
         timeout=settings.request_timeout_seconds,
         follow_redirects=True,
         proxy=settings.proxy_url,
         headers={"User-Agent": UA, "Accept": "application/json"},
-    ) as anonymous, httpx.Client(
+    ) as anonymous, ExternalClient(
         timeout=settings.request_timeout_seconds,
         follow_redirects=True,
         proxy=settings.proxy_url,

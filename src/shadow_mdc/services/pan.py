@@ -26,6 +26,7 @@ from weakref import WeakValueDictionary
 import httpx
 from pydantic import BaseModel, ConfigDict
 
+from ..http_clients import ExternalAsyncClient
 from ..media.strm import write_strm
 from .openlist import (
     DEFAULT_DELETE_POLICY,
@@ -421,7 +422,7 @@ class Pan115Client:
 
     def _ensure_http(self) -> httpx.AsyncClient:
         if self._http is None:
-            self._http = httpx.AsyncClient(
+            self._http = ExternalAsyncClient(
                 timeout=self._timeout,
                 follow_redirects=True,
                 headers={"User-Agent": self._user_agent},

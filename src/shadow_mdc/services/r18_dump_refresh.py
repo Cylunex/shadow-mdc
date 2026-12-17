@@ -20,6 +20,7 @@ from ..config import Settings
 from ..db.models import Work
 from ..db.repository import Database, Repository, missing_provider_fields
 from ..enums import ContentFamily
+from ..http_clients import ExternalClient
 from ..identity import extract_code
 from .r18_dump import ImportStats, R18DumpStore, import_dump_to_sqlite
 from .r18_dump_download import (
@@ -146,7 +147,7 @@ def refresh_r18_dump(
         "set" if resolved_proxy else "none",
         sqlite_path,
     )
-    with httpx.Client(proxy=resolved_proxy, timeout=timeout) as client:
+    with ExternalClient(proxy=resolved_proxy, timeout=timeout) as client:
         try:
             download = download_latest_dump(
                 target,

@@ -152,7 +152,7 @@ async def test_enrichment_persists_cached_translations_and_poster(
         return httpx.Response(200, headers={"Content-Type": "image/png"}, content=poster.getvalue())
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(serve_poster), trust_env=False)
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    monkeypatch.setattr(enrich, "ExternalAsyncClient", lambda **kwargs: client)
     args = argparse.Namespace(
         data_dir=tmp_path, database_url=settings.database_url, proxy=None, token="REPLACE_TEST",
         limit=1, family=None, studio_contains=None, dry_run=False, no_posters=False,

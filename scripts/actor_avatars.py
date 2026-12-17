@@ -14,6 +14,16 @@ import unicodedata
 import zlib
 from pathlib import Path
 
+try:
+    import httpx
+
+    from shadow_mdc.http_clients import ExternalClient
+except ImportError:
+    # The standalone image helpers also work without the network dependencies.
+    _network_available = False
+else:
+    _network_available = True
+
 FONT_PATH = Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc")
 
 _ADULT_MARKERS = (
@@ -222,9 +232,7 @@ def fetch_real_portrait(
 
 
 def wikipedia_photo(name: str, aliases: list[str]) -> bytes | None:
-    try:
-        import httpx
-    except ImportError:
+    if not _network_available:
         return None
     headers = {"User-Agent": _USER_AGENT, "Accept": "application/json"}
     titles: list[str] = []
@@ -232,7 +240,7 @@ def wikipedia_photo(name: str, aliases: list[str]) -> bytes | None:
         cleaned = " ".join(unicodedata.normalize("NFKC", title).split())
         if cleaned and cleaned not in titles:
             titles.append(cleaned)
-    with httpx.Client(timeout=12.0, follow_redirects=True, headers=headers) as client:
+    with ExternalClient(timeout=12.0, follow_redirects=True, headers=headers) as client:
         for title in titles:
             if not _looks_searchable_person_name(title):
                 continue
@@ -273,9 +281,7 @@ def wikipedia_photo(name: str, aliases: list[str]) -> bytes | None:
 
 
 def wikidata_photo(name: str, aliases: list[str]) -> bytes | None:
-    try:
-        import httpx
-    except ImportError:
+    if not _network_available:
         return None
     headers = {"User-Agent": _USER_AGENT, "Accept": "application/json"}
     queries: list[str] = []
@@ -283,7 +289,7 @@ def wikidata_photo(name: str, aliases: list[str]) -> bytes | None:
         cleaned = " ".join(unicodedata.normalize("NFKC", title).split())
         if cleaned and cleaned not in queries and _looks_searchable_person_name(cleaned):
             queries.append(cleaned)
-    with httpx.Client(timeout=15.0, follow_redirects=True, headers=headers) as client:
+    with ExternalClient(timeout=15.0, follow_redirects=True, headers=headers) as client:
         for query in queries:
             try:
                 response = client.get(
@@ -368,9 +374,7 @@ def _tpdb_row_names(row: dict[str, object]) -> set[str]:
 
 
 def theporndb_performer_photo(name: str, aliases: list[str], token: str) -> bytes | None:
-    try:
-        import httpx
-    except ImportError:
+    if not _network_available:
         return None
     headers = {
         "User-Agent": _USER_AGENT,
@@ -394,7 +398,7 @@ def theporndb_performer_photo(name: str, aliases: list[str], token: str) -> byte
                 queries.append(camel)
     wanted = {normalize_name(item) for item in queries}
     wanted_collapsed = {collapse_name(name) for name in wanted}
-    with httpx.Client(timeout=20.0, follow_redirects=True, headers=headers) as client:
+    with ExternalClient(timeout=20.0, follow_redirects=True, headers=headers) as client:
         for query in queries:
             try:
                 response = client.get(
@@ -445,9 +449,7 @@ def theporndb_performer_photo(name: str, aliases: list[str], token: str) -> byte
 
 def commons_search_photo(name: str, aliases: list[str]) -> bytes | None:
     """Search Wikimedia Commons file titles for an adult-performer portrait."""
-    try:
-        import httpx
-    except ImportError:
+    if not _network_available:
         return None
     headers = {"User-Agent": _USER_AGENT, "Accept": "application/json"}
     queries: list[str] = []
@@ -455,7 +457,7 @@ def commons_search_photo(name: str, aliases: list[str]) -> bytes | None:
         cleaned = " ".join(unicodedata.normalize("NFKC", title).split())
         if cleaned and cleaned not in queries and _looks_searchable_person_name(cleaned):
             queries.append(cleaned)
-    with httpx.Client(timeout=15.0, follow_redirects=True, headers=headers) as client:
+    with ExternalClient(timeout=15.0, follow_redirects=True, headers=headers) as client:
         for query in queries:
             # Prefer files whose titles include the performer name + adult context.
             search_terms = [

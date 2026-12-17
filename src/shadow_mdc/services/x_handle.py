@@ -14,6 +14,8 @@ from typing import Final
 
 import httpx
 
+from ..http_clients import ExternalClient
+
 _HANDLE_RE = re.compile(r"[A-Za-z0-9_]{1,50}")
 _BLOCKED_EXACT: Final[frozenset[str]] = frozenset(
     {
@@ -129,7 +131,9 @@ def verify_x_handle_exists(
         return False
 
     owns_client = client is None
-    http = client or httpx.Client(timeout=timeout, follow_redirects=True, headers={"User-Agent": _PROFILE_UA})
+    http = client or ExternalClient(
+        timeout=timeout, follow_redirects=True, headers={"User-Agent": _PROFILE_UA}
+    )
     try:
         response = http.get(f"https://x.com/{normalized}", headers={"User-Agent": _PROFILE_UA})
     except httpx.HTTPError:

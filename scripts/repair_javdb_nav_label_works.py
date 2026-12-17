@@ -52,6 +52,7 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from shadow_mdc.config import Settings
+from shadow_mdc.http_clients import ExternalAsyncClient  # noqa: E402
 from shadow_mdc.db.models import (
     Actor,
     ExternalIdentity,
@@ -279,7 +280,7 @@ async def _run(arguments: argparse.Namespace) -> int:
     client: httpx.AsyncClient | None = None
     javdb: JavDBProvider | None = None
     if not arguments.from_snapshot:
-        client = httpx.AsyncClient(
+        client = ExternalAsyncClient(
             timeout=settings.request_timeout_seconds,
             follow_redirects=True,
             headers={"User-Agent": _BROWSER_UA, "Accept-Language": "zh-CN,zh;q=0.9,ja;q=0.6"},

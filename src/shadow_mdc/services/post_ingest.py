@@ -20,6 +20,7 @@ import httpx
 from sqlalchemy import or_, select
 
 from ..db.models import Work
+from ..http_clients import ExternalAsyncClient
 from .translation import (
     GoogleTitleTranslator,
     TranslationCache,
@@ -204,7 +205,7 @@ async def run_post_ingest_translation(
             "Google translate often times out without one"
         )
     own = client is None
-    http = client or httpx.AsyncClient(
+    http = client or ExternalAsyncClient(
         timeout=max(settings.request_timeout_seconds, 60.0),
         follow_redirects=True,
         proxy=settings.proxy_url,

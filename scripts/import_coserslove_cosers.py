@@ -14,13 +14,12 @@ import sys
 from datetime import date
 from pathlib import Path
 
-import httpx
-
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from shadow_mdc.config import Settings
+from shadow_mdc.http_clients import ExternalClient  # noqa: E402
 from shadow_mdc.enums import MediaCategory
 from shadow_mdc.services.coserslove_catalog import (
     BROWSER_UA,
@@ -46,7 +45,7 @@ def main() -> None:
         settings = settings.model_copy(update={"data_dir": arguments.data_dir})
     settings.ensure_directories()
 
-    with httpx.Client(
+    with ExternalClient(
         timeout=settings.request_timeout_seconds,
         follow_redirects=True,
         headers={

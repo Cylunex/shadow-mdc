@@ -52,6 +52,7 @@ from actor_avatars import (  # noqa: E402
     theporndb_token_from_env,
 )
 
+from shadow_mdc.http_clients import ExternalClient  # noqa: E402
 from shadow_mdc.actress_aliases import actor_identity_forms  # noqa: E402
 from shadow_mdc.config import Settings  # noqa: E402
 from shadow_mdc.services.gfriends import GfriendsActorImageResolver  # noqa: E402
@@ -289,7 +290,7 @@ def main() -> int:
         info = resolver.refresh()
         print(f"[gfriends] index entries: {info.get('entries', '?')}")
 
-    with httpx.Client(
+    with ExternalClient(
         timeout=settings.request_timeout_seconds,
         follow_redirects=True,
         proxy=settings.proxy_url,

@@ -20,6 +20,8 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
+from ..http_clients import ExternalClient
+
 DEFAULT_FILETREE_URL = "https://cdn.jsdelivr.net/gh/gfriends/gfriends@master/Filetree.json"
 DEFAULT_CDN_BASE_URL = "https://cdn.jsdelivr.net/gh/gfriends/gfriends@master"
 _IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
@@ -128,7 +130,7 @@ class GfriendsActorImageResolver:
 
     def _http(self) -> httpx.Client:
         if self._client is None:
-            self._client = httpx.Client(
+            self._client = ExternalClient(
                 timeout=self.FILETREE_REQUEST_TIMEOUT,
                 headers={"User-Agent": "ShadowMDC/0.1 (+https://github.com/Cylunex/shadow-mdc; gfriends)"},
                 follow_redirects=True,

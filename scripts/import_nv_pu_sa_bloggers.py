@@ -35,6 +35,7 @@ from actor_avatars import (  # noqa: E402
     notes_indicate_real_photo,
     theporndb_token_from_env,
 )
+from shadow_mdc.http_clients import ExternalClient  # noqa: E402
 from shadow_mdc.services.x_handle import (  # noqa: E402
     normalize_x_handle,
     verify_x_handle_exists,
@@ -105,7 +106,7 @@ def site_guesses(screen_name: str) -> list[str]:
 
 def load_archive(*, refresh: bool) -> list[dict[str, Any]]:
     if refresh or not ARCHIVE_PATH.is_file():
-        with httpx.Client(timeout=60.0, follow_redirects=True, headers={"User-Agent": _USER_AGENT}) as client:
+        with ExternalClient(timeout=60.0, follow_redirects=True, headers={"User-Agent": _USER_AGENT}) as client:
             last_error: Exception | None = None
             for url in ARCHIVE_URLS:
                 try:
@@ -541,8 +542,8 @@ def main() -> None:
         "User-Agent": _USER_AGENT,
     }
 
-    with httpx.Client(timeout=35.0, follow_redirects=True, headers=headers) as client:
-        x_client = httpx.Client(timeout=12.0, follow_redirects=True)
+    with ExternalClient(timeout=35.0, follow_redirects=True, headers=headers) as client:
+        x_client = ExternalClient(timeout=12.0, follow_redirects=True)
         try:
             for rank, row in enumerate(candidates, start=1):
                 sn = str(row["screen_name"])

@@ -28,6 +28,7 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from shadow_mdc.config import Settings  # noqa: E402
+from shadow_mdc.http_clients import ExternalAsyncClient  # noqa: E402
 from shadow_mdc.db.repository import Database, Repository  # noqa: E402
 from shadow_mdc.providers.base import ProviderRegistry  # noqa: E402
 from shadow_mdc.providers.fanza import FanzaProvider  # noqa: E402
@@ -40,7 +41,7 @@ from shadow_mdc.services.post_ingest import run_script_with_post_ingest  # noqa:
 
 
 def _http_client(settings: Settings, *, max_connections: int) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
+    return ExternalAsyncClient(
         timeout=settings.request_timeout_seconds,
         follow_redirects=True,
         headers={

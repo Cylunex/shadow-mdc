@@ -21,6 +21,7 @@ from sqlalchemy import or_, select
 
 from ..db.models import Actor
 from ..db.repository import Repository
+from ..http_clients import ExternalClient
 from ..media import atomicfile, directory_index
 from .actress_names import ActressNameMap, get_actress_name_map
 from .gfriends import GfriendsActorImageResolver
@@ -111,7 +112,7 @@ def fill_actor_images_from_gfriends(
     refresh_stats = resolver.refresh(force=force_refresh_index, persist=not dry_run)
     actors = list_actors_missing_images(repo, limit=limit)
     owns_client = http_client is None
-    client = http_client or httpx.Client(
+    client = http_client or ExternalClient(
         timeout=30.0,
         headers={"User-Agent": "ShadowMDC/0.1 (+https://github.com/Cylunex/shadow-mdc; gfriends-fill)"},
         follow_redirects=True,
@@ -226,7 +227,7 @@ def localize_cdn_actor_images(
         actors = actors[: max(limit, 0)]
 
     owns_client = http_client is None
-    client = http_client or httpx.Client(
+    client = http_client or ExternalClient(
         timeout=30.0,
         headers={"User-Agent": "ShadowMDC/0.1 (+https://github.com/Cylunex/shadow-mdc; gfriends-localize)"},
         follow_redirects=True,

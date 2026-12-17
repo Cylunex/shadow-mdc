@@ -16,6 +16,7 @@ from ..db.models import ExternalIdentity, Work
 from ..db.repository import Repository
 from ..domain import Artwork, ProviderRecord
 from ..enums import ContentFamily, IdentityKind, MediaCategory
+from ..http_clients import ExternalClient
 from ..identity import normalize_identity_value
 from .jav_yearly_seed import dmm_content_id, guess_dmm_cover_urls
 
@@ -360,7 +361,7 @@ def _download_sync(
         return existing
 
     headers = {"User-Agent": "ShadowMDC/0.1 (+https://github.com/Cylunex/shadow-mdc)"}
-    with httpx.Client(timeout=30, follow_redirects=True, headers=headers) as sync_client:
+    with ExternalClient(timeout=30, follow_redirects=True, headers=headers) as sync_client:
         response = sync_client.get(url)
         response.raise_for_status()
         content = response.content

@@ -26,6 +26,7 @@ from urllib.parse import urljoin
 
 import httpx
 
+from ..http_clients import ExternalClient
 from ..identity import extract_code
 from ..media.nfo_import import parse_movie_nfo, resolve_sidecar_nfo
 from ..media.parts import (
@@ -289,7 +290,7 @@ class SubtitleCatFetcher:
             self._last_request = time.monotonic()
             client = self.client
             if client is None:
-                client = httpx.Client(
+                client = ExternalClient(
                     timeout=self.timeout_seconds,
                     proxy=self.proxy_url or None,
                     follow_redirects=True,

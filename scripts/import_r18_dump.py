@@ -24,6 +24,7 @@ if str(ROOT / "src") not in sys.path:
 import httpx  # noqa: E402
 
 from shadow_mdc.config import Settings  # noqa: E402
+from shadow_mdc.http_clients import ExternalClient  # noqa: E402
 from shadow_mdc.services.r18_dump import (  # noqa: E402
     PROVIDER_ID,
     R18DumpStore,
@@ -53,7 +54,7 @@ def _download_latest(target_dir: Path, *, proxy: str | None, stall: NetworkStall
 
     print(f"Downloading {LATEST_DUMP_URL} …", flush=True)
     timeout = httpx.Timeout(60.0, read=600.0)
-    with httpx.Client(proxy=proxy, timeout=timeout) as client:
+    with ExternalClient(proxy=proxy, timeout=timeout) as client:
         try:
             result = download_latest_dump(
                 target_dir,

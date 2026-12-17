@@ -27,6 +27,7 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from shadow_mdc.config import Settings
+from shadow_mdc.http_clients import ExternalAsyncClient  # noqa: E402
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.providers.base import ProviderRegistry
 from shadow_mdc.providers.fanza import FanzaProvider
@@ -50,7 +51,7 @@ _BROWSER_UA = (
 
 
 def _http_client(settings: Settings, *, max_connections: int) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
+    return ExternalAsyncClient(
         timeout=settings.request_timeout_seconds,
         follow_redirects=True,
         headers={

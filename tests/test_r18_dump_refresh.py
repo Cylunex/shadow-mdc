@@ -116,7 +116,7 @@ def test_refresh_skips_import_when_unchanged(tmp_path: Path) -> None:
             "shadow_mdc.services.r18_dump_refresh.download_latest_dump",
             return_value=fake,
         ),
-        patch("shadow_mdc.services.r18_dump_refresh.httpx.Client") as client_cls,
+        patch("shadow_mdc.services.r18_dump_refresh.ExternalClient") as client_cls,
     ):
         client_cls.return_value.__enter__.return_value = MagicMock()
         with patch("shadow_mdc.services.r18_dump_refresh.import_dump_to_sqlite") as import_mock:

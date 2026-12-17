@@ -28,6 +28,7 @@ from pathlib import Path
 
 import httpx
 
+from ..http_clients import ExternalAsyncClient
 from ..media import directory_index
 from .gfriends_fill import _MIN_IMAGE_BYTES, _detect_image_ext
 
@@ -145,7 +146,7 @@ class ActorImageCache:
 
     async def _download(self, url: str) -> bytes:
         owns = self._http is None
-        client = self._http or httpx.AsyncClient(timeout=30.0, follow_redirects=True)
+        client = self._http or ExternalAsyncClient(timeout=30.0, follow_redirects=True)
         try:
             async with client.stream("GET", url, follow_redirects=True, timeout=30.0) as response:
                 response.raise_for_status()

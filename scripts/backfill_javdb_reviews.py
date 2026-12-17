@@ -21,9 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-import httpx
-
 from shadow_mdc.config import Settings
+from shadow_mdc.http_clients import ExternalAsyncClient  # noqa: E402
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import ProviderRecord
 from shadow_mdc.enums import ContentFamily, MediaCategory
@@ -58,7 +57,7 @@ async def _run(args: argparse.Namespace) -> int:
     settings = Settings()
     database = Database(settings.database_url)
     database.initialize()
-    async with httpx.AsyncClient(
+    async with ExternalAsyncClient(
         timeout=settings.request_timeout_seconds,
         follow_redirects=True,
         proxy=settings.proxy_url,

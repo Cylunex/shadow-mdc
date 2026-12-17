@@ -14,13 +14,12 @@ import sys
 from datetime import date
 from pathlib import Path
 
-import httpx
-
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from shadow_mdc.config import Settings
+from shadow_mdc.http_clients import ExternalAsyncClient  # noqa: E402
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.enums import MediaCategory
 from shadow_mdc.media.artwork import ArtworkStore
@@ -56,7 +55,7 @@ async def _run(arguments: argparse.Namespace) -> int:
         settings = settings.model_copy(update=updates)
     settings.ensure_directories()
 
-    client = httpx.AsyncClient(
+    client = ExternalAsyncClient(
         timeout=settings.request_timeout_seconds,
         follow_redirects=True,
         headers={

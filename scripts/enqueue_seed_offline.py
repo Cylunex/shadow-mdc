@@ -27,6 +27,7 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from shadow_mdc.config import Settings
+from shadow_mdc.http_clients import ExternalAsyncClient  # noqa: E402
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.providers.base import ProviderRegistry
 from shadow_mdc.providers.fanza import FanzaProvider
@@ -115,7 +116,7 @@ async def _run(arguments: argparse.Namespace) -> int:
         print(json.dumps({"day": day.isoformat(), "work_ids": [], "note": "nothing to enqueue"}))
         return 0
 
-    client = httpx.AsyncClient(
+    client = ExternalAsyncClient(
         timeout=settings.request_timeout_seconds,
         follow_redirects=True,
         headers={"User-Agent": _BROWSER_UA},

@@ -33,6 +33,7 @@ from actor_avatars import (  # noqa: E402
     theporndb_token_from_env,
 )
 
+from shadow_mdc.http_clients import ExternalClient  # noqa: E402
 from shadow_mdc.reference_models import catalog_rules  # noqa: E402
 from shadow_mdc.runtime_data import data_directories  # noqa: E402
 
@@ -586,7 +587,7 @@ def main() -> None:
     connection = sqlite3.connect(DB_PATH)
     identity_map = db_seed_identity_map(connection)
 
-    with httpx.Client(timeout=30.0, follow_redirects=True, headers=headers) as client:
+    with ExternalClient(timeout=30.0, follow_redirects=True, headers=headers) as client:
         # --- Pass 1: site scenes → works + posters + performer portraits ---
         for site, studio, group in _CHINESE_SITES:
             print(f"fetch site={site}", flush=True)

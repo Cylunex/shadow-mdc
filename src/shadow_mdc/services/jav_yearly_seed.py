@@ -16,6 +16,7 @@ from ..db.models import ExternalIdentity, Work
 from ..db.repository import Repository
 from ..domain import Artwork, ProviderRecord
 from ..enums import ContentFamily, IdentityKind, MediaCategory
+from ..http_clients import ExternalClient
 from ..identity import normalize_identity_value
 
 PROVIDER = "jav-yearly-seed"
@@ -397,7 +398,7 @@ def _download_sync(
     if client is not None:
         # Sync fallback via httpx Client to avoid requiring an event loop here.
         pass
-    with httpx.Client(timeout=30, follow_redirects=True, headers=headers) as sync_client:
+    with ExternalClient(timeout=30, follow_redirects=True, headers=headers) as sync_client:
         response = sync_client.get(url)
         response.raise_for_status()
         content = response.content

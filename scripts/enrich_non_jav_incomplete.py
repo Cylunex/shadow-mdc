@@ -41,6 +41,7 @@ if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from shadow_mdc.config import Settings
+from shadow_mdc.http_clients import ExternalAsyncClient  # noqa: E402
 from shadow_mdc.db.models import Work
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import Artwork, ProviderRecord
@@ -767,7 +768,7 @@ async def _run(arguments: argparse.Namespace) -> int:
     with_sqlite_retry(_init_db, attempts=16, base_delay=0.6)
     stats = EnrichStats()
 
-    client = httpx.AsyncClient(
+    client = ExternalAsyncClient(
         timeout=settings.request_timeout_seconds,
         follow_redirects=True,
         headers={"User-Agent": BROWSER_UA, "Accept": "application/json"},

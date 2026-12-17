@@ -201,6 +201,7 @@ from .enums import (
     QueryMode,
     RecognitionScope,
 )
+from .http_clients import ExternalAsyncClient, ExternalClient
 from .identity import IdentityAliasRules, build_identity_hints, normalize_identity_value, parse_catalog_code
 from .intake_core import select_metadata_providers
 from .matching import normalize_title, rank_candidates, score_candidate
@@ -491,7 +492,7 @@ class LibraryPlanItem:
 
 
 def _http_client(settings: Settings, *, max_connections: int) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
+    return ExternalAsyncClient(
         timeout=settings.request_timeout_seconds,
         follow_redirects=True,
         headers={"User-Agent": settings.user_agent},
@@ -2648,7 +2649,7 @@ def fill_gfriends_actor_images(payload: GfriendsFillRequest, request: Request, r
     )
     http_client = None
     if settings.proxy_url:
-        http_client = httpx.Client(
+        http_client = ExternalClient(
             timeout=45.0,
             proxy=settings.proxy_url,
             headers={"User-Agent": settings.user_agent},

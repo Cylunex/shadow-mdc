@@ -36,6 +36,7 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from shadow_mdc.config import Settings  # noqa: E402
+from shadow_mdc.http_clients import ExternalAsyncClient  # noqa: E402
 from shadow_mdc.db.models import Work  # noqa: E402
 from shadow_mdc.db.repository import Database, Repository  # noqa: E402
 from shadow_mdc.domain import IdentityHints  # noqa: E402
@@ -88,7 +89,7 @@ class RankEntry:
 
 
 def _http_client(settings: Settings, *, max_connections: int, proxy: str | None) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
+    return ExternalAsyncClient(
         timeout=settings.request_timeout_seconds,
         follow_redirects=True,
         headers={
