@@ -51,7 +51,10 @@ function browserArgs() {
 const dropRoot = process.platform === 'linux' && process.getuid() === 0;
 
 function tempProfile() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swipefeed-browser-'));
+  // Service managers often set TMPDIR to a private 0700 directory owned
+  // by root. The unprivileged browser cannot traverse that parent.
+  const parent = dropRoot ? '/tmp' : os.tmpdir();
+  const dir = fs.mkdtempSync(path.join(parent, 'swipefeed-browser-'));
   if (dropRoot) {
     try {
       fs.chownSync(dir, 65534, 65534);

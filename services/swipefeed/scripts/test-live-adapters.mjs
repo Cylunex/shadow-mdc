@@ -1,4 +1,6 @@
 import test from 'node:test';
+import fs from 'node:fs';
+import { capturePage } from '../src/util/browser-fetch.js';
 import assert from 'node:assert/strict';
 import { e18j, rb91 } from '../src/plugins/newwave2.js';
 import { mainVideo, navigationCategories, okxxx, porntop, variantPlayer } from '../src/plugins/extras.js';
@@ -82,4 +84,24 @@ test('slug search keeps user input in a single path segment', () => {
   assert.equal(listingSearchPath(' two words ', 1), '/s/two-words/');
   assert.equal(listingSearchPath('a/b?c', 2), '/s/a%2Fb%3Fc/2/');
   assert.throws(() => listingSearchPath('..', 1));
+});
+
+test('a sandboxed browser can start under a root service with private TMPDIR', {
+  skip: process.platform !== 'linux' || process.getuid() !== 0 ||
+    !fs.existsSync('/usr/bin/chromium') || !fs.existsSync('/usr/bin/setpriv') ||
+    ['0', 'false'].includes(process.env.SWIPEFEED_BROWSER_FETCH),
+  timeout: 15000,
+}, async () => {
+  const saved = process.env.TMPDIR;
+  const folder = fs.mkdtempSync('/tmp/swipefeed-private-');
+  try {
+    process.env.TMPDIR = folder;
+    const page = await capturePage('data:text/html,' + '<div>sample</div>'.repeat(8),
+      { selector: 'div', waitMs: 8000, timeoutMs: 10000 });
+    assert.ok(page?.html.includes('<div>sample</div>'));
+  } finally {
+    if (saved === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = saved;
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
 });
