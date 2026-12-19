@@ -37,6 +37,7 @@ just build
 
 ## 文档索引
 
+- [资源仓、影视仓与刷流规划（提案）](docs/library-sites-and-swipe.md)
 - [架构与数据模型](docs/architecture.md)
 - [用户指南](docs/user-guide.md)
 - [参考项目与取舍](docs/references.md)
