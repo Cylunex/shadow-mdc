@@ -46,10 +46,17 @@ def mdc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]
         yield client
 
 
+@pytest.mark.parametrize("routed", [False, True])
 def test_plugin_example_through_browser_proxy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mdc: TestClient
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mdc: TestClient, routed: bool
 ) -> None:
     install(tmp_path, **{"sample.cms": EXAMPLE.read_text()})
+    proxy = "http://proxy.example.com:8080"
+    app.state.runtime.swipe.plugins.settings.proxy_url = proxy
+    config = tmp_path / "playback-sites.local.json"
+    direct = config.read_text()
+    if routed:
+        config.write_text(json.dumps({**json.loads(direct), "swipe_proxy_sites": ["sample.cms"]}))
     path = BASE
     calls: list[httpx.URL] = []
     drift = False
@@ -57,6 +64,7 @@ def test_plugin_example_through_browser_proxy(
     @asynccontextmanager
     async def upstream(url: str, **options: object) -> AsyncIterator[tuple[httpx.URL, httpx.Response]]:
         assert options["allowed_hosts"] == {"example.com", "cdn.example.com"}
+        assert options["proxy"] == (httpx.URL(proxy) if routed else None)
         target = httpx.URL(url)
         calls.append(target)
         if target.path == "/catalog":
@@ -121,9 +129,26 @@ def test_plugin_example_through_browser_proxy(
     assert mdc.post(path + "/resolve", json={"ticket": "unknown", "site": card["site"]}).status_code == 404
     drift = True
     assert mdc.post(path + "/feed", json={}).status_code == 502
+    if routed:
+        config.write_text(direct)
+        assert mdc.get(quality["url"]).status_code == 404
+        assert mdc.post(path + "/resolve", json=play).status_code == 404
     install(tmp_path)
     assert mdc.get(quality["url"]).status_code == 404
     assert mdc.post(path + "/resolve", json=play).status_code == 404
+
+
+def test_plugin_proxy_misconfiguration_is_isolated(tmp_path: Path, mdc: TestClient) -> None:
+    install(tmp_path, **{"sample.cms": EXAMPLE.read_text(), "fixture": PLUGIN})
+    config = tmp_path / "playback-sites.local.json"
+    entries = json.loads(config.read_text())
+    config.write_text(json.dumps({**entries, "swipe_proxy_sites": ["sample.cms"]}))
+    app.state.runtime.swipe.plugins.settings.proxy_url = "http://user:password@proxy.example.com"
+    directory = mdc.get(BASE + "/sites").json()
+    assert [site["id"] for site in directory["sites"]] == ["hpp:fixture"]
+    assert directory["unavailable"] == 1
+    config.write_text(json.dumps({**entries, "swipe_proxy_sites": "sample.cms"}))
+    assert mdc.get(BASE + "/sites").json()["sites"] == []
 
 
 PLUGIN = """

@@ -13,9 +13,10 @@ from typing import Annotated, Literal
 from urllib.parse import urlencode
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationInfo, field_validator
 
 from ..tvbox_http import TvBoxError, http_url, open_remote
+from ..tvbox_proxy import connect_proxy
 
 PluginId = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")]
 Identifier = Annotated[str, Field(min_length=1, max_length=256)]
@@ -38,6 +39,17 @@ class Registration(BaseModel):
     endpoint: str | None = None
     settings: dict[Identifier, str | int | bool | float] = Field(default_factory=dict, max_length=64)
 
+    _proxy: httpx.URL | None = PrivateAttr(default=None)
+
+    def routed(self, server_proxy: str | None) -> "Registration":
+        route = self.model_copy()
+        route._proxy = connect_proxy(server_proxy)
+        return route
+
+    @property
+    def proxy(self) -> httpx.URL | None:
+        return self._proxy
+
     @field_validator("hosts", "media_hosts")
     @classmethod
     def validate_hosts(cls, values: frozenset[str], info: ValidationInfo) -> frozenset[str]:
@@ -53,6 +65,7 @@ class Registration(BaseModel):
         return hash(
             (
                 self.id,
+                self._proxy,
                 self.hosts,
                 self.media_hosts,
                 self.read_post_urls,
@@ -221,6 +234,7 @@ async def read_resource(config: Registration, request: Fetch) -> ResourceRespons
         allow_http=False,
         method=request.method,
         content=content,
+        proxy=config.proxy,
         headers=headers,
         allowed_hosts=config.playback_hosts if probe else config.hosts,
     ) as (final, response):

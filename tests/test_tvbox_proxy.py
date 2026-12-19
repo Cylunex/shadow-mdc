@@ -1,12 +1,40 @@
 import asyncio
+from collections.abc import AsyncIterable
 from pathlib import Path
 
+import httpcore
 import httpx
 import pytest
 
 from shadow_mdc.services import tvbox_http
 from shadow_mdc.services.tvbox import tvbox_proxy_routes
 from shadow_mdc.services.tvbox_http import TvBoxError
+
+
+async def test_https_proxy_forwards_query_body_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    traffic: list[tuple[bytes, bytes]] = []
+
+    async def address(url: httpx.URL) -> str:
+        return "93.184.216.34"
+
+    async def send(connection: httpcore.AsyncHTTPConnection, req: httpcore.Request) -> httpcore.Response:
+        assert req.url.host == b"93.184.216.34"
+        assert req.extensions["sni_hostname"] == "example.com"
+        assert isinstance(req.stream, AsyncIterable)
+        traffic.append((req.method, b"".join([chunk async for chunk in req.stream])))
+        if req.method == b"POST":
+            return httpcore.Response(303, headers={"Location": "/result"})
+        return httpcore.Response(200, content=b"done")
+
+    monkeypatch.setattr(tvbox_http, "_public_address", address)
+    monkeypatch.setattr(httpcore.AsyncHTTPConnection, "handle_async_request", send)
+    proxy = httpx.URL("http://proxy.example.com:8080")
+    async with tvbox_http.open_remote(
+        "https://example.com/query", allow_http=False, method="POST", content=b"q=one",
+        allowed_hosts=frozenset({"example.com"}), proxy=proxy,
+    ) as (url, response):
+        assert url.path == "/result" and await response.aread() == b"done"
+    assert traffic == [(b"POST", b"q=one"), (b"GET", b"")]
 
 
 async def test_proxy_connects_to_pinned_ip_and_preserves_origin_headers(

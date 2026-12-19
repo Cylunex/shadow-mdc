@@ -22,6 +22,7 @@ from ..db.models import TvBoxPack, TvBoxRevision, TvBoxSite, utc_now
 from ..db.repository import Database
 from .playback import type_name_banned
 from .tvbox_http import TvBoxError, download, http_url, playback_mime
+from .tvbox_proxy import connect_proxy
 from .tvbox_relay import FORMAT as RELAY_TRANSFER_FORMAT
 from .tvbox_relay import RelayTransfer, archive_transfer, prepare_transfer, relay_config
 from .tvbox_stream import BrowserStreams
@@ -408,12 +409,7 @@ def tvbox_proxy_routes(path: Path, proxy_url: str | None) -> dict[str, httpx.URL
         selection = ProxySelection.model_validate_json(content)
         if not selection.site_ids:
             return {}
-        proxy = httpx.URL(proxy_url or "")
-        if (
-            proxy.scheme != "http" or not proxy.host or proxy.userinfo or proxy.path not in ("", "/")
-            or proxy.query or proxy.fragment
-        ):
-            raise ValueError("TVBox 需要可用的 HTTP CONNECT 代理")
+        proxy = connect_proxy(proxy_url)
     except (httpx.InvalidURL, ValueError):
         raise ValueError("TVBox 代理站点配置无效") from None
     return dict.fromkeys(selection.site_ids, proxy)

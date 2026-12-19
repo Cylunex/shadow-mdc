@@ -10,6 +10,17 @@ import httpcore
 import httpx
 
 
+def connect_proxy(value: str | None) -> httpx.URL:
+    """Only accept a server-side HTTP CONNECT endpoint without credentials or path."""
+    proxy = httpx.URL(value or "")
+    if (
+        proxy.scheme != "http" or not proxy.host or proxy.userinfo or proxy.path not in ("", "/")
+        or proxy.query or proxy.fragment
+    ):
+        raise ValueError("需要可用的 HTTP CONNECT 代理")
+    return proxy
+
+
 class ConnectBackend(httpcore.AnyIOBackend):
     def __init__(self, proxy: httpx.URL) -> None:
         self.proxy = proxy
@@ -77,6 +88,7 @@ async def open_proxy(proxy: httpx.URL, request: httpx.Request) -> AsyncIterator[
             request.method.encode("ascii"),
             httpcore.URL(scheme=url.raw_scheme, host=url.raw_host, port=url.port, target=url.raw_path),
             headers=request.headers.raw,
+            content=request.content,
             extensions=request.extensions,
         ))
         try:

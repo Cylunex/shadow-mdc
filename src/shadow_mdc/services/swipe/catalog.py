@@ -14,7 +14,7 @@ from time import time
 from typing import Literal
 
 import httpx
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from ...config import Settings
 from ..playback import type_name_banned
@@ -140,11 +140,17 @@ def _digest(*parts: str) -> str:
     return sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
 
 
+_PROXY_SITES = TypeAdapter(frozenset[PluginId])
+
+
 def _registrations(settings: Settings) -> tuple[list[Registration], int]:
     path = settings.playback_sites_path or settings.data_dir / "playback-sites.local.json"
     try:
         content = json.loads(path.read_text(encoding="utf-8-sig"))
-        entries = content.get("swipe_plugins", []) if isinstance(content, dict) else None
+        if not isinstance(content, dict):
+            return [], 1
+        entries = content.get("swipe_plugins", [])
+        proxy_sites = _PROXY_SITES.validate_python(content.get("swipe_proxy_sites", []))
     except FileNotFoundError:
         return [], 0
     except (ValueError, OSError, RecursionError):
@@ -157,6 +163,8 @@ def _registrations(settings: Settings) -> tuple[list[Registration], int]:
     for raw in entries[:100]:
         try:
             config = Registration.model_validate(raw)
+            if config.id in proxy_sites:
+                config = config.routed(settings.proxy_url)
             if config.endpoint:
                 config.address(config.endpoint)
             for url in config.read_post_urls:
@@ -184,7 +192,7 @@ def _module(settings: Settings, config: Registration) -> Module:
 def _read(config: Registration, path: Path, mtime: int, ctime: int) -> Module:
     source = path.read_text(encoding="utf-8-sig")
     revision = _digest(
-        config.id, str(config.allow_mature), config.endpoint or "", source,
+        config.id, str(config.allow_mature), config.endpoint or "", source, str(config.proxy or ""),
         json.dumps(config.settings, sort_keys=True), json.dumps(sorted(config.hosts)),
         json.dumps(sorted(config.media_hosts)), json.dumps(sorted(config.read_post_urls)),
     )
@@ -467,6 +475,7 @@ class PluginCatalog:
                         stream.safe_headers(),
                         allow_http=False,
                         prefix=f"{prefix}/stream/{module.revision}",
+                        proxy=module.config.proxy,
                         allowed_hosts=module.config.playback_hosts,
                     ),
                 )

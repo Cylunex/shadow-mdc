@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "swipe_proxy_sites": [],
   "swipe_plugins": [
     {
       "id": "sample.cms",

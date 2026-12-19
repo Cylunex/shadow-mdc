@@ -66,7 +66,7 @@ async def open_remote(
     timeout: float = 4,
     allowed_hosts: frozenset[str] | None = None,
 ) -> AsyncIterator[tuple[httpx.URL, httpx.Response]]:
-    if content is not None and (proxy is not None or method != "POST"):
+    if content is not None and (allow_http or method != "POST"):
         raise TvBoxError("不支持此请求正文")
     async with httpx.AsyncClient(
         trust_env=False,
