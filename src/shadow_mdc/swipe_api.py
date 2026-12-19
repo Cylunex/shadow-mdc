@@ -1,0 +1,123 @@
+"""First-party swipe plugin endpoints. Registered before the legacy tube proxy."""
+
+import asyncio
+from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, Any
+
+import httpx
+from fastapi import APIRouter, HTTPException, Request, Response
+
+from .services.swipe.catalog import Category, Resolved
+from .services.swipe.feed import FeedPage, FeedRequest, ResolveRequest, SourceId, Sources
+from .services.tvbox_http import TvBoxError
+
+if TYPE_CHECKING:
+    from .api import Runtime
+
+
+@asynccontextmanager
+async def _errors() -> AsyncIterator[None]:
+    try:
+        yield
+    except LookupError as exc:
+        raise HTTPException(404, "站点或卡片已失效。请重新加载") from exc
+    except TvBoxError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except (OSError, TimeoutError, ValueError, httpx.HTTPError, httpx.InvalidURL) as exc:
+        raise HTTPException(502, "站点暂时不可用或返回格式已变化") from exc
+
+
+async def _run[T](request: Request, operation: Coroutine[Any, Any, T]) -> T:
+    # Cancel the child and any current GET if the user has already swiped away.
+    task = asyncio.create_task(operation)
+    try:
+        async with _errors():
+            while not task.done():
+                await asyncio.wait({task}, timeout=0.25)
+                if not task.done() and await request.is_disconnected():
+                    raise HTTPException(499, "请求已取消")
+            return await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+def build_swipe_router(runtime: Callable[[Request], "Runtime"], *, mobile: bool) -> APIRouter:
+    prefix = "/api/media/v1/swipe" if mobile else "/api/swipe/v1"
+    router = APIRouter(prefix="/swipe" if mobile else prefix, tags=["swipe"])
+
+    @router.get("/sites")
+    async def sites(request: Request) -> Sources:
+        rt = runtime(request)
+        return await _run(request, rt.swipe.directory(request.app.state.swipe_http, rt.tvbox))
+
+    @router.get("/categories")
+    async def categories(site: SourceId, request: Request) -> list[Category]:
+        rt = runtime(request)
+        return await _run(request, rt.swipe.categories(request.app.state.swipe_http, rt.tvbox, site))
+
+    @router.post("/feed")
+    async def page(params: FeedRequest, request: Request, response: Response) -> FeedPage:
+        response.headers["Cache-Control"] = "private, no-store"
+        rt = runtime(request)
+        return await _run(request, rt.swipe.feed(request.app.state.swipe_http, rt.tvbox, params, prefix))
+
+    @router.post("/resolve")
+    async def resolve(params: ResolveRequest, request: Request, response: Response) -> Resolved:
+        response.headers["Cache-Control"] = "private, no-store"
+        rt = runtime(request)
+        return await _run(request, rt.swipe.resolve(request.app.state.swipe_http, rt.tvbox, params, prefix))
+
+    @router.get("/tvbox/sites/{site_id}/items/{item_id}/image")
+    async def tvbox_image(site_id: str, item_id: str, request: Request) -> Response:
+        service = runtime(request).tvbox
+        async with _errors():
+            if not any(s.id == site_id for s in await asyncio.to_thread(service.sites)):
+                raise LookupError
+            data, mime = await service.image(site_id, item_id)
+        return Response(data, media_type=mime, headers={"Cache-Control": "private, max-age=300"})
+
+    @router.get("/tvbox/stream/{key}/{resource}")
+    async def tvbox_stream(key: str, resource: str, request: Request) -> Response:
+        service = runtime(request).tvbox
+        async with _errors():
+            session = service.browser_streams.lookup(key, prefix + "/tvbox/stream")
+            service.check_stream_site(session.site_id)
+            return await service.browser_streams.response(session, resource, request.headers.get("range"))
+
+    @router.get("/poster/{ticket}")
+    async def poster(ticket: str, request: Request) -> Response:
+        tube = runtime(request).swipe.tube
+        return await _run(request, tube.poster(request.app.state.swipe_http, ticket))
+
+    @router.get("/tube/{key}/{resource}")
+    async def tube_stream(key: str, resource: str, request: Request) -> Response:
+        tube = runtime(request).swipe.tube
+        async with _errors():
+            return await tube.stream(
+                request.app.state.swipe_http, prefix, key, resource, request.headers.get("range")
+            )
+
+    @router.get("/plugins/{site_id}/cover/{ticket}")
+    async def cover(site_id: str, ticket: str, request: Request) -> Response:
+        data, mime = await _run(request, runtime(request).swipe.plugins.cover(site_id, ticket))
+        return Response(
+            data,
+            media_type=mime,
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "private, max-age=180",
+            },
+        )
+
+    @router.get("/plugins/stream/{revision}/{key}/{resource}")
+    async def stream(revision: str, key: str, resource: str, request: Request) -> Response:
+        service = runtime(request).swipe.plugins
+        async with _errors():
+            session = service.streams.lookup(key, f"{prefix}/plugins/stream/{revision}")
+            await service.check_revision(session.site_id, revision)
+            return await service.streams.response(session, resource, request.headers.get("range"))
+
+    return router

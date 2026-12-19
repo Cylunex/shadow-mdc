@@ -1434,11 +1434,15 @@ a.javranking-badge:hover { border-color: #6ec8b8; color: #fff; }
   background: #050708;
   overscroll-behavior-y: contain;
 }
-.swipe-feed--loading,
-.swipe-feed--empty {
+.swipe-feed--loading, .swipe-feed--empty {
   align-items: center;
-  justify-content: center;
-  padding: 48px 24px;
+  gap: 14px;
+  color: var(--muted);
+}
+.swipe-feed--empty > p, .swipe-feed--loading > p, .swipe-wait {
+  text-align: center;
+  padding-inline: 20px;
+  margin-top: min(22vh, 160px);
   color: var(--muted);
 }
 .swipe-feed-toolbar {
@@ -1447,13 +1451,25 @@ a.javranking-badge:hover { border-color: #6ec8b8; color: #fff; }
   z-index: 5;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 14px;
-  background: linear-gradient(180deg, rgba(8, 11, 13, 0.92), rgba(8, 11, 13, 0.55) 70%, transparent);
-  pointer-events: none;
+  width: 100%;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px var(--gutter, 16px);
+  background: #101115;
+  border-bottom: 1px solid #ffffff12;
 }
-.swipe-feed-toolbar > * { pointer-events: auto; }
+.swipe-feed-toolbar > button { padding: 7px 11px; font-size: 13px; min-height: 34px; }
+.swipe-feed-toolbar > button svg { vertical-align: middle; }
+.swipe-feed-toolbar .swipe-choose { display: inline-flex; align-items: center; gap: 5px; }
+.swipe-feed-toolbar .swipe-continuous { margin-left: auto; }
+.swipe-feed-toolbar button[aria-pressed="true"],
+.swipe-source-sheet button[aria-pressed="true"] {
+  color: var(--accent); border-color: #6ce8c470; background: var(--accent-soft);
+}
+.swipe-warning { font-size: 12px; color: #f1c283; }
+.swipe-card-info { display: flex; gap: 12px; align-items: center; font-size: 13px; color: #c5d2d7; }
+.swipe-card-info select { max-width: min(64vw, 320px); padding: 6px; background: #12161be0; }
+.swipe-card-info span:empty { display: none; }
 .swipe-feed-filters { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .swipe-feed-filters button { min-width: 52px; padding: 4px 10px; font-size: 12px; }
 .swipe-feed-hint {
@@ -1474,7 +1490,7 @@ a.javranking-badge:hover { border-color: #6ec8b8; color: #fff; }
   scroll-snap-align: start;
   scroll-snap-stop: always;
   height: 100%;
-  min-height: 360px;
+  min-height: 0;
   position: relative;
 }
 .swipe-card-stage {
@@ -1561,19 +1577,46 @@ a.javranking-badge:hover { border-color: #6ec8b8; color: #fff; }
 @media (prefers-reduced-motion: reduce) {
   .swipe-feed-scroller { scroll-behavior: auto; }
 }
-.swipe-feed-sites {
-  display: flex;
-  flex-wrap: nowrap;
-  gap: 6px;
-  max-width: min(720px, 70vw);
-  overflow-x: auto;
-  padding-bottom: 2px;
+.swipe-source-sheet {
+  width: min(620px, 96vw); max-height: 88dvh; padding: 0; border: 1px solid var(--line);
+  border-radius: 20px; color: inherit; background: var(--panel); box-shadow: var(--card-shadow);
 }
-.swipe-feed-sites button {
-  flex: 0 0 auto;
-  white-space: nowrap;
-  font-size: 12px;
-  padding: 4px 10px;
+.swipe-source-sheet::backdrop { background: #020407b8; backdrop-filter: blur(5px); }
+.swipe-source-sheet form {
+  display: flex; flex-direction: column; padding: 20px; gap: 12px;
+  max-height: 87dvh; min-height: min(62dvh, 490px);
+}
+.swipe-source-sheet :is(header, footer, h3, .swipe-source-tools, .swipe-source-input, .swipe-source-category) {
+  display: flex; align-items: center; gap: 10px; flex: none;
+}
+.swipe-source-sheet h2 { flex: 1; margin: 0; font-size: 20px; }
+.swipe-source-sheet header .ghost { padding: 8px; line-height: 1; }
+.swipe-source-sheet .ghost { font-size: 13px; padding: 9px 12px; }
+.swipe-source-sheet input, .swipe-source-sheet select, .swipe-source-input {
+  min-width: 0; flex: 1; border: 1px solid var(--line); background: #101216; color: inherit;
+  font-size: 14px; padding: 10px 12px; border-radius: 10px;
+}
+.swipe-source-sheet .swipe-source-input { flex: none; padding: 0 12px; color: var(--muted); }
+.swipe-source-sheet .swipe-source-input input { border: 0; padding: 12px 0; color: #edf5f5; }
+.swipe-source-input:focus-within { border-color: var(--accent); }
+.swipe-source-sheet h3 { margin: 0 0 10px; font-size: 14px; }
+.swipe-source-sheet h3 button { margin-left: auto; border: 0; padding: 6px; color: var(--accent); }
+.swipe-source-groups { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.swipe-source-groups a { color: var(--accent); text-underline-offset: 3px; }
+.swipe-source-groups section + section { margin-top: 18px; }
+.swipe-source-sheet :is(p, span) { color: var(--muted); font-size: 13px; font-weight: 400; }
+.swipe-source-grid { display: grid; gap: 7px; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); }
+.swipe-source-grid button { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.swipe-source-sheet footer {
+  border-top: 1px solid var(--line); padding-top: 14px; justify-content: space-between;
+}
+.swipe-source-sheet footer button { flex: none; font-size: 14px; }
+@media (max-width: 720px) {
+  .swipe-feed-toolbar { gap: 5px; padding: 7px 9px; }
+  .swipe-feed-hint { display: none; }
+  .swipe-feed-toolbar > button, .swipe-feed-filters button { min-width: 0; padding: 6px 8px; font-size: 12px; }
+  .swipe-source-sheet form { padding: 14px; gap: 10px; }
+  .swipe-source-grid { grid-template-columns: repeat(auto-fill, minmax(94px, 1fr)); }
 }
 
 /* In-app player (shared by swipe + work detail) */
@@ -1679,13 +1722,26 @@ a.javranking-badge:hover { border-color: #6ec8b8; color: #fff; }
 .in-app-player--embedded .in-app-player-sources {
   position: absolute;
   left: 12px;
-  right: 12px;
-  bottom: 72px;
+  top: 12px;
+  right: 122px;
+  bottom: auto;
   z-index: 4;
+  flex-wrap: nowrap; overflow-x: auto; width: fit-content; max-width: calc(100% - 150px);
   background: rgba(0,0,0,.45);
   border: 0;
   border-radius: 10px;
   padding: 8px;
+}
+.in-app-player--embedded .in-app-player-sources button { flex: none; white-space: nowrap; }
+.swipe-card-hud { pointer-events: none; }
+.swipe-card-hud :is(button, select) { pointer-events: auto; }
+.swipe-card-stage:has(video) .swipe-card-gradient {
+  z-index: 2; background: linear-gradient(transparent 70%, #000b);
+}
+.swipe-resume {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  display: grid; place-items: center; width: 64px; height: 64px; border-radius: 50%;
+  color: #fff; background: #101115b0; border: 1px solid #ffffff50;
 }
 .in-app-player-mute {
   position: absolute;

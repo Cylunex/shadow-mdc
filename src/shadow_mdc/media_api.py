@@ -35,6 +35,8 @@ from .services.playback import (
     resolve_play,
 )
 from .services.scanner import MEDIA_EXTENSIONS
+from .services.swipe.feed import ClientSession
+from .swipe_api import build_swipe_router
 from .tvbox_api import build_tvbox_router
 
 if TYPE_CHECKING:
@@ -122,14 +124,34 @@ def _emby_page(payload: object) -> EmbyPage:
 def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
     """Build routes without importing the application singleton."""
 
-    def authorize(request: Request, authorization: Annotated[str | None, Header()] = None) -> None:
+    def configured_token(request: Request) -> str:
         token = runtime(request).media_server_store.load().media_client_token
         if not token:
             raise HTTPException(503, "mobile access is not configured")
-        if not secrets.compare_digest((authorization or "").encode(), f"Bearer {token}".encode()):
+        return token
+
+    def verify(token: str, authorization: str) -> str:
+        if not secrets.compare_digest(authorization.encode(), f"Bearer {token}".encode()):
             raise HTTPException(401, "invalid mobile token")
+        return token
+
+    def authorize(request: Request, authorization: Annotated[str | None, Header()] = None) -> str:
+        return verify(configured_token(request), authorization or "")
+
+    async def authorize_swipe(request: Request, authorization: Annotated[str | None, Header()] = None) -> str:
+        token = await run_in_threadpool(configured_token, request)
+        if runtime(request).swipe.authenticated(token, authorization or ""):
+            return token
+        return verify(token, authorization or "")
 
     router = APIRouter(prefix="/api/media/v1", dependencies=[Depends(authorize)])
+
+    @router.post("/swipe/session")
+    async def login(
+        request: Request, response: Response, owner: str = Depends(authorize)
+    ) -> ClientSession:
+        response.headers["Cache-Control"] = "no-store"
+        return runtime(request).swipe.login(owner)
 
     def card(work: Work, explicit_year: int | None, *, detail: bool = False) -> MediaCard:
         return MediaCard(
@@ -147,7 +169,7 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             "browse", "search", "detail", "emby", "binding", "catalog", "playback_plan",
             "people_v2", "people_cards_paged", "playlists", "organizations", "media_mime",
             "tvbox_v1", "tvbox_groups", "tvbox_stream", "work_filters", "work_subtitles",
-            "playlist_pages_v1",
+            "playlist_pages_v1", "swipe_v1",
         ]}
 
     @router.get("/works", response_model=MediaPage)
@@ -405,4 +427,15 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
 
     router.include_router(build_catalog_router(runtime, prefix="/catalog"))
     router.include_router(build_tvbox_router(runtime, management=False))
-    return router
+    # Temporary plugin sessions are accepted only by this separate set of routes.
+    swipe = build_swipe_router(runtime, mobile=True)
+
+    @swipe.delete("/session")
+    async def logout(request: Request, owner: str = Depends(authorize_swipe)) -> Response:
+        runtime(request).swipe.logout(owner, request.headers.get("authorization", ""))
+        return Response(status_code=204)
+
+    combined = APIRouter()
+    combined.include_router(router)
+    combined.include_router(swipe, prefix="/api/media/v1", dependencies=[Depends(authorize_swipe)])
+    return combined

@@ -165,8 +165,10 @@ describe("shared resource queries through the real API transport", () => {
 
   it("does not invalidate the library for read-only POST playback resolution", async () => {
     queryClient.setQueryData(queryKeys.works, []);
-    fetchMock.mockResolvedValue(json({ url: "https://example.com/fixture.mp4" }));
-    await api.swipeResolve({ site: "fixture", id: "fixture" });
+    fetchMock.mockResolvedValue(json({
+      qualities: [], episodes: [], expiresAt: null, chosen: { id: "main", title: "正片" },
+    }));
+    await api.swipeResolve({ site: "tube:fixture", ticket: "fixture", reason: "play" });
     expect(queryClient.getQueryState(queryKeys.works)?.isInvalidated).toBe(false);
   });
 });

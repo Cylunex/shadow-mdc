@@ -63,6 +63,7 @@ async def open_remote(
     proxy: httpx.URL | None = None,
     method: str = "GET",
     timeout: float = 4,
+    allowed_hosts: frozenset[str] | None = None,
 ) -> AsyncIterator[tuple[httpx.URL, httpx.Response]]:
     async with httpx.AsyncClient(
         trust_env=False,
@@ -71,6 +72,8 @@ async def open_remote(
     ) as client:
         url = http_url(value, allow_http=allow_http)
         for _ in range(4):
+            if allowed_hosts is not None and (url.host not in allowed_hosts or url.port is not None):
+                raise TvBoxError("请求超出来源允许的范围")
             async with AsyncExitStack() as stack:
                 async with asyncio.timeout(7):
                     ip = await _public_address(url)

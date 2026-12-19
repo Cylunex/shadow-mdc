@@ -405,6 +405,7 @@ from .services.subscription_watch import (
 )
 from .services.subscriptions import ActorSubscription, initialize_subscription_cursor
 from .services.subtitle_backfill import BackfillStatus, SubtitleBackfillJob
+from .services.swipe.feed import SwipeHub
 from .services.tag_dictionary import TagDictionaryStore
 from .services.task_events import TaskEventHub
 from .services.translation import (
@@ -426,6 +427,7 @@ from .services.x_handle import (
 )
 from .skill_api import build_skill_router
 from .skill_operations import build_operator_router
+from .swipe_api import build_swipe_router
 from .tag_dictionary_api import build_tag_dictionary_router
 from .tags import (
     display_chips,
@@ -463,6 +465,7 @@ class Runtime:
     strm_relay: StrmRelay
     subtitle_backfill: SubtitleBackfillJob
     tvbox: TvBoxService
+    swipe: SwipeHub
     tvbox_publishing: TvBoxPublishing
     rescrape_quota: RescrapeQuota | None = None
     library_workers: dict[str, asyncio.Task[None]] = field(default_factory=dict)
@@ -696,6 +699,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             database=database,
             fetcher_factory=settings.subtitlecat_fetcher,
         ),
+        swipe=SwipeHub(settings),
         tvbox=TvBoxService(
             database,
             proxy_routes=tvbox_proxy_routes(settings.data_dir / "tvbox-proxy.local.json", settings.proxy_url),
@@ -6385,6 +6389,7 @@ app.include_router(build_skill_router(runtime))
 app.include_router(build_operator_router(runtime))
 app.include_router(_intake_router)
 app.include_router(_intake_core_router)
+app.include_router(build_swipe_router(runtime, mobile=False))
 app.include_router(create_swipe_proxy_router(Settings()))
 
 source_web_dist = Path(__file__).resolve().parents[2] / "web" / "dist"

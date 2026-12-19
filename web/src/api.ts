@@ -164,6 +164,10 @@ export type WorkUpdate = {
   field_locks?: string[];
 };
 
+const swipeEpisode = z.object({
+  id: z.string(), title: z.string(), playlistId: z.string().nullish(), line: z.string().nullish(),
+});
+
 export const api = {
   libraries: (signal?: AbortSignal) => request(librariesSchema, "/api/libraries", { signal }),
   createLibrary: (payload: {
@@ -727,54 +731,33 @@ export const api = {
     ),
   workPlayerUrl: (workId: string) => appUrl(`/api/works/${workId}/player`) ?? `/api/works/${workId}/player`,
 
-  /** Tube swipefeed sidecar (proxied under /api/swipe). */
   swipeFeed: (params: {
-    cursor?: string | number | Record<string, unknown> | null;
-    limit?: number;
-    category?: string;
-    mode?: string;
-    sites?: string[];
-  } = {}, signal?: AbortSignal) => {
-    const q = new URLSearchParams();
-    q.set("mode", params.mode ?? "random");
-    // Sidecar cursors are JSON objects (e.g. {page:1}) or strings; mirror swipefeed-web.
-    if (params.cursor != null && params.cursor !== "") {
-      q.set(
-        "cursor",
-        typeof params.cursor === "string" ? params.cursor : JSON.stringify(params.cursor),
-      );
-    }
-    if (params.limit) q.set("limit", String(params.limit));
-    if (params.category) q.set("category", params.category);
-    if (params.sites?.length) q.set("sites", params.sites.join(","));
-    const qs = q.toString();
-    return request(
-      z.object({
-        items: z.array(z.record(z.string(), z.unknown())),
-        nextCursor: z.union([z.string(), z.number(), z.record(z.string(), z.unknown())]).nullable().optional(),
-        hasMore: z.boolean().optional(),
-        error: z.string().optional(),
-      }).passthrough(),
-      `/api/swipe/feed${qs ? `?${qs}` : ""}`,
-      { signal },
-    );
-  },
-  swipeResolve: (payload: { site: string; id: string; pageUrl?: string }, signal?: AbortSignal) =>
-    request(
-      z
-        .object({
-          url: z.string().optional(),
-          type: z.string().optional(),
-          directUrl: z.string().optional(),
-          qualities: z.array(z.record(z.string(), z.unknown())).optional(),
-          error: z.string().optional(),
-        })
-        .passthrough(),
-      "/api/swipe/resolve",
-      { method: "POST", body: JSON.stringify(payload), signal },
-    ),
-  swipeSites: () =>
-    request(z.array(z.record(z.string(), z.unknown())).or(z.record(z.string(), z.unknown())), "/api/swipe/sites"),
+    sites?: string[]; category?: string; query?: string; cursor?: string | null; limit?: number;
+  }, signal?: AbortSignal) => request(z.object({
+    items: z.array(z.object({
+      site: z.string().min(1), siteName: z.string().optional(), ticket: z.string().min(1),
+      id: z.union([z.string().min(1), z.number()]), title: z.string().optional(),
+      duration: z.union([z.number(), z.string()]).nullish(), views: z.string().nullish(), cover: z.string().nullish(),
+    })), nextCursor: z.string().nullish(),
+    hasMore: z.boolean().optional(), failures: z.array(z.string()).optional(),
+  }), "/api/swipe/v1/feed", { method: "POST", body: JSON.stringify(params), signal }),
+  swipeSites: (signal?: AbortSignal) => request(z.object({
+    sites: z.array(z.object({
+      id: z.string(), name: z.string(), kind: z.enum(["hpp", "tube", "tvbox"]),
+      version: z.string(), capabilities: z.array(z.string()),
+    })),
+    unavailable: z.number(),
+  }), "/api/swipe/v1/sites", { signal }),
+  swipeCategories: (site: string, signal: AbortSignal) => request(
+    z.array(z.object({ id: z.string(), label: z.string() })),
+    `/api/swipe/v1/categories?site=${encodeURIComponent(site)}`, { signal },
+  ),
+  swipeResolve: (params: {
+    site: string; ticket: string; reason: "play" | "preload" | "refresh"; selection?: { id: string; playlistId?: string | null };
+  }, signal?: AbortSignal) => request(z.object({
+    episodes: z.array(swipeEpisode), chosen: swipeEpisode, expiresAt: z.number().nullable(),
+    qualities: z.array(z.object({ label: z.string(), url: z.string(), mime_type: z.string(), source_id: z.string() })),
+  }), "/api/swipe/v1/resolve", { method: "POST", body: JSON.stringify(params), signal }),
   swipeHealth: () =>
     request(
       z.object({

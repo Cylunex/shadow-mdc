@@ -616,7 +616,11 @@ OpenList API：`POST /api/pan/openlist/credentials`、`DELETE /api/pan/openlist/
 
 ## 片库刷流
 
-顶栏「刷流」：外站 tube + 本库竖滑；页内播放（换源不拆播放器）与 `/api/swipe/*` 媒体代理。直达 `/mdc/swipe/`（或 `/?view=swipe`）。同一 OIDC；站点名单仅 NAS local。详见 [swipe.md](swipe.md) 与 [playback.md](playback.md)。
+从顶栏进入「刷流」。在「外站 → 选源」里查找站点，可以混选已启用的刷流站点、本地插件和影视仓。单选可浏览分类，也可以输入关键词后点「搜索并刷」。上下滑动或按 J/K 换片，点画面暂停，点标题下方的菜单切集。「连播」打开时当前视频结束会自动刷到下一张。
+
+也可以在「选源」下载 [HGhub 客户端插件](swipe.md#在-hghub-里刷-mdc)，导入 HGhub 后连接自己的 MDC，按站浏览或混刷。
+
+切到「本库」可按本地、想看筛选。直达 `/mdc/swipe/` 或 `/?view=swipe`。详见[刷流与增加来源](swipe.md)和[播放说明](playback.md)。
 
 ## NAS：deploy 与 ops 备份保留
 

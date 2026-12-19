@@ -78,7 +78,7 @@ Schema 示例（示例域名为 `example.invalid`，**勿提交真实站点**）
 ### 刷流（Swipe）
 
 - 顶栏 **刷流**，或 `/?view=swipe` / `/mdc/swipe/`。
-- **外站** tube（sidecar）与 **本库** 竖滑同一 SPA；详见 [swipe.md](swipe.md)。
+- **外站**支持原刷流站点、HPP 本地插件与影视仓混刷。可随时切换到**本库**。详见 [swipe.md](swipe.md)。
 - 本库：在线播放走同一 `InAppPlayer` + play resolve（`chosen` / `failures` / `probe_ok`）；入库 / 详情仍可用。
 - 与主 UI 同源 OIDC；片源 / tube 站点名单仅 NAS local-config，**勿**提交真实站点。
 

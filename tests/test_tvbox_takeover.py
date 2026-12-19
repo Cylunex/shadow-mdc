@@ -75,6 +75,7 @@ def test_browser_hls_and_range_are_scoped_to_a_resolved_episode(
     async def open_stream(
         url: str, *, allow_http: bool, headers: dict[str, str], proxy: httpx.URL | None = None,
         method: str = "GET", timeout: float = 4,
+        allowed_hosts: frozenset[str] | None = None,
     ) -> AsyncIterator[tuple[httpx.URL, httpx.Response]]:
         assert headers.get("Referer") == "https://example.com/"
         path = urlsplit(url).path
@@ -102,6 +103,14 @@ def test_browser_hls_and_range_are_scoped_to_a_resolved_episode(
     monkeypatch.setattr(tvbox, "download", catalog)
     monkeypatch.setattr(tvbox, "playback_mime", check)
     monkeypatch.setattr(tvbox_stream, "open_remote", open_stream)
+    app.state.runtime.swipe.tube.base = ""
+    swipe = "/api/swipe/v1"
+    request = {"sites": ["tvbox:example"], "category": "1"}
+    card = mdc.post(swipe + "/feed", json=request).raise_for_status().json()["items"][0]
+    play = {"site": card["site"], "ticket": card["ticket"]}
+    selected = mdc.post(swipe + "/resolve", json=play).raise_for_status().json()
+    assert selected["chosen"]["title"] == "第1集"
+    assert selected["qualities"][0]["url"].startswith(swipe + "/tvbox/stream/")
     item = "/api/tvbox/sites/example/items/MQ"
     episode = mdc.get(item).json()["episodes"][0]["id"]
     issued = mdc.post(item + "/watch", json={"episode_id": episode}).json()
@@ -128,8 +137,18 @@ def test_browser_hls_and_range_are_scoped_to_a_resolved_episode(
     assert mdc.get(mobile).status_code == 401
     assert "#EXT-X-STREAM-INF" in mdc.get(mobile, headers=auth).raise_for_status().text
     assert mdc.get(mobile.replace("/api/media/v1/tvbox", "/api/tvbox")).status_code == 404
+    endpoint = "/api/media/v1/swipe"
+    token = mdc.post(endpoint + "/session", headers=auth).raise_for_status().json()["token"]
+    plugin = {"Authorization": f"Bearer {token}"}
+    link = mdc.post(endpoint + "/resolve", headers=plugin, json=play).json()["qualities"][0]["url"]
+    assert link.startswith(endpoint + "/tvbox/stream/")
+    assert "#EXT-X-STREAM-INF" in mdc.get(link, headers=plugin).raise_for_status().text
+    assert mdc.get(mobile, headers=plugin).status_code == 401
     crossed = issued["url"].replace("/api/tvbox", "/api/media/v1/tvbox")
     assert mdc.get(crossed, headers=auth).status_code == 404
+    mdc.patch("/api/tvbox/sites/example", json={"hidden": True})
+    assert mdc.post(swipe + "/resolve", json=play).status_code == 404
+    assert mdc.get(swipe + "/sites").json()["sites"] == []
     mdc.patch("/api/tvbox/sites/example", json={"enabled": False})
     assert mdc.get(issued["url"]).status_code == 404
 

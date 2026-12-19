@@ -17,6 +17,7 @@ dependencies = [
   "uvicorn[standard]>=0.35,<1",
   "redis>=5,<6",
   "curl-cffi>=0.7",
+  "quickjs-ng==0.18.0.2",
 ]
 
 [project.optional-dependencies]

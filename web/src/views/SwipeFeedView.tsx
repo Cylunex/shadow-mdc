@@ -1,7 +1,9 @@
 import { orderedSources } from "../lib/playbackSources";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { api } from "../api";
+import { api, appUrl } from "../api";
+import { Icon } from "../components/Icon";
+import { SwipeSources, initialSwipeFilter } from "./SwipeSources";
 import { appendCatalogItems, queryCatalog, type CatalogPage } from "../lib/catalogQuery";
 import { CoverImage } from "../components/CoverImage";
 import { InAppPlayer, type PlayerSource } from "../components/InAppPlayer";
@@ -32,10 +34,10 @@ type TubeItem = {
   id: string;
   title?: string;
   cover?: string;
-  pageUrl?: string;
+  siteName?: string;
+  ticket: string;
   duration?: string | number;
   views?: string | number;
-  [key: string]: unknown;
 };
 
 function shuffle<T>(items: readonly T[]): T[] {
@@ -66,18 +68,44 @@ function tubeKey(item: TubeItem): string {
   return `${item.site}::${item.id}`;
 }
 
-const TubeCard = memo(function TubeCard({ item, index, sources, resolving, report }: {
-  item: TubeItem;
-  index: number;
-  sources?: PlayerSource[];
-  resolving: boolean;
+type Resolution = Awaited<ReturnType<typeof api.swipeResolve>>;
+type Episode = Resolution["chosen"];
+type Playback = { sources: PlayerSource[]; episodes: Episode[]; chosen: Episode };
+function episodeKey(episode: Episode) {
+  return JSON.stringify([episode.playlistId, episode.id]);
+}
+async function resolveItem(item: TubeItem, signal: AbortSignal, episode?: Episode, reason: "play" | "refresh" | "preload" = "play") {
+  const result = await api.swipeResolve({
+    site: item.site, ticket: item.ticket, reason,
+    selection: episode ? { id: episode.id, playlistId: episode.playlistId ?? null } : undefined,
+  }, signal);
+  const { episodes, chosen } = result;
+  const sources: PlayerSource[] = result.qualities.map(row => ({
+    ...row, kind: "tube", playable_in_app: true, url: appUrl(row.url)!, skip_proxy: true,
+    version_id: episodeKey(chosen),
+  }));
+  return { episodes, chosen, sources, expiresAt: Math.min(result.expiresAt ?? Infinity, Date.now() + RESOLVE_TTL_MS) };
+}
+
+function durationLabel(duration: TubeItem["duration"]) {
+  if (typeof duration !== "number") return duration;
+  return `${Math.floor(duration / 60)}:${String(duration % 60).padStart(2, "0")}`;
+}
+
+const TubeCard = memo(function TubeCard({ item, index, playback, resolving, failed, onSelect, onEnded, onRefresh, onStarted, report }: {
+  item: TubeItem; index: number; playback?: Playback; resolving: boolean; failed: boolean;
+  onSelect?: (episode?: Episode) => void;
+  onEnded?: () => void;
+  onStarted?: () => void;
+  onRefresh?: (source: PlayerSource, signal: AbortSignal) => Promise<PlayerSource | null>;
   report: Props["report"];
 }) {
   return (
     <article className="swipe-card" data-swipe-key={tubeKey(item)} data-index={index}>
       <div className="swipe-card-stage">
-        {sources?.length ? (
-          <InAppPlayer embedded title={item.title} sources={sources} onReport={report} />
+        {playback?.sources.length ? (
+          <InAppPlayer embedded title={item.title} sources={playback.sources} onReport={report}
+            onRefreshSource={onRefresh} onEnded={onEnded} onPlaybackStarted={onStarted} />
         ) : item.cover ? (
           <CoverImage src={item.cover} className="swipe-card-cover" loading={index < 3 ? "eager" : "lazy"} />
         ) : (
@@ -85,50 +113,24 @@ const TubeCard = memo(function TubeCard({ item, index, sources, resolving, repor
         )}
         <div className="swipe-card-gradient" aria-hidden />
         <div className="swipe-card-hud">
-          <div className="swipe-card-code">{item.site}</div>
+          <div className="swipe-card-code">{item.siteName || item.site}</div>
           <h2 className="swipe-card-title">{item.title || item.id}</h2>
-          <p className="swipe-card-meta">
-            {[item.duration, item.views].filter(Boolean).join(" · ")}
-            {resolving ? " · 解析中…" : ""}
-          </p>
+          <div className="swipe-card-info">
+            <span>{[durationLabel(item.duration), item.views, resolving && "解析中…"].filter(Boolean).join(" · ")}</span>
+            {playback && playback.episodes.length > 1 && <select aria-label="线路与分集"
+              value={episodeKey(playback.chosen)} onChange={event => {
+                const next = playback.episodes.find(ep => episodeKey(ep) === event.target.value);
+                if (next) onSelect?.(next);
+              }}>{playback.episodes.map(ep => <option key={episodeKey(ep)} value={episodeKey(ep)}>
+                {[ep.line, ep.title].filter(Boolean).join(" · ")}
+              </option>)}</select>}
+            {failed && <button type="button" className="secondary" onClick={() => onSelect?.()}>重新解析</button>}
+          </div>
         </div>
       </div>
     </article>
   );
 });
-
-function sourcesFromResolve(payload: Record<string, unknown>, pageUrl?: string): PlayerSource[] {
-  const out: PlayerSource[] = [];
-  const qualities = Array.isArray(payload.qualities) ? payload.qualities : [];
-  for (const q of qualities) {
-    if (!q || typeof q !== "object") continue;
-    const row = q as Record<string, unknown>;
-    const url = typeof row.url === "string" ? row.url : typeof row.src === "string" ? row.src : "";
-    if (!url) continue;
-    out.push({
-      kind: "tube",
-      label: String(row.label || row.quality || row.name || `源 ${out.length + 1}`),
-      url,
-      playable_in_app: true,
-      referer: pageUrl || (typeof row.referer === "string" ? row.referer : null),
-      provider: typeof row.provider === "string" ? row.provider : null,
-    });
-  }
-  const direct =
-    (typeof payload.directUrl === "string" && payload.directUrl) ||
-    (typeof payload.url === "string" && payload.url) ||
-    "";
-  if (direct && !out.some((s) => s.url === direct)) {
-    out.unshift({
-      kind: "tube",
-      label: String(payload.type || "默认"),
-      url: direct,
-      playable_in_app: true,
-      referer: pageUrl || null,
-    });
-  }
-  return out;
-}
 
 export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, initialLibrary, onOpenDetail, report }: Props) {
   const [mode, setMode] = useState<Mode>(initialLibrary ? "library" : "tube");
@@ -144,17 +146,26 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
   const [offlineWork, setOfflineWork] = useState<LibraryCard | null>(null);
 
   const [tubeItems, setTubeItems] = useState<TubeItem[]>([]);
-  const [tubeCursor, setTubeCursor] = useState<string | number | Record<string, unknown> | null>(null);
+  const [tubeCursor, setTubeCursor] = useState<string | null>(null);
   const [tubeHasMore, setTubeHasMore] = useState(true);
   const [tubeLoading, setTubeLoading] = useState(false);
   const [tubeReady, setTubeReady] = useState(false);
   const [tubeError, setTubeError] = useState<string | null>(null);
   const [activeTubeKey, setActiveTubeKey] = useState<string | null>(null);
-  const [tubePlayback, setTubePlayback] = useState<{ key: string; sources: PlayerSource[] } | null>(null);
+  const [tubePlayback, setTubePlayback] = useState<(Playback & { key: string }) | null>(null);
   const [tubeResolving, setTubeResolving] = useState(false);
-  const [tubeSites, setTubeSites] = useState<{ id: string; label: string }[]>([]);
-  const [selectedSiteIds, setSelectedSiteIds] = useState<string[]>([]);
-  const resolveCache = useRef<Map<string, { sources: PlayerSource[]; expiresAt: number }>>(new Map());
+  const [failedKey, setFailedKey] = useState("");
+  const [selection, setSelection] = useState<{ episode?: Episode; refresh?: boolean }>();
+  const [options, setOptions] = useState(initialSwipeFilter);
+  const [picker, setPicker] = useState(false);
+  const [continuous, setContinuous] = useState(true);
+  const [started, setStarted] = useState<string>();
+  const preparing = useRef<{
+    key: string; controller: AbortController; result: ReturnType<typeof resolveItem>;
+  } | null>(null);
+  const [advanceFrom, setAdvanceFrom] = useState<string>();
+  const [failures, setFailures] = useState<string[]>([]);
+  const resolveCache = useRef<Map<string, Playback & { expiresAt: number }>>(new Map());
   const libraryRequest = useRef<{ workId: string; controller: AbortController } | null>(null);
   const tubeRequest = useRef<AbortController | null>(null);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -219,7 +230,8 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
   }
   const tubeByKey = useMemo(() => new Map(tubeItems.map(item => [tubeKey(item), item])), [tubeItems]);
   const activeTubeItem = activeTubeKey ? tubeByKey.get(activeTubeKey) : undefined;
-  const tubeSources = tubePlayback?.key === activeTubeKey ? tubePlayback.sources : undefined;
+  const followingItem = activeTubeItem ? tubeItems[tubeItems.indexOf(activeTubeItem) + 1] : undefined;
+  const current = tubePlayback?.key === activeTubeKey ? tubePlayback : undefined;
 
   const stopLibraryPlay = useCallback(() => {
     libraryRequest.current?.controller.abort();
@@ -251,28 +263,14 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
       try {
         const cursor = opts.reset ? null : tubeCursor;
         const res = await api.swipeFeed(
-          { cursor, limit: 12, mode: "random", sites: selectedSiteIds.length ? selectedSiteIds : undefined },
+          { cursor, limit: 12, ...options },
           controller.signal,
         );
         if (controller.signal.aborted) return;
-        const rawItems = Array.isArray(res.items) ? res.items : [];
-        const mapped: TubeItem[] = rawItems
-          .map((row) => {
-            const r = row as Record<string, unknown>;
-            const site = String(r.site || r.plugin || "");
-            const id = String(r.id === 0 ? 0 : r.id || r.videoId || r.vid || "");
-            if (!site || !id) return null;
-            return {
-              site,
-              id,
-              title: typeof r.title === "string" ? r.title : undefined,
-              cover: typeof r.cover === "string" ? r.cover : typeof r.thumb === "string" ? r.thumb : undefined,
-              pageUrl: typeof r.pageUrl === "string" ? r.pageUrl : typeof r.url === "string" ? r.url : undefined,
-              duration: (r.duration as string | number | undefined) ?? undefined,
-              views: (r.views as string | number | undefined) ?? undefined,
-            } as TubeItem;
-          })
-          .filter(Boolean) as TubeItem[];
+        const mapped: TubeItem[] = res.items.map(row => ({
+          ...row, id: String(row.id), cover: row.cover ? appUrl(row.cover) ?? undefined : undefined,
+          duration: row.duration ?? undefined, views: row.views ?? undefined,
+        }));
         setTubeItems((prev) => {
           const next = opts.reset ? [] : prev;
           const seen = new Set(next.map(tubeKey));
@@ -285,14 +283,17 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
         });
         setTubeCursor(res.nextCursor ?? null);
         setTubeHasMore(Boolean(res.hasMore ?? res.nextCursor));
-        if (res.error) setTubeError(String(res.error));
+        setFailures(res.failures ?? []);
+        if (cursor && res.hasMore && (!mapped.length || cursor === res.nextCursor)) {
+          setTubeError("这一批没有新内容");
+        }
         setTubeReady(true);
       } catch (err) {
         if (controller.signal.aborted) return;
         const msg = err instanceof Error ? err.message : String(err);
         setTubeError(msg);
         setTubeReady(true);
-        report(`刷流 feed 失败：${msg}`);
+        report(`刷流加载失败：${msg}`);
       } finally {
         if (tubeRequest.current === controller) {
           tubeRequest.current = null;
@@ -301,7 +302,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
         }
       }
     },
-    [report, tubeCursor, selectedSiteIds],
+    [report, tubeCursor, options],
   );
 
   useEffect(() => {
@@ -311,6 +312,11 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
     setTubeLoading(false);
     if (mode !== "tube") return;
     setTubeReady(false);
+    setSelection(undefined);
+    setAdvanceFrom(undefined);
+    setFailedKey("");
+    setFailures([]);
+    setTubeError(null);
     setTubeItems([]);
     setTubeCursor(null);
     setTubeHasMore(true);
@@ -318,44 +324,13 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
     setTubePlayback(null);
     resolveCache.current.clear();
     return () => {
+      preparing.current?.controller.abort();
+      preparing.current = null;
       tubeRequest.current?.abort();
       tubeRequest.current = null;
     };
-  }, [selectedSiteIds, mode]);
+  }, [options, mode]);
 
-
-  useEffect(() => {
-    if (mode !== "tube") return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const raw = await api.swipeSites();
-        const rows = Array.isArray(raw)
-          ? raw
-          : Array.isArray((raw as { sites?: unknown }).sites)
-            ? (raw as { sites: unknown[] }).sites
-            : [];
-        const mapped = rows
-          .map((row) => {
-            if (!row || typeof row !== "object") return null;
-            const r = row as Record<string, unknown>;
-            const id = String(r.id || "");
-            if (!id || id === "demo") return null;
-            if (r.enabled === false) return null;
-            const label = String(r.displayName || r.name || r.label || id);
-            return { id, label };
-          })
-          .filter(Boolean) as { id: string; label: string }[];
-        if (!cancelled) setTubeSites(mapped);
-      } catch {
-        // Sites picker is optional; feed still works with sidecar defaults.
-        if (!cancelled) setTubeSites([]);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [mode, report]);
 
   useEffect(() => {
     if (mode !== "tube") return;
@@ -374,11 +349,11 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
 
   useEffect(() => {
     const el = scrollerRef.current;
-    if (!el) return;
+    if (!el || picker) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "j" && event.key !== "k") return;
       const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if (target && (target.tagName === "INPUT" || target.tagName === "SELECT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
       event.preventDefault();
       const height = el.clientHeight || window.innerHeight;
       const dir = event.key === "ArrowDown" || event.key === "j" ? 1 : -1;
@@ -386,7 +361,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [mode]);
+  }, [mode, picker, tubeReady, Boolean(page)]);
 
   // IntersectionObserver: active card + prefetch more tube
   useEffect(() => {
@@ -404,7 +379,11 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
         const key = swipeKey || null;
         const index = Number(cardIndex);
         if (mode === "tube") {
-          setActiveTubeKey(key);
+          if (key !== activeTubeKey) {
+            setSelection(undefined);
+            setAdvanceFrom(undefined);
+            setActiveTubeKey(key);
+          }
           if (index >= cards.length - 3 && tubeHasMore && !tubeLoading && !tubeError) {
             void loadTube();
           }
@@ -417,55 +396,87 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
     );
     cards.forEach((c) => io.observe(c));
     return () => io.disconnect();
-  }, [mode, tubeItems, libraryFeed, tubeHasMore, tubeLoading, tubeError, loadTube, orderKey,
+  }, [mode, activeTubeKey, tubeItems, libraryFeed, tubeHasMore, tubeLoading, tubeError, loadTube, orderKey,
     stopLibraryPlay, pagedLibrary, nextPage, pageError, loadLibrary]);
 
-  // Resolve active tube item
+  useEffect(() => {
+    if (!advanceFrom || advanceFrom !== activeTubeKey || picker || mode !== "tube" || !continuous) return;
+    const index = tubeItems.findIndex(item => tubeKey(item) === advanceFrom);
+    if (index >= 0 && index + 1 < tubeItems.length) {
+      scrollerRef.current?.scrollBy({ top: scrollerRef.current.clientHeight, behavior: "smooth" });
+      setAdvanceFrom(undefined);
+    }
+  }, [advanceFrom, activeTubeKey, picker, mode, continuous, tubeItems]);
+
   useEffect(() => {
     if (mode !== "tube" || !activeTubeKey || !activeTubeItem) return;
-    const item = activeTubeItem;
+    const ready = preparing.current;
+    preparing.current = null;
+    setStarted(undefined);
     const cached = resolveCache.current.get(activeTubeKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      setTubePlayback({ key: activeTubeKey, sources: cached.sources });
+    setFailedKey("");
+    if (!selection && cached && cached.expiresAt > Date.now()) {
+      ready?.controller.abort();
+      setTubePlayback({ key: activeTubeKey, ...cached });
       setTubeResolving(false);
       return;
     }
     resolveCache.current.delete(activeTubeKey);
-    const controller = new AbortController();
+    const prepared = !selection && ready?.key === activeTubeKey ? ready : null;
+    if (!prepared) ready?.controller.abort();
+    const controller = prepared?.controller ?? new AbortController();
     setTubeResolving(true);
-    setTubePlayback(null);
-    void (async () => {
-      try {
-        const res = await api.swipeResolve({
-          site: item.site,
-          id: item.id,
-          pageUrl: item.pageUrl,
-        }, controller.signal);
+    if (!selection?.episode) setTubePlayback(null);
+    const load = () => resolveItem(activeTubeItem, controller.signal, selection?.episode,
+      selection?.refresh ? "refresh" : "play");
+    const pending = prepared ? prepared.result.catch(error => {
+      if (controller.signal.aborted) throw error;
+      return load();
+    }).then(result => result.expiresAt > Date.now() ? result : load()) : load();
+    void pending
+      .then(result => {
         if (controller.signal.aborted) return;
-        if (res.error) {
-          report(`${item.title || item.id}: ${res.error}`);
-          return;
+        if (!result.sources.length) throw new Error("没有可播放的线路");
+        resolveCache.current.set(activeTubeKey, result);
+        if (resolveCache.current.size > MAX_RESOLVE_CACHE) {
+          const oldest = resolveCache.current.keys().next().value;
+          if (oldest !== undefined) resolveCache.current.delete(oldest);
         }
-        const sources = sourcesFromResolve(res as Record<string, unknown>, item.pageUrl);
-        if (sources.length) {
-          resolveCache.current.set(activeTubeKey, { sources, expiresAt: Date.now() + RESOLVE_TTL_MS });
-          if (resolveCache.current.size > MAX_RESOLVE_CACHE) {
-            const oldest = resolveCache.current.keys().next().value;
-            if (oldest !== undefined) resolveCache.current.delete(oldest);
-          }
-        }
-        setTubePlayback({ key: activeTubeKey, sources });
-        if (!sources.length) report(`${item.title || item.id}: 无可用直链`);
-      } catch (err) {
-        if (!controller.signal.aborted) report(err instanceof Error ? err.message : String(err));
-      } finally {
+        setTubePlayback({ key: activeTubeKey, ...result });
+      }).catch(error => {
+        if (controller.signal.aborted) return;
+        setFailedKey(activeTubeKey);
+        report(error instanceof Error ? error.message : String(error));
+      }).finally(() => {
         if (!controller.signal.aborted) setTubeResolving(false);
-      }
-    })();
-    return () => {
-      controller.abort();
-    };
-  }, [activeTubeKey, activeTubeItem, mode, report]);
+      });
+    return () => controller.abort();
+  }, [activeTubeKey, activeTubeItem, mode, report, selection]);
+
+  // A completed first frame is the only trigger for warming the next card.
+  // On a forward swipe the resolve effect above takes ownership of this request.
+  useEffect(() => {
+    const key = followingItem && tubeKey(followingItem);
+    const enabled = mode === "tube" && continuous && !picker && started === activeTubeKey && current;
+    const ready = preparing.current;
+    if (ready && (!enabled || ready.key !== key)) {
+      ready.controller.abort();
+      preparing.current = null;
+    }
+    if (!enabled || !key || !followingItem || preparing.current) return;
+    const timer = window.setTimeout(() => {
+      const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+      if (document.hidden || connection?.saveData || navigator.onLine === false) return;
+      if ((resolveCache.current.get(key)?.expiresAt ?? 0) > Date.now()) return;
+      const controller = new AbortController();
+      const result = resolveItem(followingItem, controller.signal, undefined, "preload");
+      preparing.current = { key, controller, result };
+      void result.catch(() => {
+        if (preparing.current?.controller === controller) preparing.current = null;
+      });
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [followingItem, continuous, picker, started, activeTubeKey, current, mode]);
 
   const openLibraryPlay = async (work: LibraryCard) => {
     libraryRequest.current?.controller.abort();
@@ -531,41 +542,23 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
         </>
       ) : (
         <>
+          <button type="button" className="ghost swipe-choose" onClick={() => setPicker(true)}>
+            <Icon name="filter" size={16} />选源{options.sites.length ? ` · ${options.sites.length}` : ""}
+          </button>
           <span className="swipe-feed-hint">
-            外站 tube · 滑到卡片自动解析播放
-            {tubeLoading ? " · 加载中…" : ""}
-            {tubeItems.length ? ` · ${tubeItems.length}` : ""}
+            {options.query || (options.category ? "分类" : options.sites.length ? "已选来源" : "默认混刷")}
+            {tubeLoading ? " · 加载中…" : ` · ${tubeItems.length} 条`}
           </span>
-          {tubeSites.length ? (
-            <div className="swipe-feed-filters swipe-feed-sites" role="group" aria-label="站点筛选">
-              <button
-                type="button"
-                className={selectedSiteIds.length === 0 ? "warm" : "ghost"}
-                onClick={() => setSelectedSiteIds([])}
-              >
-                全部
-              </button>
-              {tubeSites.slice(0, 24).map((site) => {
-                const on = selectedSiteIds.includes(site.id);
-                return (
-                  <button
-                    key={site.id}
-                    type="button"
-                    className={on ? "warm" : "ghost"}
-                    title={site.id}
-                    onClick={() => {
-                      setSelectedSiteIds((prev) => {
-                        if (prev.includes(site.id)) return prev.filter((id) => id !== site.id);
-                        return [...prev, site.id];
-                      });
-                    }}
-                  >
-                    {site.label}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
+          <button type="button" className="ghost swipe-continuous" aria-pressed={continuous}
+            onClick={() => { setAdvanceFrom(undefined); setContinuous(v => !v); }}>连播</button>
+          <button type="button" className="ghost" aria-label="换一批" onClick={() => setOptions({ ...options })}>
+            <Icon name="shuffle" size={17} />
+          </button>
+          {picker && <SwipeSources value={options} onClose={() => setPicker(false)}
+            onApply={next => { setPicker(false); setOptions(next); }} />}
+          {failures.length > 0 && <span className="swipe-warning" title={failures.join("、")}>
+            {failures.length} 站暂不可用
+          </span>}
         </>
       )}
       {mode === "tube" && tubeItems.length > 0 && tubeError && !tubeLoading ? (
@@ -599,9 +592,9 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
     return (
       <section className="swipe-feed swipe-feed--empty" aria-label="外站刷流">
         {toolbar}
-        <p>{tubeError || "外站 feed 为空。检查 sidecar / 站点配置（site-settings，本地-only）。"}</p>
-        <button type="button" className="secondary" onClick={() => { setTubeReady(false); void loadTube({ reset: true }); }}>
-          重试
+        <p>{tubeError || "没有找到影片。试试其他站点或关键词。"}</p>
+        <button type="button" className="secondary" onClick={() => void loadTube({ reset: !tubeHasMore })}>
+          {tubeHasMore && tubeCursor ? "再加载一批" : "重试"}
         </button>
         <button type="button" className="ghost" onClick={() => setMode("library")}>
           改用本库
@@ -613,6 +606,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
   return (
     <section className="swipe-feed" aria-label={mode === "tube" ? "外站刷流" : "本库刷流"}>
       {toolbar}
+      {mode === "tube" && !tubeItems.length && <p className="swipe-wait" role="status">正在加载影片…</p>}
       <div className="swipe-feed-scroller" ref={scrollerRef}>
         {mode === "tube"
           ? tubeItems.map((item, index) => {
@@ -623,7 +617,16 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
                   key={key}
                   item={item}
                   index={index}
-                  sources={active ? tubeSources : undefined}
+                  playback={active ? current : undefined}
+                  failed={active && failedKey === key && !tubeResolving}
+                  onSelect={active ? episode => { setAdvanceFrom(undefined); setSelection({ episode: episode ?? selection?.episode, refresh: !episode }); } : undefined}
+                  onStarted={active ? () => setStarted(key) : undefined}
+                  onEnded={active && continuous ? () => setAdvanceFrom(key) : undefined}
+                  onRefresh={active ? async (source, signal) => {
+                    resolveCache.current.delete(key);
+                    const updated = await resolveItem(item, signal, current?.chosen, "refresh");
+                    return updated.sources.find(candidate => candidate.source_id === source.source_id) ?? null;
+                  } : undefined}
                   resolving={active && tubeResolving}
                   report={report}
                 />

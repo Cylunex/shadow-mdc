@@ -486,7 +486,7 @@ apiRouter.post('/api/resolve', async (req, res) => {
     }
     const src = getSource(site);
     if (!src) return res.status(404).json({ error: 'unknown site' });
-    const cached = getResolveCached(site, id);
+    const cached = req.body.refresh === true ? null : getResolveCached(site, id);
     if (cached) return res.json(cached);
     const card = { site, id, pageUrl: pageUrl || '', title: '', cover: null, duration: null, author: null, aspect: 'unknown' };
     const t0 = Date.now();

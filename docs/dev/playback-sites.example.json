@@ -1,5 +1,14 @@
 {
   "version": 1,
+  "swipe_plugins": [
+    {
+      "id": "sample.cms",
+      "hosts": ["example.com", "cdn.example.com"],
+      "endpoint": "https://example.com/api.php/provide/vod/",
+      "enabled": false,
+      "allow_mature": false
+    }
+  ],
   "external_sites": [
     {
       "label": "ExampleTube",

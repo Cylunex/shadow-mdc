@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, appUrl } from "../api";
+import { Icon } from "./Icon";
 import type { PlaySource } from "../lib/playbackSources";
 import { mostRecentVersion, trackPlaybackProgress } from "./playbackProgress";
 import { useLocalSubtitles } from "./useLocalSubtitles";
@@ -448,6 +449,12 @@ function PlayerSession({
             preload="metadata"
             onEnded={onEnded}
             onPlaying={onPlaybackStarted}
+            onPause={embedded ? () => setStatus(prev => prev === "playing" ? "idle" : prev) : undefined}
+            onClick={embedded ? (event) => {
+              const video = event.currentTarget;
+              if (!video.paused) video.pause();
+              else void video.play().catch(() => onReport?.("无法恢复播放"));
+            } : undefined}
           >
             {subtitles.track}
           </video>
@@ -465,6 +472,12 @@ function PlayerSession({
             ) : null}
           </div>
         ) : null}
+        {embedded && playable.length > 0 && status === "idle" && (
+          <button type="button" className="swipe-resume" aria-label="播放"
+            onClick={() => void videoRef.current?.play().catch(() => onReport?.("无法恢复播放"))}>
+            <Icon name="play" size={28} />
+          </button>
+        )}
         {embedded && playable.length ? (
           <button
             type="button"
