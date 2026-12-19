@@ -7,12 +7,11 @@ import { invalidateCatalogReturn, invalidateWantedReturn } from "./lib/catalogFi
 import { invalidateLibrary, queryClient, queryKeys } from "./query/client";
 import { resources } from "./query/resources";
 import { TaskCenter } from "./components/TaskCenter";
-import { TopNav, type AppView } from "./components/TopNav";
+import { TopNav, pageViews as APP_VIEWS, type AppView, type PageView } from "./components/TopNav";
 import type { Asset, Candidate, LibraryPrefs, TaskRun } from "./model";
-import { Inbox } from "./panels";
+import { Inbox, Libraries } from "./panels";
 import { UnifiedCatalogView, type CatalogFeedStart } from "./views/UnifiedCatalogView";
 import { CategoriesView, categoryWorksHref } from "./views/CategoriesView";
-import type { ChannelCard } from "./api";
 import type { SwipeLibrarySnapshot } from "./views/SwipeFeedView";
 import {
   patchWorksFilters,
@@ -42,17 +41,12 @@ function readActorRefFromUrl(): string | null {
 const WorkDetailView = lazy(() => import("./views/WorkDetailView").then(module => ({ default: module.WorkDetailView })));
 const TvBoxView = lazy(() => import("./views/TvBoxView").then((module) => ({ default: module.TvBoxView })));
 
-const APP_VIEWS: ReadonlySet<string> = new Set([
-  "actors",
-  "works",
-  "categories",
-  "rankings",
-  "swipe",
-  "tvbox",
-  "subscriptions",
-  "tasks",
-  "settings"
-]);
+const FindView = lazy(() => import("./views/FindView").then(module => ({ default: module.FindView })));
+const PanelDialog = lazy(() => import("./views/FindView").then(module => ({ default: module.PanelDialog })));
+const SourceCenter = lazy(() => import("./views/SourceCenter").then(module => ({ default: module.SourceCenter })));
+const StationsView = lazy(() => import("./views/SourceCenter").then(module => ({ default: module.StationsView })));
+const IntakeView = lazy(() => import("./views/CollectionViews").then(module => ({ default: module.IntakeView })));
+const DownloadsView = lazy(() => import("./views/CollectionViews").then(module => ({ default: module.DownloadsView })));
 
 /** Deep link for a top-nav tab (`?view=actors`); detail params win over it. */
 function readViewFromUrl(): AppView | null {
@@ -64,17 +58,20 @@ function readViewFromUrl(): AppView | null {
   }
 }
 
-function writeViewToUrl(view: AppView, mode: "replace" | "push" = "replace"): void {
+function writeViewToUrl(view: AppView, mode: "replace" | "push" = "replace", site?: string, fromDirectory = false): void {
   const url = new URL(window.location.href);
   url.searchParams.delete("work");
   url.searchParams.delete("actor");
+  if (view === "stations" && site) url.searchParams.set("site", site);
+  else url.searchParams.delete("site");
   if (APP_VIEWS.has(view) && view !== "works") url.searchParams.set("view", view);
   else url.searchParams.delete("view");
   const next = `${url.pathname}${url.search}${url.hash}`;
   const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   if (next === current) return;
-  if (mode === "push") window.history.pushState({ view }, "", next);
-  else window.history.replaceState({ view }, "", next);
+  const state = { view, fromDirectory };
+  if (mode === "push") window.history.pushState(state, "", next);
+  else window.history.replaceState(state, "", next);
 }
 
 function writeDetailToUrl(
@@ -128,12 +125,13 @@ const EMPTY_ROWS: never[] = [];
 const EMPTY_PREFS: LibraryPrefs = { want_list: [], actor_tags: {}, subscriptions: [], queue: [] };
 
 
-type DetailReturnView = "works" | "actors" | "actor-detail" | "swipe" | "rankings" | "categories" | "subscriptions";
+type DetailReturnView = "works" | "actors" | "actor-detail" | "swipe" | "rankings" | "categories" | "subscriptions" | "intake" | "downloads" | "search" | "playlists" | "maintenance";
 
 function workReturnView(view: AppView | null, actorRef?: string | null): DetailReturnView {
   if (actorRef || view === "actor-detail") return "actor-detail";
   if (view === "actors" || view === "swipe" || view === "rankings"
-    || view === "categories" || view === "subscriptions") return view;
+    || view === "categories" || view === "subscriptions" || view === "intake" || view === "search"
+    || view === "downloads" || view === "playlists" || view === "maintenance") return view;
   return "works";
 }
 
@@ -145,6 +143,11 @@ const RETURN_LABELS: Record<DetailReturnView, string> = {
   rankings: "← 返回榜单",
   categories: "← 返回分类",
   subscriptions: "← 返回订阅",
+  search: "← 返回查找结果",
+  intake: "← 返回添加资源",
+  downloads: "← 返回离线进度",
+  playlists: "← 返回片单",
+  maintenance: "← 返回资料维护",
 };
 
 function looksLikeErrorMessage(text: string): boolean {
@@ -169,24 +172,26 @@ export function App() {
   const [detailReturnView, setDetailReturnView] = useState<DetailReturnView>(
     workReturnView(initialView, actorCatalog?.ref)
   );
-  const [taskTab, setTaskTab] = useState<"inbox" | "runs">("runs");
+  const [siteId, setSiteId] = useState(() => new URLSearchParams(window.location.search).get("site") ?? undefined);
+  const [workPanel, setWorkPanel] = useState<{ initial: string; alternative?: string }
+    | { work: { id: string; title: string } }>();
+  useEffect(() => { setWorkPanel(undefined); }, [selectedWorkId]);
+  const searchScroll = useRef(0);
   const [catalogFeed, setCatalogFeed] = useState<CatalogFeedStart | null>(null);
   const [catalogFeedReturn, setCatalogFeedReturn] = useState<AppView>("works");
   function startCatalogFeed(state: CatalogFeedStart) {
     setCatalogFeed(state); setCatalogFeedReturn(view); setView("swipe");
   }
-  const [station, setStation] = useState<ChannelCard>();
-  useEffect(() => { if (view !== "tvbox") setStation(undefined); }, [view]);
   const [swipeLibrary, setSwipeLibrary] = useState<SwipeLibrarySnapshot>();
   const [catalogRefresh, setCatalogRefresh] = useState(0);
   const refreshCatalog = useCallback(() => {
     invalidateCatalogReturn();
     setCatalogRefresh(value => value + 1);
   }, []);
-  const showingInbox = view === "tasks" && taskTab === "inbox";
-  const libraryQuery = useQuery({ ...resources.libraries(), enabled: view === "settings" || view === "tasks" }, queryClient);
+  const showingInbox = view === "inbox";
+  const libraryQuery = useQuery({ ...resources.libraries(), enabled: view === "libraries" || showingInbox }, queryClient);
   const nonJavQuery = useQuery({ ...resources.nonJavActors(), enabled: showingInbox }, queryClient);
-  const inboxQuery = useQuery({ ...resources.inbox(), enabled: view === "tasks" }, queryClient);
+  const inboxQuery = useQuery({ ...resources.inbox(), enabled: view === "tasks" || view === "libraries" || showingInbox }, queryClient);
   const tasksQuery = useQuery({ ...resources.tasks(), enabled: view === "tasks" }, queryClient);
   const prefsQuery = useQuery(resources.prefs(), queryClient);
   const libraries = libraryQuery.data ?? EMPTY_ROWS;
@@ -257,7 +262,7 @@ export function App() {
     await queryClient.fetchQuery({ ...resources.nonJavActors(), staleTime: 0 });
   }, [showingInbox, refreshCatalog]);
   const refreshInbox = useCallback(async () => {
-    if (view === "tasks") await queryClient.fetchQuery({ ...resources.inbox(), staleTime: 0 });
+    if (view === "tasks" || view === "inbox" || view === "libraries") await queryClient.fetchQuery({ ...resources.inbox(), staleTime: 0 });
     else await queryClient.invalidateQueries({ queryKey: queryKeys.inbox, refetchType: "none" });
   }, [view]);
   const refreshTasks = useCallback(async () => { await queryClient.fetchQuery(resources.tasks()); }, []);
@@ -278,7 +283,8 @@ export function App() {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
       event.preventDefault();
       const currentSearch = (
-        document.getElementById("shadow-mdc-lookup")
+        Array.from(document.querySelectorAll<HTMLInputElement>(".find-controls input")).filter(node => !node.closest("[hidden]")).at(-1)
+        ?? document.getElementById("shadow-mdc-lookup")
         ?? document.getElementById("shadow-mdc-search")
         ?? document.querySelector<HTMLInputElement>(".discover-search input, .tvbox-search input")
       ) as HTMLInputElement | null;
@@ -363,6 +369,7 @@ export function App() {
   const openWorkDetail = useCallback((workId: string, swipeState?: SwipeLibrarySnapshot) => {
     if (view === "works") setWorksListScroll(window.scrollY);
     if (view !== "work-detail") setDetailReturnView(workReturnView(view));
+    if (view === "search") searchScroll.current = window.scrollY;
     if (view === "swipe") setSwipeLibrary(swipeState);
     setSelectedWorkId(workId);
     setView("work-detail");
@@ -404,7 +411,9 @@ export function App() {
     setView(next);
     writeDetailToUrl({}, "replace");
     writeViewToUrl(next, "replace");
-    if (next === "works") {
+    if (next === "search") {
+      requestAnimationFrame(() => window.scrollTo(0, searchScroll.current));
+    } else if (next === "works") {
       requestAnimationFrame(() => window.scrollTo(0, worksListScroll));
     } else if (next === "actors") {
       requestAnimationFrame(() => window.scrollTo(0, actorsListScroll));
@@ -438,6 +447,7 @@ export function App() {
         setSelectedActorRef(null);
         setCatalogFeed(null);
         const resolved = readViewFromUrl() ?? "works";
+        setSiteId(new URLSearchParams(window.location.search).get("site") ?? undefined);
         setView(resolved);
         if (resolved === "works") {
           requestAnimationFrame(() => window.scrollTo(0, worksListScroll));
@@ -450,8 +460,22 @@ export function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, [worksListScroll, actorsListScroll]);
 
+  const cameFromDirectory = view === "stations" && Boolean(window.history.state?.fromDirectory);
+  function navigate(next: PageView, site?: string) {
+    setSelectedWorkId(null);
+    setSelectedActorRef(null);
+    setCatalogFeed(null);
+    setSiteId(site);
+    setView(next);
+    if (!messageError) setMessageState("");
+    const selectingSite = next === "stations" && Boolean(site);
+    writeViewToUrl(next, selectingSite && view === "stations" ? "replace" : "push", site,
+      selectingSite && (view === "sources" || cameFromDirectory));
+    window.scrollTo(0, 0);
+  }
+
   const badges = {
-    tasks: inbox.length || undefined,
+    inbox: inbox.length || undefined,
     subscriptions: prefs.queue.filter((item) => item.status === "pending").length || undefined
   };
 
@@ -459,15 +483,7 @@ export function App() {
     <div className={view === "swipe" ? "app-shell swipe-mode" : "app-shell"}>
       <TopNav
         view={view}
-        onChange={(next) => {
-          setSelectedWorkId(null);
-          setSelectedActorRef(null);
-          setCatalogFeed(null);
-          setView(next);
-          if (!messageError) setMessageState("");
-          if (next !== "work-detail" && next !== "actor-detail") writeViewToUrl(next, "push");
-          if (next === "tasks" && inbox.length > 0) setTaskTab("inbox");
-        }}
+        onChange={navigate}
         badges={badges}
         status={prefsQuery.isError ? "同步异常" : prefsQuery.isFetching ? "同步中…" : prefsQuery.data ? "已同步" : "连接中…"}
         error={prefsQuery.isError}
@@ -476,7 +492,11 @@ export function App() {
             try {
               refreshCatalog();
               await queryClient.cancelQueries({ queryKey: queryKeys.all });
-              await queryClient.invalidateQueries({ queryKey: queryKeys.all }, { throwOnError: true });
+              await Promise.all([
+                queryClient.invalidateQueries({ queryKey: queryKeys.all }, { throwOnError: true }),
+                queryClient.invalidateQueries({ queryKey: ["tvbox", "channels", "sites"] }, { throwOnError: true }),
+                queryClient.invalidateQueries({ queryKey: ["find", "library"] }, { throwOnError: true }),
+              ]);
               setMessage("已强制刷新", false);
             } catch (error) {
               setMessage(errorMessage(error), true);
@@ -500,8 +520,9 @@ export function App() {
             window.history.go(-window.history.state.categoryReturn.steps);
           }}>← 返回分类目录</a><span aria-hidden="true">/</span><strong>{window.history.state.categoryReturn.label}</strong>
         </div>}
-        {(view === "actors" || view === "works") && (
-          <UnifiedCatalogView key={view} mode={view} refresh={catalogRefresh} onStartFeed={startCatalogFeed} onOpenWork={openWorkDetail} onOpenActor={openActorDetail} />
+        {(view === "actors" || view === "works" || view === "playlists" || view === "maintenance") && (
+          <UnifiedCatalogView key={view} mode={view === "actors" ? "actors" : "works"}
+            workspace={view === "playlists" || view === "maintenance" ? view : undefined} refresh={catalogRefresh} onStartFeed={startCatalogFeed} onOpenWork={openWorkDetail} onOpenActor={openActorDetail} />
         )}
         {view === "categories" && <CategoriesView
           onOpenTag={(id, name) => {
@@ -525,6 +546,8 @@ export function App() {
             busy={busy}
             backLabel={RETURN_LABELS[detailReturnView]}
             onBack={closeWorkDetail}
+            onCollect={title => setWorkPanel({ work: { id: selectedWorkId, title } })}
+            onFindOnline={(initial, alternative) => setWorkPanel({ initial, alternative })}
             onOpenWork={openWorkDetail}
             report={setMessage}
             onToggleWant={async (workId, wanted) => {
@@ -591,11 +614,31 @@ export function App() {
           </Suspense>
         )}
 
-        {view === "tvbox" && (
-          <Suspense fallback={<p className="muted" aria-busy="true">正在打开在线影视…</p>}>
-            <TvBoxView start={station} />
-          </Suspense>
-        )}
+        <Suspense fallback={<p className="muted" role="status">正在打开页面…</p>}>
+          {view === "work-detail" && workPanel && <PanelDialog label="返回作品" close={() => setWorkPanel(undefined)}>
+            {"work" in workPanel ? <IntakeView work={workPanel.work} onOpenWork={openWorkDetail}
+              navigate={navigate} onChanged={refreshCatalog} /> : <FindView {...workPanel} />}
+          </PanelDialog>}
+          {(view === "search" || (view === "work-detail" && detailReturnView === "search")) &&
+            <div hidden={view !== "search"}>
+              <FindView onWork={openWorkDetail} onBrowse={() => navigate("stations")} onRankings={() => navigate("rankings")} />
+            </div>}
+          {view === "stations" && <StationsView key={siteId} siteId={siteId} onSelect={id => navigate("stations", id)}
+            back={cameFromDirectory ? () => window.history.back() : undefined} />}
+          {(view === "sources" || cameFromDirectory) && <div hidden={view !== "sources"}>
+            <SourceCenter navigate={navigate} open={id => navigate("stations", id)} />
+          </div>}
+          {view === "tvbox" && <TvBoxView manage={() => navigate("imports")} />}
+          {(view === "imports" || view === "publish") && <TvBoxView key={view} section={view} browse={() => navigate("tvbox")} />}
+          {(view === "intake" || (view === "work-detail" && detailReturnView === "intake")) &&
+            <div hidden={view !== "intake"}>
+              <IntakeView onOpenWork={openWorkDetail} navigate={navigate} onChanged={refreshCatalog} />
+            </div>}
+          {(view === "downloads" || (view === "work-detail" && detailReturnView === "downloads")) &&
+            <div hidden={view !== "downloads"}>
+              <DownloadsView onOpenWork={openWorkDetail} navigate={navigate} report={setMessage} />
+            </div>}
+        </Suspense>
 
         {view === "swipe" && catalogFeed && (
           <Suspense fallback={<p className="muted" aria-busy="true">正在打开播放器…</p>}>
@@ -608,7 +651,6 @@ export function App() {
           <SwipeFeedView
             pagedLibrary
             initialLibrary={swipeLibrary}
-            onStation={item => { setStation(item); setView("tvbox"); }}
             onOpenDetail={openWorkDetail}
             report={setMessage}
           />
@@ -651,24 +693,21 @@ export function App() {
           </Suspense>
         )}
 
-        {view === "tasks" && (
+        {view === "libraries" && <section className="panel-section flow-page">
+          <div className="flow-actions"><h1>扫描与整理</h1>
+            <button className="ghost" onClick={() => navigate("inbox")}>查看待确认</button>
+            <button className="ghost" onClick={() => navigate("tasks")}>查看运行记录</button>
+          </div>
+          <Libraries libraries={libraries} busy={busy}
+            run={(key, action, refresh = "core") => run(key, action, refresh)} report={setMessage} />
+        </section>}
+        {(view === "tasks" || showingInbox) && (
           <section className="panel-section">
-            <div className="section-hero compact">
-              <div>
-                <p className="eyebrow">OPS</p>
-                <h1>任务</h1>
-                <p className="muted">待确认收件箱与运行记录。手动下载类任务只进进度，不写入订阅。</p>
-              </div>
+            <div className="flow-actions">
+              <h1>{showingInbox ? "待确认" : "运行记录"}</h1>
+              {!showingInbox && <button className="ghost" onClick={() => navigate("downloads")}>查看离线进度</button>}
             </div>
-            <div className="sub-tabs">
-              <button type="button" className={taskTab === "inbox" ? "active warm" : ""} onClick={() => setTaskTab("inbox")}>
-                待确认 {inbox.length > 0 ? `(${inbox.length})` : ""}
-              </button>
-              <button type="button" className={taskTab === "runs" ? "active warm" : ""} onClick={() => setTaskTab("runs")}>
-                运行记录
-              </button>
-            </div>
-            {taskTab === "inbox" ? (
+            {showingInbox ? (
               <Inbox
                 assets={inbox}
                 libraries={libraries}
@@ -705,7 +744,7 @@ export function App() {
         {view === "settings" && (
           <Suspense fallback={<p className="muted" aria-busy="true">正在打开页面…</p>}>
             <SettingsView
-              libraries={libraries}
+              navigate={navigate}
               busy={busy}
               run={(key, action, refresh = "core") => run(key, action, refresh)}
               report={setMessage}

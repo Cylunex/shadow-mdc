@@ -1767,12 +1767,21 @@ def work_local_subtitle(
 
 
 @app.get("/api/works/{work_id}/play", response_model=PlayResolveOut)
-async def work_play_resolve(work_id: str, request: Request, repo: Repo) -> PlayResolveOut:
-    """Resolve Emby deep link + local-configured external / VOD m3u8 sources for a work."""
+async def work_play_resolve(
+    work_id: str, request: Request, repo: Repo, local_only: bool = False,
+) -> PlayResolveOut:
+    """Resolve a work, optionally restricting playback to its own files for swipe preload."""
 
     work = repo.get_work(work_id)
     if work is None:
         raise HTTPException(status_code=404, detail="work not found")
+    files = repo.playback_files(work.id)
+    if local_only:
+        sources = await asyncio.to_thread(_local_play_sources, files, work.id, work.primary_code)
+        return PlayResolveOut(
+            work_id=work.id, code=work.primary_code, sources=sources,
+            chosen=sources[0] if sources else None,
+        )
     app_runtime = runtime(request)
     media = app_runtime.media_server_store.load()
     sites = _playback_sites(app_runtime)
@@ -1781,7 +1790,7 @@ async def work_play_resolve(work_id: str, request: Request, repo: Repo) -> PlayR
             work_id=work.id, code=work.primary_code, title=work.title,
             media=media, sites=sites, client=app_runtime.http,
         ),
-        asyncio.to_thread(_local_play_sources, repo.playback_files(work.id), work.id, work.primary_code),
+        asyncio.to_thread(_local_play_sources, files, work.id, work.primary_code),
     )
     chosen = result.chosen or result.preferred
     return PlayResolveOut(

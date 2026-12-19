@@ -106,6 +106,49 @@ describe("SwipeFeedView request lifecycle", () => {
     return container.querySelector("[data-player-source]")?.getAttribute("data-player-source");
   }
 
+  it("alternates files and eligible sites, isolating cursors and local playback from site requests", async () => {
+    const catalog = vi.fn(async () => Response.json({
+      items: [{ id: "a", title: "a" }, { id: "local2", title: "本库二" }], total: 2, next_cursor: null,
+    }));
+    vi.stubGlobal("fetch", catalog);
+    vi.mocked(api.swipeSites).mockResolvedValue({ unavailable: 0, sites: [
+      { id: "tvbox:one", name: "仓", kind: "tvbox", version: "1", capabilities: ["feed"] },
+      { id: "hpp:two", name: "插件", kind: "hpp", version: "1", capabilities: ["home"] },
+      { id: "tube:three", name: "只搜索", kind: "tube", version: "1", capabilities: ["search"] },
+    ] });
+    vi.mocked(api.workPlayResolve).mockResolvedValue({
+      work_id: "a", emby_in_library: false, sources: [{ kind: "local", url: "/local", label: "本库" }],
+    });
+    await act(async () => root.render(<SwipeFeedView pagedLibrary onOpenDetail={vi.fn()} report={report} />));
+    vi.mocked(api.swipeFeed).mockResolvedValueOnce({ items, nextCursor: "online", hasMore: true })
+      .mockResolvedValueOnce({ items: [...items, { ...items[0]!, id: "extra" }], nextCursor: null });
+    await click("混刷");
+    expect(api.swipeFeed).toHaveBeenLastCalledWith(expect.objectContaining({ sites: ["tvbox:one", "hpp:two"] }), expect.anything());
+    const keys = () => [...container.querySelectorAll("[data-swipe-key]")].map(row => row.getAttribute("data-swipe-key"));
+    expect(keys().slice(0, 4)).toEqual(["library::a", "fixture::a", "library::local2", "fixture::b"]);
+    await show("library::a");
+    expect(api.workPlayResolve).toHaveBeenCalledWith("a", expect.anything(), true);
+    expect(api.swipeResolve).not.toHaveBeenCalled();
+    expect(playerUrl()).toBe("/local");
+    await show("fixture::d");
+    expect(api.swipeFeed).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: "online" }), expect.anything());
+    expect(catalog).toHaveBeenCalledTimes(1);
+    expect(keys()).toHaveLength(7);
+    expect(keys().at(-1)).toBe("fixture::extra");
+    expect(container.textContent).toContain("站点详情");
+  });
+
+  it("keeps the library usable when the online directory fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      items: [{ id: "solo", title: "文件" }], total: 1, next_cursor: null,
+    })));
+    vi.mocked(api.swipeSites).mockRejectedValueOnce(new Error("offline"));
+    await act(async () => root.render(<SwipeFeedView pagedLibrary onOpenDetail={vi.fn()} report={report} />));
+    await click("混刷");
+    expect(container.querySelector('[data-swipe-key="library::solo"]')).toBeTruthy();
+    expect(container.textContent).toContain("1 个来源暂不可用");
+  });
+
   it("mixes sources beyond the first 24, keeping search terms out of saved preferences", async () => {
     HTMLDialogElement.prototype.showModal = vi.fn();
     HTMLDialogElement.prototype.close = vi.fn();

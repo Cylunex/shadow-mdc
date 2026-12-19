@@ -6,6 +6,7 @@ import { App } from "./App";
 import { queryClient } from "./query/client";
 import "./styles.css";
 import "./library.css";
+import "./workspace.css";
 
 const root = document.getElementById("root");
 if (root === null) {

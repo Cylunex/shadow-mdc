@@ -1,9 +1,10 @@
+import { StationLibrary } from "./StationLibrary";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { appUrl } from "../api";
 import type { PlayerSource } from "../components/InAppPlayer";
 import { TvBoxPlayer } from "./TvBoxPlayer";
-import { TvBoxChannels, TvBoxSwipe, type StationStart } from "./TvBoxChannels";
+import { TvBoxSwipe } from "./TvBoxChannels";
 import type { SwipeFilter } from "./SwipeSources";
 import { TvBoxManage } from "./TvBoxManage";
 import {
@@ -81,6 +82,7 @@ function TvBoxWatch({ card, history, favorite, onFavorite, onBack, onPlay, onTer
     savedId={history?.episode.id} loading={detail.isFetching} problem={detail.error}
     retry={() => void detail.refetch()} resolve={async (episode, signal) => [await resolve(episode, signal)]}
     favorite={favorite} onFavorite={onFavorite} onBack={onBack} onPlay={onPlay}>
+    <StationLibrary title={detail.data?.title || card.title} />
     {([["演员", detail.data?.actors], ["导演", detail.data?.director], ["标签", detail.data?.tags]] as const)
       .map(([label, value]) => value && <div className="tvbox-categories station-terms" key={label}>
         <strong>{label}</strong>
@@ -91,8 +93,10 @@ function TvBoxWatch({ card, history, favorite, onFavorite, onBack, onPlay, onTer
   </TvBoxPlayer>;
 }
 
-export function TvBoxView({ start }: { start?: StationStart } = {}) {
-  const [channels, setChannels] = useState(Boolean(start));
+export function TvBoxView({ section, manage, browse }: {
+  browse?: () => void;
+  section?: "imports" | "publish"; manage?: () => void;
+}) {
   const [swipe, setSwipe] = useState<SwipeFilter>();
   const cache = useQueryClient();
   const [url, setUrl] = useState("");
@@ -107,7 +111,7 @@ export function TvBoxView({ start }: { start?: StationStart } = {}) {
   const [page, setPage] = useState(1);
   const [card, setCard] = useState<TvBoxCard>();
   const [shelf, setShelf] = useState<Shelf>("browse");
-  const [management, setManagement] = useState(false);
+  const management = Boolean(section);
   const [history, setHistory] = useState<History[]>(() => localList("history"));
   const [favorites, setFavorites] = useState<TvBoxCard[]>(() => localList("favorites"));
   const job = useQuery({
@@ -126,24 +130,23 @@ export function TvBoxView({ start }: { start?: StationStart } = {}) {
     refetchInterval: importing ? 1000 : false,
   });
   const groups = useQuery({
-    queryKey: ["tvbox", "groups"],
+    queryKey: ["tvbox", "groups"], enabled: section !== "imports",
     queryFn: async ({ signal }) => (await tvboxRequest<{ items: TvBoxGroup[] }>("/groups", "GET", undefined, signal)).items,
   });
   const active = (sites.data ?? []).filter((site) => site.enabled && !site.hidden && site.active_revision);
   const groupRow = groups.data?.find((row) => row.id === group);
   const available = groupRow ? groupRow.site_ids.flatMap((id) => active.filter((site) => site.id === id)) : active;
   const effectiveSite = available.some((site) => site.id === siteId) ? siteId : available[0]?.id ?? "";
-  const showManagement = management || (!channels && sites.isSuccess && !active.length);
   const categories = useQuery({
     queryKey: ["tvbox", "categories", effectiveSite],
     queryFn: async ({ signal }) => (await tvboxRequest<{ items: { id: string; name: string }[] }>(
       `/sites/${effectiveSite}/categories`, "GET", undefined, signal,
     )).items,
-    enabled: !channels && Boolean(effectiveSite) && !query && shelf === "browse" && !card,
+    enabled: !management && Boolean(effectiveSite) && !query && shelf === "browse" && !card,
   });
   const items = useQuery({
     queryKey: ["tvbox", "items", effectiveSite, category, query, group, page],
-    enabled: !channels && Boolean(effectiveSite) && shelf === "browse" && !card,
+    enabled: !management && Boolean(effectiveSite) && shelf === "browse" && !card,
     queryFn: ({ signal }) => {
       const params = new URLSearchParams({ page: String(page) });
       if (query) {
@@ -201,23 +204,23 @@ export function TvBoxView({ start }: { start?: StationStart } = {}) {
 
   return <section className="tvbox-view">
     <header className="tvbox-header">
-      <h1>影视仓</h1>
-      <div className="tvbox-actions">
-        <button className="ghost" aria-pressed={!channels && !management}
-          onClick={() => { setChannels(false); setManagement(false); }}>我的仓库</button>
-        <button className="ghost" aria-pressed={channels && !management}
-          onClick={() => { setChannels(true); setManagement(false); }}>全部站点</button>
-      <button type="button" className="ghost" aria-expanded={management}
-        onClick={() => setManagement(!management)}>{management ? "返回观看" : "导入和管理片源"}</button></div>
+      <h1>{section === "imports" ? "导入与检测" : section === "publish" ? "分组与发布" : "影视仓"}</h1>
+      {browse && <button type="button" className="ghost" onClick={browse}>浏览影视仓</button>}
+      {manage && <button type="button" className="ghost" onClick={manage}>管理来源</button>}
     </header>
-    {showManagement && <div className="tvbox-surface">
-      <h2>导入片源</h2>
+    {section === "imports" && <div className="tvbox-surface">
+      <h2>导入传统影视仓</h2>
       <form className="tvbox-form" onSubmit={(event) => { event.preventDefault(); upload.mutate(); }}>
         <label>配置地址<input type="url" value={url} onChange={(event) => setUrl(event.target.value)} disabled={Boolean(file)} /></label>
         <label>或选择配置 / Relay 导出包<input type="file" accept=".json,.jsonc,.txt,.tar.gz,.tgz" onChange={(event) => setFile(event.target.files?.[0])} /></label>
         <label><input type="checkbox" checked={allowHttp} onChange={(event) => setAllowHttp(event.target.checked)} />允许 HTTP</label>
         <button disabled={importing || upload.isPending || (!file && !url.trim())}>导入并测试</button>
       </form>
+      <details>
+        <summary>接入 HGhub 插件和原刷流站点</summary>
+        <p>HGhub 站点使用本地适配模块，需在服务端配置并启用。此处的文件导入仅支持影视仓配置和 Relay 导出包。</p>
+        <p>原刷流站点沿用刷流服务的启用列表。配置更新后，在「来源目录」刷新即可检查各站点能力。</p>
+      </details>
     </div>}
     {(importing || upload.isPending) && <p role="status">正在测试，已通过的站点可直接观看</p>}
     {completed && <p role="status">
@@ -240,11 +243,15 @@ export function TvBoxView({ start }: { start?: StationStart } = {}) {
         type="button" className="ghost" disabled={resource.isFetching} onClick={() => void resource.refetch()}>重试{label}</button></p>)}
     {[upload.error, job.error, retry.error]
       .filter(Boolean).map((problem, index) => <p role="alert" className="tvbox-error" key={index}>{problem?.message}</p>)}
-    {management && <TvBoxManage sites={sites.data ?? []} groups={groups.data ?? []} onImport={setJobId} allowHttp={allowHttp} />}
+    {manage && sites.isSuccess && !active.length && <div className="flow-panel">
+      <h2>暂无可用的传统仓库</h2>
+      <p>导入单仓、多仓或 CMS 地址，在这里按仓库浏览、搜索和继续观看。</p>
+      <div><button onClick={manage}>导入仓库</button></div>
+    </div>}
+    {section && <TvBoxManage section={section} sites={sites.data ?? []} groups={groups.data ?? []} onImport={setJobId} allowHttp={allowHttp} />}
     {sites.isPending && <p role="status">正在读取影视站点…</p>}
     {swipe && <TvBoxSwipe filter={swipe} onExit={() => setSwipe(undefined)} />}
-    {channels && !management && <TvBoxChannels start={start} onSwipe={setSwipe} />}
-    {active.length > 0 && !management && !channels && <>
+    {active.length > 0 && !management && <>
       <div className="tvbox-toolbar">
         <div className="tvbox-actions" aria-label="影视目录">
           {(["browse", "history", "favorites"] as const).map((value) => <button type="button" className="ghost"
@@ -267,7 +274,7 @@ export function TvBoxView({ start }: { start?: StationStart } = {}) {
           {!query && available.length > 0 && <label>站点 <select value={effectiveSite} onChange={(event) => {
             setSiteId(event.target.value); setCategory(""); setPage(1);
           }}>{available.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}</select></label>}
-          {effectiveSite && <button type="button" className="ghost" onClick={() => setSwipe({
+          {effectiveSite && (!query || (query.length <= 160 && available.length <= 512)) && <button type="button" className="ghost" onClick={() => setSwipe({
             sites: query ? available.map(site => "tvbox:" + site.id) : ["tvbox:" + effectiveSite],
             query, category: !query && category || undefined,
           })}>刷这组</button>}

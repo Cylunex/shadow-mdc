@@ -5,15 +5,14 @@ import { api } from "../api";
 import { queryClient } from "../query/client";
 import { resources } from "../query/resources";
 import { FieldPrioritySettings } from "../components/FieldPrioritySettings";
-import { IdentifyByUrlPanel } from "../components/IdentifyByUrlPanel";
-import { OfflineDirectoryPicker, offlineDestinationReady, offlineDirectoryLabel, offlineTaskLabel } from "../components/OfflineDownloadDialog";
-import type { Library, MediaServerSettings, OpenListTest, PanOfflineTask, PanPipeline, PanSettings, PanStatus } from "../model";
-import { AliasEditor, CatalogImportEditor, FilterWordsEditor, Libraries, ProviderDiagnostics } from "../panels";
+import type { PageView } from "../components/TopNav";
+import type { MediaServerSettings, OpenListTest, PanPipeline, PanSettings, PanStatus } from "../model";
+import { AliasEditor, CatalogImportEditor, FilterWordsEditor, ProviderDiagnostics } from "../panels";
 
 type RefreshMode = "none" | "works" | "actors" | "inbox" | "tasks" | "core" | "all";
 
 type Props = {
-  libraries: Library[];
+  navigate: (page: PageView) => void;
   busy: string | null;
   run: (key: string, action: () => Promise<void>, refresh?: RefreshMode) => Promise<void>;
   report: (message: string) => void;
@@ -21,12 +20,11 @@ type Props = {
 
 const sectionSchema = z.enum(["all", "pan", "library", "scraping"]);
 
-export function SettingsView({ libraries, busy, run, report }: Props) {
+export function SettingsView({ navigate, busy, run, report }: Props) {
   const [section, setSection] = useSessionState("mdc:settings-section", sectionSchema, "all");
   const [pan, setPan] = useState<PanStatus | null>(null);
   const [panError, setPanError] = useState<string | null>(null);
   const [panSettings, setPanSettings] = useState<PanSettings | null>(null);
-  const [offlineTasks, setOfflineTasks] = useState<PanOfflineTask[]>([]);
   const [media, setMedia] = useState<MediaServerSettings | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [qr, setQr] = useState<{ id: string; qr_code: string } | null>(null);
@@ -48,9 +46,6 @@ export function SettingsView({ libraries, busy, run, report }: Props) {
   const [olBrowseItems, setOlBrowseItems] = useState<Array<{ name: string; path: string }>>([]);
   const [browseItems, setBrowseItems] = useState<Array<{ id: string; name: string; is_directory: boolean }>>([]);
   const [pipeline, setPipeline] = useState<PanPipeline | null>(null);
-  const [intakeUrl, setIntakeUrl] = useState("");
-  const [intakeCode, setIntakeCode] = useState("");
-  const [intakeDirectory, setIntakeDirectory] = useState("");
   const panRead = useRef(0);
 
   const reloadPan = async () => {
@@ -75,9 +70,6 @@ export function SettingsView({ libraries, busy, run, report }: Props) {
         setClientSecretDraft("");
         setOlUserDraft(settings.openlist_username ?? "");
         if (settings.openlist_offline_path) setOlBrowsePath(settings.openlist_offline_path);
-      }).catch(() => undefined),
-      queryClient.fetchQuery({ ...resources.offlineList(), staleTime: 0 }).then((value) => {
-        if (generation === panRead.current) setOfflineTasks(value);
       }).catch(() => undefined),
       queryClient.fetchQuery(resources.pipeline()).then((value) => {
         if (generation === panRead.current) setPipeline(value);
@@ -764,24 +756,10 @@ export function SettingsView({ libraries, busy, run, report }: Props) {
             </form>
           )}
 
-          <h3 style={{ marginTop: 16 }}>最近离线任务</h3>
-          {offlineTasks.length === 0
-            ? <p className="muted">暂无离线任务。</p>
-            : (
-              <div className="magnet-list">
-                {offlineTasks.slice(0, 12).map((task) => (
-                  <div className="magnet-row" key={task.id}>
-                    <span>
-                      {task.backend === "openlist" ? "[OpenList] " : ""}
-                      {task.remote_name || task.info_hash.slice(0, 12)}
-                      {" · "}
-                      {offlineTaskLabel(task)}
-                    </span>
-                    <small className="muted offline-task-target">{offlineDirectoryLabel(task)}</small>
-                  </div>
-                ))}
-              </div>
-            )}
+          <div className="flow-actions">
+            <button type="button" className="ghost" onClick={() => navigate("intake")}>添加离线资源</button>
+            <button type="button" className="ghost" onClick={() => navigate("downloads")}>查看离线进度</button>
+          </div>
         </article>
 
         <article className="settings-card" style={{ display: section === "library" ? "none" : undefined }}>
@@ -863,56 +841,6 @@ export function SettingsView({ libraries, busy, run, report }: Props) {
           ) : (
             <p className="muted">管线状态尚未加载。</p>
           )}
-          <h3 style={{ marginTop: 16 }}>链接离线下载</h3>
-          <form
-            className="settings-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!offlineDestinationReady(pan, intakeDirectory)) return;
-              void run("offline-intake", async () => {
-                const task = await api.panOfflineIntake({
-                  url: intakeUrl.trim(),
-                  code: intakeCode.trim() || undefined,
-                  directory_id: intakeDirectory.trim() || undefined,
-                });
-                setIntakeUrl("");
-                setIntakeDirectory("");
-                report(`${offlineTaskLabel(task)} · ${offlineDirectoryLabel(task)}`);
-                await reloadPan();
-              }, "none");
-            }}
-          >
-            <label>
-              <span>番号（必填，需已在目录中）</span>
-              <input
-                value={intakeCode}
-                onChange={(e) => setIntakeCode(e.target.value)}
-                placeholder="STARS-145"
-                required
-              />
-            </label>
-            <label>
-              <span>磁力或下载链接</span>
-              <input
-                value={intakeUrl}
-                onChange={(e) => setIntakeUrl(e.target.value)}
-                placeholder="magnet:?xt=… 或 https://…"
-                required
-              />
-            </label>
-            {pan?.connected && (
-              <OfflineDirectoryPicker
-                key={pan.backend} pan={pan} value={intakeDirectory} onChange={setIntakeDirectory}
-                disabled={busy === "offline-intake"}
-              />
-            )}
-            <button type="submit" disabled={
-              busy === "offline-intake" || !intakeUrl.trim() || !intakeCode.trim() ||
-              !offlineDestinationReady(pan, intakeDirectory)
-            }>
-              推送到离线
-            </button>
-          </form>
         </article>
 
         <article className="settings-card" style={{ display: section === "pan" ? "none" : undefined }}>
@@ -991,11 +919,11 @@ export function SettingsView({ libraries, busy, run, report }: Props) {
       </div>
 
       {(section === "all" || section === "library") && (
-        <Libraries libraries={libraries} busy={busy} run={run} report={report} />
+        <div><button type="button" className="ghost" onClick={() => navigate("libraries")}>管理媒体库与扫描</button></div>
       )}
       {(section === "all" || section === "scraping") && (
         <>
-          <IdentifyByUrlPanel busy={busy} run={run} report={report} />
+          <div><button type="button" className="ghost" onClick={() => navigate("intake")}>通过番号、网址或外部 ID 建档</button></div>
           <FieldPrioritySettings busy={busy} run={run} report={report} />
           <ProviderDiagnostics />
           <FilterWordsEditor />

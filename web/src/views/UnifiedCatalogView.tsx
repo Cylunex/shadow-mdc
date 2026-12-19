@@ -52,7 +52,7 @@ const actorBrowsingSchema = z.object({
 });
 const actorDefaults: z.infer<typeof actorBrowsingSchema> = { search: "", sort: "works", followed: false, page: 1, pageSize: 48 };
 
-export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPersonRef, onStartFeed, refresh = 0 }: { mode: "works" | "actors"; initialPersonRef?: string; refresh?: number; onStartFeed?: (state: CatalogFeedStart) => void; onOpenWork: (id: string) => void; onOpenActor: (id: string) => void }) {
+export function UnifiedCatalogView({ workspace, mode, onOpenWork, onOpenActor, initialPersonRef, onStartFeed, refresh = 0 }: { workspace?: "playlists" | "maintenance"; mode: "works" | "actors"; initialPersonRef?: string; refresh?: number; onStartFeed?: (state: CatalogFeedStart) => void; onOpenWork: (id: string) => void; onOpenActor: (id: string) => void }) {
   const [filters, setFilters] = useState<Filters>(() => {
     const actorCatalog = window.history.state?.actorCatalog;
     if (initialPersonRef && actorCatalog?.ref === initialPersonRef) {
@@ -78,7 +78,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
   const [showTags, setShowTags] = useState(false);
   const [loadingFacets, setLoadingFacets] = useState(false);
   const [showMore, setShowMore] = useState(false);
-  const [toolsMounted, setToolsMounted] = useState(false);
+  const [toolsMounted, setToolsMounted] = useState(Boolean(workspace));
   const [actorBrowsing, setActorBrowsing] = useSessionState("mdc:actor-browsing", actorBrowsingSchema, actorDefaults);
   const actorHeading = useRef<HTMLDivElement>(null);
   const results = useRef<HTMLDivElement>(null);
@@ -158,7 +158,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
   const [saveName, setSaveName] = useState("");
   const [workRetry, setWorkRetry] = useState(0);
   const [facetRetry, setFacetRetry] = useState(0);
-  const [toolsVisible, setToolsVisible] = useState(false);
+  const [toolsVisible, setToolsVisible] = useState(Boolean(workspace));
   const patch = (value: Partial<Filters>) => setFilters(previous => ({ ...previous, ...value }));
   const applySaved = (value: Filters) => {
     const next = filtersSchema.parse(value);
@@ -333,7 +333,7 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
   return <section className="panel-section unified-catalog">
     <div className="catalog-heading">
       <div className="catalog-title">
-        <h1>{mode === "actors" ? selectedPerson?.name ?? "演员库" : "作品库"}</h1>
+        <h1>{mode === "actors" ? selectedPerson?.name ?? "演员库" : workspace === "playlists" ? "片单" : workspace === "maintenance" ? "资料维护" : "作品库"}</h1>
         <p className="muted">{showingWorks ? `${total.toLocaleString()} 部作品`
           : people ? `${people.total.toLocaleString()} 位演员` : "演员档案与参演作品"}</p>
       </div>
@@ -509,13 +509,13 @@ export function UnifiedCatalogView({ mode, onOpenWork, onOpenActor, initialPerso
         const selected = tag ? filters.tags.some(value => matchesTag(tag, value)) : filters.tags.includes(id);
         patch({ tags: selected ? filters.tags.filter(value => tag ? !matchesTag(tag, value) : value !== id) : [...filters.tags, id] });
       }} />
-    <details className="catalog-management" onToggle={event => {
+    <details open={workspace ? true : undefined} className="catalog-management" onToggle={event => {
       // Leave editors mounted on collapse so unsaved input survives.
       if (event.currentTarget.open) { setToolsMounted(true); setToolsVisible(true); }
     }}>
-      <summary><Icon name="folder" size={16} />片单与资料工具</summary>
+      <summary><Icon name="folder" size={16} />{workspace === "playlists" ? "编辑片单" : workspace === "maintenance" ? "词条与批量工具" : "片单与资料工具"}</summary>
       {toolsMounted && <Suspense fallback={<p role="status">正在读取资料工具…</p>}>
-        <CatalogTools actions={actions} works={hasCurrentRows ? rows : []} onOpenWork={openWork}
+        <CatalogTools workspace={workspace} actions={actions} works={hasCurrentRows ? rows : []} onOpenWork={openWork}
           filters={filters} patch={patch} onApplyFilters={applySaved} onSaved={() => {
             invalidateCatalogReturn();
             setRevision(value => value + 1);

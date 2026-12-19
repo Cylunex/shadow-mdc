@@ -1,5 +1,6 @@
 import { orderedSources } from "../lib/playbackSources";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { mixedFeed, type FeedItem, type MixedCursor } from "../lib/mixedFeed";
+import { lazy, Suspense, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, appUrl, type ChannelCard } from "../api";
 import { Icon } from "../components/Icon";
@@ -15,7 +16,6 @@ type Props = {
   works?: Work[];
   initialSources?: SwipeFilter;
   onExit?: () => void;
-  onStation?: (card: ChannelCard) => void;
   loading?: boolean;
   pagedLibrary?: boolean;
   initialLibrary?: SwipeLibrarySnapshot;
@@ -23,7 +23,8 @@ type Props = {
   report: (message: string) => void;
 };
 
-type Mode = "tube" | "library";
+const StationPanel = lazy(() => import("./FindView").then(m => ({ default: m.StationPanel })));
+type Mode = "tube" | "library" | "mixed";
 type LibraryFilter = "all" | "local" | "want";
 type LibraryCard = Pick<Work, "id" | "title" | "primary_code" | "image_url" | "studio" | "actors" | "has_local_media">;
 type LibraryPage = { items: LibraryCard[]; next: string | null; total: number };
@@ -32,16 +33,7 @@ const EMPTY_WORKS: Work[] = [];
 const MAX_RESOLVE_CACHE = 48;
 const RESOLVE_TTL_MS = 5 * 60 * 1000;
 
-type TubeItem = {
-  site: string;
-  id: string;
-  title?: string;
-  cover?: string;
-  siteName?: string;
-  ticket: string;
-  duration?: string | number;
-  views?: string | number;
-};
+type TubeItem = FeedItem;
 
 function shuffle<T>(items: readonly T[]): T[] {
   const next = [...items];
@@ -78,6 +70,12 @@ function episodeKey(episode: Episode) {
   return JSON.stringify([episode.playlistId, episode.id]);
 }
 async function resolveItem(item: TubeItem, signal: AbortSignal, episode?: Episode, reason: "play" | "refresh" | "preload" = "play") {
+  if ("work" in item) {
+    const data = await api.workPlayResolve(item.id, signal, true);
+    const sources = orderedSources(data);
+    if (!sources.length) throw new Error("本库暂无可直接播放的文件，可在作品详情查看其他来源");
+    return { sources, episodes: [], chosen: { id: "main", title: "正片" }, expiresAt: Date.now() + RESOLVE_TTL_MS };
+  }
   const result = await api.swipeResolve({
     site: item.site, ticket: item.ticket, reason,
     selection: episode ? { id: episode.id, playlistId: episode.playlistId ?? null } : undefined,
@@ -85,7 +83,7 @@ async function resolveItem(item: TubeItem, signal: AbortSignal, episode?: Episod
   const { episodes, chosen } = result;
   const sources: PlayerSource[] = result.qualities.map(row => ({
     ...row, kind: "tube", playable_in_app: true, url: appUrl(row.url)!, skip_proxy: true,
-    version_id: episodeKey(chosen),
+    version_id: item.site.startsWith("tvbox:") ? chosen.id : episodeKey(chosen),
   }));
   return { episodes, chosen, sources, expiresAt: Math.min(result.expiresAt ?? Infinity, Date.now() + RESOLVE_TTL_MS) };
 }
@@ -109,9 +107,10 @@ const TubeCard = memo(function TubeCard({ item, index, playback, resolving, fail
       <div className="swipe-card-stage">
         {playback?.sources.length ? (
           <InAppPlayer embedded title={item.title} sources={playback.sources} onReport={report}
+            playbackKey={"work" in item ? "work:" + item.id : item.site.startsWith("tvbox:") ? item.site + ":" + item.id : undefined}
             onRefreshSource={onRefresh} onEnded={onEnded} onPlaybackStarted={onStarted} />
         ) : item.cover ? (
-          <CoverImage src={item.cover} className="swipe-card-cover" loading={index < 3 ? "eager" : "lazy"} />
+          <CoverImage src={appUrl(item.cover)!} className="swipe-card-cover" loading={index < 3 ? "eager" : "lazy"} />
         ) : (
           <div className="poster-fallback swipe-card-fallback" aria-hidden />
         )}
@@ -128,7 +127,9 @@ const TubeCard = memo(function TubeCard({ item, index, playback, resolving, fail
               }}>{playback.episodes.map(ep => <option key={episodeKey(ep)} value={episodeKey(ep)}>
                 {[ep.line, ep.title].filter(Boolean).join(" · ")}
               </option>)}</select>}
-            {onStation && <button type="button" className="ghost" onClick={onStation}>影视仓详情</button>}
+            {"work" in item ? <a className="flow-link" href={"?work=" + encodeURIComponent(item.id)}
+              target="_blank" rel="noopener">作品详情 ↗</a>
+              : onStation && <button type="button" className="ghost" onClick={onStation}>站点详情</button>}
             {failed && <button type="button" className="secondary" onClick={() => onSelect?.()}>重新解析</button>}
           </div>
         </div>
@@ -137,7 +138,7 @@ const TubeCard = memo(function TubeCard({ item, index, playback, resolving, fail
   );
 });
 
-export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, initialLibrary, onOpenDetail, report, initialSources, onExit, onStation }: Props) {
+export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, initialLibrary, onOpenDetail, report, initialSources, onExit }: Props) {
   const [mode, setMode] = useState<Mode>(initialLibrary ? "library" : "tube");
   const [orderKey, setOrderKey] = useState(() => initialLibrary?.seed ?? Math.floor(Math.random() * 1_000_000));
   const [filter, setFilter] = useState<LibraryFilter>(initialLibrary?.filter ?? "all");
@@ -150,6 +151,9 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
   const [libResolving, setLibResolving] = useState(false);
   const [offlineWork, setOfflineWork] = useState<LibraryCard | null>(null);
 
+  const [mixedSeed, setMixedSeed] = useState(orderKey);
+  const [station, setStation] = useState<ChannelCard>();
+  const mixedCursor = useRef<MixedCursor>({});
   const [tubeItems, setTubeItems] = useState<TubeItem[]>([]);
   const [tubeCursor, setTubeCursor] = useState<string | null>(null);
   const [tubeHasMore, setTubeHasMore] = useState(true);
@@ -267,15 +271,12 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
       setTubeError(null);
       try {
         const cursor = opts.reset ? null : tubeCursor;
-        const res = await api.swipeFeed(
-          { cursor, limit: 12, ...options },
-          controller.signal,
-        );
+        const res = mode === "mixed"
+          ? await mixedFeed(options, mixedSeed, opts.reset ? {} : mixedCursor.current, controller.signal)
+          : await api.swipeFeed({ cursor, limit: 12, ...options }, controller.signal);
         if (controller.signal.aborted) return;
-        const mapped: TubeItem[] = res.items.map(row => ({
-          ...row, id: String(row.id), cover: row.cover ? appUrl(row.cover) ?? undefined : undefined,
-          duration: row.duration ?? undefined, views: row.views ?? undefined,
-        }));
+        if ("next" in res) mixedCursor.current = res.next;
+        const mapped = res.items;
         setTubeItems((prev) => {
           const next = opts.reset ? [] : prev;
           const seen = new Set(next.map(tubeKey));
@@ -307,7 +308,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
         }
       }
     },
-    [report, tubeCursor, options],
+    [report, tubeCursor, options, mode, mixedSeed],
   );
 
   useEffect(() => {
@@ -315,7 +316,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
     tubeRequest.current = null;
     loadingMoreRef.current = false;
     setTubeLoading(false);
-    if (mode !== "tube") return;
+    if (mode === "library") return;
     setTubeReady(false);
     setSelection(undefined);
     setAdvanceFrom(undefined);
@@ -338,7 +339,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
 
 
   useEffect(() => {
-    if (mode !== "tube") return;
+    if (mode === "library") return;
     if (tubeReady || tubeLoading) return;
     void loadTube({ reset: true });
   }, [mode, tubeReady, tubeLoading, loadTube]);
@@ -354,7 +355,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
 
   useEffect(() => {
     const el = scrollerRef.current;
-    if (!el || picker) return;
+    if (!el || picker || station) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "j" && event.key !== "k") return;
       const target = event.target as HTMLElement | null;
@@ -366,7 +367,28 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [mode, picker, tubeReady, Boolean(page)]);
+  }, [mode, picker, tubeReady, Boolean(page), station]);
+
+  // Keep the same media element and time position while inspecting the station.
+  // A late autoplay callback must not play behind the dialog.
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller || !station) return;
+    let paused: HTMLVideoElement | null = null;
+    const pause = () => {
+      const video = scroller.querySelector("video");
+      if (video && !video.paused && !video.ended) {
+        paused = video;
+        video.pause();
+      }
+    };
+    scroller.addEventListener("play", pause, true);
+    pause();
+    return () => {
+      scroller.removeEventListener("play", pause, true);
+      if (paused?.isConnected && !document.hidden) void paused.play().catch(() => undefined);
+    };
+  }, [station]);
 
   // IntersectionObserver: active card + prefetch more tube
   useEffect(() => {
@@ -383,7 +405,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
         const { swipeKey, index: cardIndex } = (visible.target as HTMLElement).dataset;
         const key = swipeKey || null;
         const index = Number(cardIndex);
-        if (mode === "tube") {
+        if (mode !== "library") {
           if (key !== activeTubeKey) {
             setSelection(undefined);
             setAdvanceFrom(undefined);
@@ -405,16 +427,16 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
     stopLibraryPlay, pagedLibrary, nextPage, pageError, loadLibrary]);
 
   useEffect(() => {
-    if (!advanceFrom || advanceFrom !== activeTubeKey || picker || mode !== "tube" || !continuous) return;
+    if (station || !advanceFrom || advanceFrom !== activeTubeKey || picker || mode === "library" || !continuous) return;
     const index = tubeItems.findIndex(item => tubeKey(item) === advanceFrom);
     if (index >= 0 && index + 1 < tubeItems.length) {
       scrollerRef.current?.scrollBy({ top: scrollerRef.current.clientHeight, behavior: "smooth" });
       setAdvanceFrom(undefined);
     }
-  }, [advanceFrom, activeTubeKey, picker, mode, continuous, tubeItems]);
+  }, [advanceFrom, activeTubeKey, picker, mode, continuous, tubeItems, station]);
 
   useEffect(() => {
-    if (mode !== "tube" || !activeTubeKey || !activeTubeItem) return;
+    if (mode === "library" || !activeTubeKey || !activeTubeItem) return;
     const ready = preparing.current;
     preparing.current = null;
     setStarted(undefined);
@@ -462,7 +484,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
   // On a forward swipe the resolve effect above takes ownership of this request.
   useEffect(() => {
     const key = followingItem && tubeKey(followingItem);
-    const enabled = mode === "tube" && continuous && !picker && started === activeTubeKey && current;
+    const enabled = mode !== "library" && continuous && !picker && !station && started === activeTubeKey && current;
     const ready = preparing.current;
     if (ready && (!enabled || ready.key !== key)) {
       ready.controller.abort();
@@ -481,7 +503,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
       });
     }, 800);
     return () => window.clearTimeout(timer);
-  }, [followingItem, continuous, picker, started, activeTubeKey, current, mode]);
+  }, [followingItem, continuous, picker, started, activeTubeKey, current, mode, station]);
 
   const openLibraryPlay = async (work: LibraryCard) => {
     libraryRequest.current?.controller.abort();
@@ -518,7 +540,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
 
   const toolbar = (
     <div className="swipe-feed-toolbar">
-      {onExit ? <button className="ghost" type="button" onClick={onExit}>‹ 返回影视仓</button> :
+      {onExit ? <button className="ghost" type="button" onClick={onExit}>‹ 返回列表</button> :
       <div className="swipe-feed-filters" role="group" aria-label="刷流模式">
         <button type="button" className={mode === "tube" ? "warm" : "ghost"} onClick={() => setMode("tube")}>
           外站
@@ -526,6 +548,8 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
         <button type="button" className={mode === "library" ? "warm" : "ghost"} onClick={() => setMode("library")}>
           本库
         </button>
+        {pagedLibrary && <button type="button" className={mode === "mixed" ? "warm" : "ghost"}
+          onClick={() => setMode("mixed")} aria-pressed={mode === "mixed"} title="交替浏览本库文件和在线推荐">混刷</button>}
       </div>}
       {mode === "library" ? (
         <>
@@ -535,7 +559,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
               全部
             </button>
             <button type="button" className={filter === "local" ? "warm" : "ghost"} onClick={() => changeFilter("local")}>
-              本地
+              有文件
             </button>
             <button type="button" className={filter === "want" ? "warm" : "ghost"} onClick={() => changeFilter("want")}>
               想看
@@ -552,22 +576,26 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
             <Icon name="filter" size={16} />选源{options.sites.length ? ` · ${options.sites.length}` : ""}
           </button>
           <span className="swipe-feed-hint">
-            {options.query || (options.category ? "分类" : options.sites.length ? "已选来源" : "默认混刷")}
+            {mode === "mixed" && "本库文件 + "}
+            {options.query || (options.category ? "分类" : options.sites.length ? "已选来源" : mode === "mixed" ? "全部推荐" : "默认推荐")}
             {tubeLoading ? " · 加载中…" : ` · ${tubeItems.length} 条`}
           </span>
           <button type="button" className="ghost swipe-continuous" aria-pressed={continuous}
             onClick={() => { setAdvanceFrom(undefined); setContinuous(v => !v); }}>连播</button>
-          <button type="button" className="ghost" aria-label="换一批" onClick={() => setOptions({ ...options })}>
+          <button type="button" className="ghost" aria-label="换一批" onClick={() => {
+            if (mode === "mixed") setMixedSeed(n => (n + 1) % 1_000_000);
+            setOptions({ ...options });
+          }}>
             <Icon name="shuffle" size={17} />
           </button>
-          {picker && <SwipeSources value={options} onClose={() => setPicker(false)}
+          {picker && <SwipeSources mixed={mode === "mixed"} value={options} onClose={() => setPicker(false)}
             onApply={next => { setPicker(false); setOptions(next); }} />}
           {failures.length > 0 && <span className="swipe-warning" title={failures.join("、")}>
-            {failures.length} 站暂不可用
+            {failures.length} 个来源暂不可用
           </span>}
         </>
       )}
-      {mode === "tube" && tubeItems.length > 0 && tubeError && !tubeLoading ? (
+      {mode !== "library" && tubeItems.length > 0 && tubeError && !tubeLoading ? (
         <button type="button" className="secondary" onClick={() => void loadTube()}>
           重试加载
         </button>
@@ -594,7 +622,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
     }
   }
 
-  if (mode === "tube" && tubeReady && !tubeItems.length && !tubeLoading) {
+  if (mode !== "library" && tubeReady && !tubeItems.length && !tubeLoading) {
     return (
       <section className="swipe-feed swipe-feed--empty" aria-label="外站刷流">
         {toolbar}
@@ -602,19 +630,22 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
         <button type="button" className="secondary" onClick={() => void loadTube({ reset: !tubeHasMore })}>
           {tubeHasMore && tubeCursor ? "再加载一批" : "重试"}
         </button>
-        <button type="button" className="ghost" onClick={() => setMode("library")}>
+        {!onExit && <button type="button" className="ghost" onClick={() => setMode("library")}>
           改用本库
-        </button>
+        </button>}
       </section>
     );
   }
 
   return (
-    <section className="swipe-feed" aria-label={mode === "tube" ? "外站刷流" : "本库刷流"}>
+    <section className="swipe-feed" aria-label={mode === "mixed" ? "本库与在线混刷" : mode === "tube" ? "外站刷流" : "本库刷流"}>
+      {station && <Suspense fallback={<button onClick={() => setStation(undefined)}>返回刷流</button>}>
+        <StationPanel start={station} close={() => setStation(undefined)} />
+      </Suspense>}
       {toolbar}
-      {mode === "tube" && !tubeItems.length && <p className="swipe-wait" role="status">正在加载影片…</p>}
+      {mode !== "library" && !tubeItems.length && <p className="swipe-wait" role="status">正在加载影片…</p>}
       <div className="swipe-feed-scroller" ref={scrollerRef}>
-        {mode === "tube"
+        {mode !== "library"
           ? tubeItems.map((item, index) => {
               const key = tubeKey(item);
               const active = activeTubeKey === key;
@@ -626,7 +657,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
                   playback={active ? current : undefined}
                   failed={active && failedKey === key && !tubeResolving}
                   onSelect={active ? episode => { setAdvanceFrom(undefined); setSelection({ episode: episode ?? selection?.episode, refresh: !episode }); } : undefined}
-                  onStation={active && onStation ? () => onStation({ site: item.site, id: item.id, ticket: item.ticket, title: item.title }) : undefined}
+                  onStation={active && !("work" in item) ? () => setStation(item) : undefined}
                   onStarted={active ? () => setStarted(key) : undefined}
                   onEnded={active && continuous ? () => setAdvanceFrom(key) : undefined}
                   onRefresh={active ? async (source, signal) => {

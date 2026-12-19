@@ -462,7 +462,7 @@ export function Libraries(props: {
       const mode = onlyNew ? "增量扫描" : "全量扫描";
       const active = task.status === "running" || (typeof task.summary.only_new === "boolean"
         && task.summary.only_new !== onlyNew);
-      props.report(active ? "该库已有扫描任务，请在任务中心查看" : `${mode}已提交，进度可在任务中心查看`);
+      props.report(active ? "该库已有扫描任务，请在「运行记录」查看" : `${mode}已提交，进度可在「运行记录」查看`);
     }, "tasks");
   }
 
@@ -561,7 +561,7 @@ export function Libraries(props: {
               disabled={props.busy === `identify-${library.id}`}
               onClick={() => void props.run(`identify-${library.id}`, async () => {
                 await api.identifyLibrary(library.id);
-                props.report("识别已提交，进度可在任务中心查看");
+                props.report("识别已提交，进度可在「运行记录」查看");
               }, "tasks")}
             >识别并优化媒体</button>
             <button
@@ -570,7 +570,7 @@ export function Libraries(props: {
               title="从剩余未处理身份继续，默认每批 50"
               onClick={() => void props.run(`identify-continue-${library.id}`, async () => {
                 await api.identifyLibrary(library.id, 50);
-                props.report("下一批识别已提交，进度可在任务中心查看");
+                props.report("下一批识别已提交，进度可在「运行记录」查看");
               }, "tasks")}
             >继续剩余识别</button>
             <LibraryScanSchedule libraryId={library.id} report={props.report} />

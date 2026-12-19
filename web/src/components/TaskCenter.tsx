@@ -1,11 +1,7 @@
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { queryClient } from "../query/client";
-import { resources } from "../query/resources";
 import type { TaskRun } from "../model";
 import { api } from "../api";
 import { useTaskUpdates } from "../hooks/useTaskUpdates";
-import { offlineDirectoryLabel, offlineTaskLabel } from "./OfflineDownloadDialog";
 
 type Props = {
   tasks: TaskRun[];
@@ -90,14 +86,7 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
   const live = useTaskUpdates({ enabled: autoRefresh, onChanged, onTasksSnapshot });
   const [kindFilter, setKindFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
-  const [offlineFilter, setOfflineFilter] = useState("all");
-  const [offlineAction, setOfflineAction] = useState<string | null>(null);
   const [pendingTasks, setPendingTasks] = useState<ReadonlyMap<string, "cancel" | "retry">>(() => new Map());
-  const offline = useQuery({ ...resources.offlineList(), refetchInterval: autoRefresh ? 5_000 : false }, queryClient);
-  const offlineTasks = offline.data ?? [];
-  const visibleOffline = offlineTasks.filter((task) => offlineFilter === "all" ||
-    task.status === offlineFilter || (offlineFilter === "done" && task.status === "completed"));
-
   const kinds = useMemo(() => ["all", ...Array.from(new Set(tasks.map((task) => task.kind))).sort()], [tasks]);
   const visible = tasks.filter(task => (kindFilter === "all" || task.kind === kindFilter)
     && (statusFilter === "all" || task.status === statusFilter));
@@ -120,63 +109,6 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
     }
   }
 
-  async function controlOffline(id: string, action: "cancel" | "next") {
-    setOfflineAction(id);
-    try {
-      const task = await (action === "cancel" ? api.panOfflineCancel(id) : api.panOfflineNext(id));
-      report(`${offlineTaskLabel(task)} · ${offlineDirectoryLabel(task)}`);
-    } catch (error) {
-      report(error instanceof Error ? error.message : String(error));
-    } finally {
-      setOfflineAction(null);
-    }
-  }
-
-  const offlinePanel = offlineTasks.length > 0 || offline.isError ? (
-    <section className="offline-task-panel" aria-label="离线任务">
-      <div className="work-related-head">
-        <h2>离线下载</h2>
-        <label>
-          <select aria-label="筛选离线任务状态" value={offlineFilter} onChange={(event) => setOfflineFilter(event.target.value)}>
-            <option value="all">最近全部</option>
-            <option value="running">进行中</option>
-            <option value="done">已完成</option>
-            <option value="failed">失败</option>
-            <option value="cancelled">已取消</option>
-          </select>
-        </label>
-      </div>
-      {offline.isError && <div className="offline-directory-actions">
-        <small role="alert" className="danger-text">{offline.error.message}</small>
-        <button type="button" className="ghost" onClick={() => void offline.refetch()}>刷新</button>
-      </div>}
-      {!visibleOffline.length && !offline.isError && <p className="muted">最近任务中没有该状态的记录。</p>}
-      <div className="magnet-list">
-        {visibleOffline.map((task) => (
-          <article className="offline-task-row" key={task.id}>
-            <strong>{task.remote_name || task.info_hash.slice(0, 16)}</strong>
-            <small className="muted">
-              {offlineTaskLabel(task)}
-              {task.attempt_count && task.attempt_count > 1 ? ` · 第${task.attempt_count}次` : ""}
-            </small>
-            <small className="muted">{offlineDirectoryLabel(task)}</small>
-            {task.error ? <small className="danger-text">{task.error}</small> : null}
-            {(task.can_cancel || task.can_switch) && (
-              <div className="offline-directory-actions">
-                {task.can_switch && <button type="button" className="ghost" disabled={offlineAction !== null}
-                  onClick={() => void controlOffline(task.id, "next")}>换磁力</button>}
-                {task.can_cancel && !["cancelling", "switching", "submitting"].includes(task.download_state ?? "") && (
-                  <button type="button" className="ghost" disabled={offlineAction !== null}
-                    onClick={() => void controlOffline(task.id, "cancel")}>取消下载</button>
-                )}
-              </div>
-            )}
-          </article>
-        ))}
-      </div>
-    </section>
-  ) : null;
-
   const replayPanel = <>
     <button type="button" disabled={replayLoading} onClick={() => {
         setReplayLoading(true);
@@ -194,7 +126,6 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
     return (
       <div className="task-center">
         {replayPanel}
-      {offlinePanel}
         <p className="empty-detail">还没有运行记录。扫描、识别、翻译和整理会显示在这里，可取消。失败的扫描和批量识别可以重试。</p>
       </div>
     );
@@ -202,7 +133,6 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
 
   return (
     <div className="task-center">
-      {offlinePanel}
       {replayPanel}
       <div className="task-center-toolbar">
         <label>

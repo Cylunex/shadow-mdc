@@ -338,7 +338,7 @@ describe("page load request budget", () => {
     await act(async () => root.render(<App />));
     await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent === "want-from-ranking")!.click());
     expect(api.works).not.toHaveBeenCalled();
-    await nav("影片");
+    await nav("片库");
     expect(api.works).not.toHaveBeenCalled();
     expect(container.querySelector(".work-grid")?.textContent).toContain("取消想看");
   });

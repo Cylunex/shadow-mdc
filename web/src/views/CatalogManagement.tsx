@@ -402,11 +402,11 @@ export function CatalogSeriesEditor({ works, onFilter }: {
   </details>;
 }
 
-export function CatalogPlaylists({ works, onOpenWork, filters, onApplyFilters }: {
-  works: { id: string; title: string }[]; onOpenWork: (id: string) => void;
+export function CatalogPlaylists({ expanded = false, works, onOpenWork, filters, onApplyFilters }: {
+  expanded?: boolean; works: { id: string; title: string }[]; onOpenWork: (id: string) => void;
   filters?: Filters; onApplyFilters?: (value: Filters) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(expanded);
   const [items, setItems] = useState<Playlist[]>([]);
   const [selectedId, setSelectedId] = useState("");
   const [draft, setDraft] = useState<Playlist | null>(null);
@@ -534,7 +534,7 @@ export function CatalogPlaylists({ works, onOpenWork, filters, onApplyFilters }:
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   }
 
-  return <details onToggle={event => setOpen(event.currentTarget.open)}><summary>我的片单</summary>
+  return <details open={open} onToggle={event => setOpen(event.currentTarget.open)}><summary>我的片单</summary>
     {error && <p role="alert">{error}
       <button type="button" disabled={busy || loading} onClick={() => {
         selectPlaylist(null, true); setReload(value => value + 1);

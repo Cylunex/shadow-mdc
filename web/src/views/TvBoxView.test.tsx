@@ -22,6 +22,7 @@ it("shows a tested site in the directory after one import", async () => {
       available = true;
       return Response.json({ id: "test", result: { sites: [site], warnings: [], skipped: 0 } });
     }
+    if (path === "/api/tvbox/packs") return Response.json([]);
     if (path === "/api/tvbox/groups") return Response.json({ items: [] });
     if (path === "/api/tvbox/sites") return Response.json({ items: available ? [site] : [] });
     if (path.endsWith("/categories")) return Response.json({ items: [] });
@@ -34,7 +35,7 @@ it("shows a tested site in the directory after one import", async () => {
   vi.stubGlobal("fetch", fetch);
   vi.stubGlobal("localStorage", memoryStorage());
   try {
-    await act(async () => root.render(<QueryClientProvider client={cache}><TvBoxView /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={cache}><TvBoxView section="imports" /></QueryClientProvider>));
     for (let tick = 0; tick < 20 && !container.querySelector('input[type="url"]'); tick++) {
       await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 8)));
     }
@@ -46,11 +47,20 @@ it("shows a tested site in the directory after one import", async () => {
     await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", {
       bubbles: true, cancelable: true,
     })));
+    for (let tick = 0; tick < 30 && !container.textContent?.includes("1 个站点通过测试"); tick++) {
+      await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 8)));
+    }
+    expect(container.textContent).toContain("1 个站点通过测试");
+    expect(container.textContent).not.toContain("示例影片");
+    expect(fetch.mock.calls.some(([path]) => path.includes("/items") || path.includes("/subscriptions"))).toBe(false);
+    await act(async () => root.render(<QueryClientProvider client={cache}>
+      <TvBoxView key="browse" manage={vi.fn()} />
+    </QueryClientProvider>));
     for (let attempt = 0; attempt < 25 && !container.textContent?.includes("示例影片"); attempt++) {
       await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 8)));
     }
     expect(container.textContent).toContain("示例影片");
-    expect(container.textContent).toContain("1 个站点通过测试");
+    expect(container.textContent).not.toContain("导入并测试");
     expect(fetch.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(1);
   } finally {
     await act(async () => root.unmount());

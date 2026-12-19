@@ -1,3 +1,4 @@
+import pluginUrl from "../plugins/mdc-swipe.js?url";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { appUrl } from "../api";
@@ -9,7 +10,8 @@ type Issued = Binding & { path: string };
 type Pack = { id: string; label: string; site_count: number; checked_at: string; sync_minutes: number; remote: boolean };
 type RelayRevision = { id: string; source: string; state: string };
 
-export function TvBoxManage({ sites, groups, onImport, allowHttp }: {
+export function TvBoxManage({ sites, groups, onImport, allowHttp, section }: {
+  section: "imports" | "publish";
   sites: TvBoxSite[]; groups: TvBoxGroup[]; onImport: (id: string) => void; allowHttp: boolean;
 }) {
   const cache = useQueryClient();
@@ -32,7 +34,7 @@ export function TvBoxManage({ sites, groups, onImport, allowHttp }: {
     ),
   });
   const packs = useQuery({
-    queryKey: ["tvbox", "packs"],
+    queryKey: ["tvbox", "packs"], enabled: section !== "publish",
     queryFn: ({ signal }) => tvboxRequest<Pack[]>("/packs", "GET", undefined, signal),
   });
   const relayHistory = useQuery({
@@ -44,7 +46,7 @@ export function TvBoxManage({ sites, groups, onImport, allowHttp }: {
     onSuccess: (response) => onImport(response.id),
   });
   const subscriptions = useQuery({
-    queryKey: ["tvbox", "subscriptions"],
+    queryKey: ["tvbox", "subscriptions"], enabled: section !== "imports",
     queryFn: ({ signal }) => tvboxRequest<Binding[]>("/subscriptions", "GET", undefined, signal),
   });
   const mutate = useMutation({
@@ -65,6 +67,7 @@ export function TvBoxManage({ sites, groups, onImport, allowHttp }: {
 
   const link = issued && new URL(appUrl(issued.path)!, window.location.href).href;
   return <div className="tvbox-admin">
+    {section !== "publish" && <>
     <section className="tvbox-surface">
       <h2>站点</h2>
       {sites.length === 0 && <p className="muted">导入源后可在这里管理。</p>}
@@ -135,6 +138,19 @@ export function TvBoxManage({ sites, groups, onImport, allowHttp }: {
         </div>}
       </details>
     </section>
+    </>}
+    {section === "publish" && <>
+    <section className="tvbox-surface">
+      <div className="flow-actions">
+        <h2>HGhub、Media 与刷流</h2>
+        <a className="flow-link" href={pluginUrl} download="mdc-swipe.js">下载 HGhub 客户端插件</a>
+      </div>
+      <p className="muted">HGhub 导入插件并连接 MDC，Media 使用移动端接口。两者都可以通过 MDC 浏览已接入的站点。下方分组只影响传统影视仓订阅。</p>
+      <details><summary>查看接入方式</summary>
+        <p>网页使用 <code>/api/swipe/v1</code>，移动端使用 <code>/api/media/v1/swipe</code>。读取站点目录后，按能力获取首页、搜索和推荐，选片时再解析播放。</p>
+        <p>HGhub 插件需要填写 MDC 的 HTTPS 根地址和移动端令牌。站点模块和媒体播放凭证留在服务端。</p>
+      </details>
+    </section>
     <section className="tvbox-surface">
       <h2>仓库分组</h2>
       <form className="tvbox-form" onSubmit={(event) => {
@@ -157,6 +173,7 @@ export function TvBoxManage({ sites, groups, onImport, allowHttp }: {
     </section>
     <section className="tvbox-surface">
       <h2>TVBox / 影视仓订阅</h2>
+      <p className="muted">单仓合并站点，多仓保留分组。客户端直连上游，订阅只包含符合发布条件的 CMS 站点。</p>
       <form className="tvbox-form" onSubmit={(event) => {
         event.preventDefault();
         mutate.mutate({ path: "/subscriptions", method: "POST", data: {
@@ -199,6 +216,7 @@ export function TvBoxManage({ sites, groups, onImport, allowHttp }: {
         </li>;
       })}</ul>
     </section>
+    </>}
     {(mutate.error || subscriptions.error || revisions.error || packs.error || relayHistory.error || job.error) && <p role="alert">{(mutate.error || subscriptions.error || revisions.error || packs.error || relayHistory.error || job.error)?.message}</p>}
   </div>;
 }

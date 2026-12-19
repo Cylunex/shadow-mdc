@@ -5,6 +5,7 @@ import { ClassificationManagement } from "./ClassificationManagement";
 import { TagManagement } from "./TagManagement";
 
 type Props = {
+  workspace?: "playlists" | "maintenance";
   actions: CatalogActions;
   works: { id: string; title: string }[];
   filters: Filters;
@@ -14,13 +15,15 @@ type Props = {
   onSaved: () => void;
 };
 
-export default function CatalogTools({ actions, works, filters, patch, onApplyFilters, onOpenWork, onSaved }: Props) {
+export default function CatalogTools({ workspace, actions, works, filters, patch, onApplyFilters, onOpenWork, onSaved }: Props) {
   return <div className="catalog-tools">
+    {workspace !== "playlists" && <>
     <CatalogLibraryTools actions={actions} />
     <TagManagement onSaved={onSaved} />
     <ClassificationManagement />
     <CatalogOrganizations works={works} onFilter={(id, role) => patch({ organizations: [id], organization_role: role ?? "" })} />
     <CatalogSeriesEditor works={works} onFilter={id => patch({ series: [id], collection: "", series_name: "" })} />
-    <CatalogPlaylists works={works} onOpenWork={onOpenWork} filters={filters} onApplyFilters={onApplyFilters} />
+    </>}
+    {workspace !== "maintenance" && <CatalogPlaylists expanded={workspace === "playlists"} works={works} onOpenWork={onOpenWork} filters={filters} onApplyFilters={onApplyFilters} />}
   </div>;
 }

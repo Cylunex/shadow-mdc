@@ -37,7 +37,7 @@
   flex: none; border-radius: 0; color: var(--secondary-text); background: none;
   padding: 0 clamp(8px, .9vw, 18px); position: relative; font-size: 15px;
 }
-.top-nav-item:nth-child(7) { margin-left: auto; }
+.top-nav-item:nth-child(6) { margin-left: auto; }
 .top-nav-item b { font-weight: 500; }
 .top-nav-item:hover, .top-nav-item.active { color: white; }
 .top-nav-item.active b { font-weight: 650; }

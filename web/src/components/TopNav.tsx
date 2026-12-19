@@ -3,25 +3,36 @@ import { memo, useEffect, useRef } from "react";
 import { ActionMenu } from "./ActionMenu";
 import { Icon, type IconName } from "./Icon";
 
-export type AppView = "actors" | "actor-detail" | "works" | "work-detail" | "categories" | "rankings" | "swipe" | "tvbox" | "subscriptions" | "tasks" | "settings";
-
-const ITEMS = [
-  { id: "works", label: "影片" }, { id: "actors", label: "演员" }, { id: "categories", label: "分类" },
-  { id: "rankings", label: "榜单" }, { id: "swipe", label: "刷流" }, { id: "tvbox", label: "影视仓" },
-  { id: "subscriptions", label: "订阅" }, { id: "tasks", label: "任务" }, { id: "settings", label: "设置" },
-] satisfies { id: AppView & IconName; label: string }[];
+// A page has a stable URL key. Moving it between sections must not break bookmarks.
+type Section = { label: string; icon: IconName; pages: readonly (readonly [string, string])[] };
+export const sections = [
+  { label: "片库", icon: "works", pages: [["works", "影片"], ["actors", "演员"], ["categories", "分类"], ["playlists", "片单"]] },
+  { label: "发现", icon: "search", pages: [["search", "综合找片"], ["stations", "全部站点"], ["tvbox", "影视仓"], ["rankings", "榜单"]] },
+  { label: "刷流", icon: "swipe", pages: [["swipe", "刷流"]] },
+  { label: "收集", icon: "book", pages: [["intake", "添加资源"], ["subscriptions", "订阅追踪"], ["downloads", "离线进度"]] },
+  { label: "整理", icon: "folder", pages: [["libraries", "扫描与整理"], ["inbox", "待确认"], ["maintenance", "资料维护"], ["tasks", "运行记录"]] },
+  { label: "源管理", icon: "list", pages: [["sources", "来源目录"], ["imports", "导入与检测"], ["publish", "分组与发布"]] },
+  { label: "设置", icon: "settings", pages: [["settings", "设置"]] },
+] as const satisfies readonly Section[];
+export type PageView = typeof sections[number]["pages"][number][0];
+export type AppView = PageView | "actor-detail" | "work-detail";
+export const pageViews: ReadonlySet<string> = new Set(sections.flatMap(group => group.pages.map(([id]) => id)));
+const ITEMS = sections.map(group => ({ ...group, id: group.pages[0][0] }));
+const parentPage = (view: AppView) => view === "work-detail" ? "works" : view === "actor-detail" ? "actors" : view;
 
 type Props = {
   view: AppView;
   onRefresh: () => void;
   status: string;
   error: boolean;
-  onChange: (view: AppView) => void;
+  onChange: (view: PageView) => void;
   badges?: Partial<Record<AppView, number>>;
 };
 
 export const TopNav = memo(function TopNav({ view, onChange, badges, status, error, onRefresh }: Props) {
-  const current = view === "work-detail" ? "works" : view === "actor-detail" ? "actors" : view;
+  const page = parentPage(view);
+  const section = ITEMS.find(group => group.pages.some(([id]) => id === page))!;
+  const current = section.id;
   const moreItems = ITEMS.slice(5);
   const activeExtra = moreItems.find(item => item.id === current);
   const nav = useRef<HTMLElement>(null);
@@ -35,7 +46,7 @@ export const TopNav = memo(function TopNav({ view, onChange, badges, status, err
     else if (active.right > bounds.right) bar.scrollLeft += active.right - bounds.right;
   }, [current]);
   return (
-    <header className="top-nav">
+    <><header className="top-nav">
       <div className="top-nav-brand">
         <svg className="mdc-logo" width="34" height="34" viewBox="0 0 36 36" aria-hidden="true">
           <path fill="currentColor" d="M4 12 12 3h21l-6 8H15l-2 3h10l7 8-8 11H2l6-8h11l2-3H11Z" />
@@ -45,7 +56,7 @@ export const TopNav = memo(function TopNav({ view, onChange, badges, status, err
       </div>
       <nav ref={nav} className="top-nav-items" aria-label="主导航">
         {ITEMS.map((item) => {
-          const count = badges?.[item.id];
+          const count = item.pages.map(([id]) => badges?.[id] ?? 0).reduce((n, count) => n + count, 0) || undefined;
           return (
             <button
               key={item.id}
@@ -54,7 +65,7 @@ export const TopNav = memo(function TopNav({ view, onChange, badges, status, err
               className={current === item.id ? "top-nav-item active" : "top-nav-item"}
               onClick={() => onChange(item.id)}
             >
-              <Icon name={item.id} />
+              <Icon name={item.icon} />
               <b>{item.label}</b>
               {typeof count === "number" && count > 0 && <em className="nav-badge">{count}</em>}
             </button>
@@ -65,7 +76,7 @@ export const TopNav = memo(function TopNav({ view, onChange, badges, status, err
         <ActionMenu label="更多导航" text={activeExtra?.label ?? "更多"}>
           {moreItems.map(item => <button key={item.id} type="button" onClick={() => onChange(item.id)}
             aria-current={current === item.id ? "page" : undefined}>
-            <Icon name={item.id} />{item.label}
+            <Icon name={item.icon} />{item.label}
             {!!badges?.[item.id] && <em className="nav-badge">{badges[item.id]}</em>}
           </button>)}
           <button type="button" onClick={onRefresh}><Icon name="refresh" />刷新数据</button>
@@ -78,5 +89,12 @@ export const TopNav = memo(function TopNav({ view, onChange, badges, status, err
         </button>
       </div>
     </header>
+    {section.pages.length > 1 && <nav className="section-nav" aria-label={section.label + "导航"}>
+      {section.pages.map(([id, label]) => <button type="button" key={id} className="ghost"
+        aria-current={page === id ? "page" : undefined} onClick={() => onChange(id)}>
+        {label}{!!badges?.[id] && <em className="nav-badge">{badges[id]}</em>}
+      </button>)}
+    </nav>}
+    </>
   );
 });

@@ -21,7 +21,8 @@ export function initialSwipeFilter(): SwipeFilter {
   return { sites: [], query: "" };
 }
 
-export function SwipeSources({ value, onApply, onClose }: {
+export function SwipeSources({ value, onApply, onClose, mixed }: {
+  mixed?: boolean;
   value: SwipeFilter; onApply: (next: SwipeFilter) => void; onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -76,7 +77,7 @@ export function SwipeSources({ value, onApply, onClose }: {
     select(next);
     setCategory(undefined);
   }
-  const blocked = unsupported || !!unknown || Boolean(category && !categories);
+  const blocked = selected.length > 512 || unsupported || !!unknown || Boolean(category && !categories);
   return <dialog ref={dialog} aria-label="刷流来源" className="swipe-source-sheet" onCancel={onClose}
     onClick={event => { if (event.target === dialog.current) onClose(); }}>
     <form onSubmit={e => {
@@ -103,7 +104,7 @@ export function SwipeSources({ value, onApply, onClose }: {
       </label>
       <div className="swipe-source-tools">
         <button type="button" className="ghost" aria-pressed={!selected.length}
-          onClick={() => changeSelection([])}>默认混刷</button>
+          onClick={() => changeSelection([])}>{mixed ? "全部可用站点" : "默认混刷"}</button>
         <input type="search" aria-label="筛选站点" placeholder={`查找站点 · ${sites.length}`} value={filter}
           onChange={e => setFilter(e.target.value)} />
       </div>
@@ -143,9 +144,10 @@ export function SwipeSources({ value, onApply, onClose }: {
         })}
       </div>
       <footer>
-        <span>{unknown && directory ? `${unknown} 个已选站点已失效，请重选`
+        <span>{selected.length > 512 ? "一次最多选择 512 个站点" : unknown && directory ? `${unknown} 个已选站点已失效，请重选`
           : unsupported ? (query.trim() ? "所选站点中有不支持搜索的来源" : "请单选分类或输入搜索词")
-          : selected.length ? `已选 ${selected.length} 站` : "默认混刷已启用的外站与插件"}</span>
+          : selected.length ? `已选 ${selected.length} 站${mixed ? " · 分类只作用于在线站点" : ""}`
+          : mixed ? "本库文件和支持当前条件的在线站点" : "默认混刷已启用的外站与插件"}</span>
         <button type="submit" disabled={blocked}>{query.trim() ? "搜索并刷" : "开始刷流"}</button>
       </footer>
     </form>

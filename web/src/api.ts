@@ -717,7 +717,7 @@ export const api = {
     const payload = z.object({ url: z.string().nullable() }).parse(await response.json());
     return payload.url;
   },
-  workPlayResolve: (workId: string, signal?: AbortSignal) =>
+  workPlayResolve: (workId: string, signal?: AbortSignal, localOnly = false) =>
     request(
       z.object({
         work_id: z.string(),
@@ -742,7 +742,7 @@ export const api = {
         vod_provider_count: z.number().optional(),
         resolve_ms: z.number().optional(),
       }),
-      `/api/works/${workId}/play`,
+      `/api/works/${workId}/play${localOnly ? "?local_only=true" : ""}`,
       { signal },
     ),
   workPlayerUrl: (workId: string) => appUrl(`/api/works/${workId}/player`) ?? `/api/works/${workId}/player`,

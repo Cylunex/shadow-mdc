@@ -15,7 +15,6 @@ vi.mock("../panels", () => ({
   Libraries: () => null, ProviderDiagnostics: () => null,
 }));
 vi.mock("../components/FieldPrioritySettings", () => ({ FieldPrioritySettings: () => null }));
-vi.mock("../components/IdentifyByUrlPanel", () => ({ IdentifyByUrlPanel: () => null }));
 
 let root: Root;
 let container: HTMLDivElement;
@@ -32,7 +31,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it("shows status and local settings while offline tasks and pipeline remain pending", async () => {
+it("shows status and local settings without requesting downloads or waiting for pipeline", async () => {
   vi.mocked(api.panStatus).mockResolvedValue(panStatusSchema.parse({
     provider: "fixture", configured: true, available: true, reason: "ready", account: { user_name: "fixture-user" },
   }));
@@ -43,8 +42,9 @@ it("shows status and local settings while offline tasks and pipeline remain pend
   vi.mocked(api.panOfflineTasks).mockReturnValue(new Promise(() => undefined));
   vi.mocked(api.panPipeline).mockReturnValue(new Promise(() => undefined));
   vi.mocked(api.mediaServer).mockRejectedValue(new Error("not configured"));
-  await act(async () => root.render(<SettingsView libraries={[]} busy={null} run={async () => undefined} report={() => undefined} />));
+  await act(async () => root.render(<SettingsView navigate={vi.fn()} busy={null} run={async () => undefined} report={() => undefined} />));
   expect(container.textContent).toContain("fixture-user");
+  expect(api.panOfflineTasks).not.toHaveBeenCalled();
   expect(container.textContent).toContain("fixture · 可用");
   expect([...container.querySelectorAll("input")].some((input) => input.value === "fixture-client")).toBe(true);
 });

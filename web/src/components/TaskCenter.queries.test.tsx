@@ -25,14 +25,14 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it("does not reload offline tasks every time the event stream sends a new task snapshot", async () => {
+it("leaves offline tasks to the downloads page while receiving task snapshots", async () => {
   for (let progress = 0; progress < 5; progress++) {
     await act(async () => root.render(<TaskCenter tasks={[{
       id: "task", kind: "scan", scope: "fixture", status: "running", summary: { progress },
       error: null, created_at: "", finished_at: null,
     }]} busy={null} onChanged={async () => undefined} report={() => undefined} />));
   }
-  expect(api.panOfflineTasks).toHaveBeenCalledTimes(1);
+  expect(api.panOfflineTasks).not.toHaveBeenCalled();
 });
 
 it("combines task type and status filters and clears empty results", async () => {

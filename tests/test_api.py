@@ -137,6 +137,10 @@ def test_library_scan_api_smoke(
         assert play.status_code == 200, play.text
         local = next(source for source in play.json()["sources"] if source["kind"] == "local")
         assert local["version_id"] == local["source_id"] == item["id"]
+        restricted = client.get("/api/works/local-work/play?local_only=true").json()
+        assert restricted["sources"] == [local]
+        assert restricted["chosen"] == local
+        assert not restricted["sites_loaded"]
         ranged = client.get(local["url"], headers={"Range": "bytes=0-2"})
         assert ranged.status_code == 206
         assert ranged.content == b"not"

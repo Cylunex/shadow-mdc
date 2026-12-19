@@ -1,3 +1,4 @@
+import { StationLibrary } from "./StationLibrary";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api, appUrl, type ChannelCard } from "../api";
@@ -7,7 +8,6 @@ import pluginUrl from "../plugins/mdc-swipe.js?url";
 import "./tvboxChannels.css";
 
 const Swipe = lazy(() => import("./SwipeFeedView").then(m => ({ default: m.SwipeFeedView })));
-export type StationStart = ChannelCard;
 type Site = Awaited<ReturnType<typeof api.swipeSites>>["sites"][number];
 type Mode = "首页" | "推荐" | "分类" | "搜索" | "图文" | "分区";
 type Section = Awaited<ReturnType<typeof api.swipeHome>>["items"][number];
@@ -23,8 +23,8 @@ export function TvBoxSwipe({ filter, onExit }: { filter: SwipeFilter; onExit: ()
     el?.showModal();
     return () => el?.close();
   }, []);
-  return <dialog className="tvbox-swipe" ref={dialog} onCancel={onExit} aria-label="影视仓刷流">
-    <Suspense fallback={<button onClick={onExit}>返回影视仓</button>}>
+  return <dialog className="tvbox-swipe" ref={dialog} onCancel={onExit} aria-label="站点刷流">
+    <Suspense fallback={<button onClick={onExit}>返回列表</button>}>
       <Swipe initialSources={filter} onExit={onExit} onOpenDetail={() => {}} report={report} />
     </Suspense>
     {notice && <button className="tvbox-notice" onClick={() => report("")}>{notice} ×</button>}
@@ -41,7 +41,8 @@ function Poster({ card }: { card: ChannelCard }) {
   </div>;
 }
 
-function Grid({ cards, open, layout = "grid", wide }: {
+export function Grid({ cards, open, layout = "grid", wide, showSite }: {
+  showSite?: boolean;
   cards: ChannelCard[]; open: (card: ChannelCard) => void; layout?: Section["layout"]; wide?: boolean;
 }) {
   const unique = new Map(cards.map(card => [identity(card), card]));
@@ -50,14 +51,14 @@ function Grid({ cards, open, layout = "grid", wide }: {
       <button type="button" className="tvbox-film" onClick={() => open(item)}>
         <Poster card={item} />
         <strong>{item.title || item.id}</strong>
-        <span className="muted">{[item.year, item.author?.name, item.tags?.slice(0, 3).join(" · ")].filter(Boolean).join(" · ")}</span>
+        <span className="muted">{[showSite && (item.siteName || item.site), item.year, item.author?.name, item.tags?.slice(0, 3).join(" · ")].filter(Boolean).join(" · ")}</span>
         {(layout === "list" || layout === "banner") && item.description && <span>{item.description}</span>}
       </button>
     </li>)}
   </ul>;
 }
 
-function StationDetail({ card, back, open, explore, name }: {
+export function StationDetail({ card, back, open, explore, name }: {
   card: ChannelCard; back: () => void; open: (item: ChannelCard) => void;
   explore?: (term: string) => void; name: string;
 }) {
@@ -69,7 +70,7 @@ function StationDetail({ card, back, open, explore, name }: {
   const item = data ?? card;
   const article = item.kind === "article";
   const episodes = (data?.episodes ?? []).map(ep => ({
-    id: JSON.stringify([ep.playlistId, ep.id]), title: ep.title, line: ep.line || ep.playlistId || "",
+    id: card.site.startsWith("tvbox:") ? ep.id : JSON.stringify([ep.playlistId, ep.id]), title: ep.title, line: ep.line || ep.playlistId || "",
     selection: { id: ep.id, playlistId: ep.playlistId },
   }));
   const chip = (term: string, text: string) => explore
@@ -78,6 +79,7 @@ function StationDetail({ card, back, open, explore, name }: {
   return <TvBoxPlayer onBack={back} title={item.title || String(item.id)} poster={<Poster card={item} />}
     subtitle={[name, item.year, item.badge, item.score ? `${item.score} 分` : "", item.author?.name,
       item.publishedAt ? new Date(item.publishedAt).toLocaleDateString() : ""].filter(Boolean).join(" · ")}
+    playbackKey={card.site.startsWith("tvbox:") ? card.site + ":" + card.id : undefined}
     loading={detail.isFetching} problem={detail.error} retry={() => void detail.refetch()}
     episodes={episodes} article={article} resolve={async (episode, signal, refresh) => {
       const selection = episodes.find(e => e.id === episode.id)?.selection;
@@ -88,6 +90,7 @@ function StationDetail({ card, back, open, explore, name }: {
         ...line, url: appUrl(line.url)!, kind: "vod", skip_proxy: true, playable_in_app: true, version_id: episode.id,
       }));
     }}>
+    {!article && <StationLibrary title={item.title || String(item.id)} />}
     {!!item.people?.length && <div className="tvbox-categories station-terms" aria-label="演职员">
       {item.people.map(p => chip(p.name, [p.role, p.name].filter(Boolean).join(" · ")))}</div>}
     {!!item.tags?.length && <div className="tvbox-categories station-terms" aria-label="标签">
@@ -105,8 +108,8 @@ function StationDetail({ card, back, open, explore, name }: {
   </TvBoxPlayer>;
 }
 
-function Channel({ site, start, onSwipe, revision }: {
-  site: Site; start?: ChannelCard; onSwipe: (filter: SwipeFilter) => void; revision: number;
+function Channel({ site, onSwipe, revision }: {
+  site: Site; onSwipe: (filter: SwipeFilter) => void; revision: number;
 }) {
   const has = (cap: string) => site.capabilities.includes(cap);
   const tabs: Mode[] = [];
@@ -116,7 +119,7 @@ function Channel({ site, start, onSwipe, revision }: {
   if (has("search")) tabs.push("搜索");
   if (has("articles")) tabs.push("图文");
   const [mode, setMode] = useState<Mode>(tabs[0] || "推荐");
-  const [stack, setStack] = useState<ChannelCard[]>(start ? [start] : []);
+  const [stack, setStack] = useState<ChannelCard[]>([]);
   const card = stack.at(-1);
   const [category, setCategory] = useState("");
   const [section, setSection] = useState<Section>();
@@ -293,23 +296,28 @@ function Channel({ site, start, onSwipe, revision }: {
   </>;
 }
 
-export function TvBoxChannels({ start, onSwipe }: { start?: ChannelCard; onSwipe: (filter: SwipeFilter) => void }) {
-  const [id, setId] = useState(start?.site);
+export function useDirectory(enabled = true) {
+  return useQuery({
+    queryKey: ["tvbox", "channels", "sites"], enabled,
+    queryFn: ({ signal }) => api.swipeSites(signal), staleTime: 30_000,
+  });
+}
+
+export function TvBoxChannels({ onSwipe, initialId, onSelect }: {
+  initialId?: string; onSwipe: (filter: SwipeFilter) => void; onSelect?: (id: string) => void;
+}) {
+  const [id, setId] = useState(initialId);
   const [keyword, setKeyword] = useState("");
   const [revision, refresh] = useState(0);
-  const [entry, setEntry] = useState(start);
   function choose(value: string) {
     setKeyword("");
-    if (value !== id) setEntry(undefined);
+    if (value !== id) onSelect?.(value);
     setId(value);
   }
-  const directory = useQuery({
-    queryKey: ["tvbox", "channels", "sites", revision],
-    queryFn: ({ signal }) => api.swipeSites(signal),
-  });
+  const directory = useDirectory();
   const all = directory.data?.sites ?? [];
   const visible = all.filter(s => (s.name + " " + s.id).toLowerCase().includes(keyword.trim().toLowerCase()));
-  const selected = all.find(site => site.id === id) ?? all[0];
+  const selected = id ? all.find(site => site.id === id) : all[0];
   return <div className="tvbox-channels">
     <div className="tvbox-toolbar station-directory">
       <input type="search" value={keyword} aria-label="查找站点" placeholder={`查找站点 · ${all.length}`}
@@ -317,6 +325,7 @@ export function TvBoxChannels({ start, onSwipe }: { start?: ChannelCard; onSwipe
       <select value={selected?.id || ""} aria-label="选择浏览站点" onChange={event => {
         choose(event.target.value);
       }}>
+        {!selected && <option value="">选择站点</option>}
         {selected && !visible.includes(selected) && <option value={selected.id}>{selected.name}（当前）</option>}
         {sources.map(([kind, label]) => {
           const rows = visible.filter(s => s.kind === kind);
@@ -325,7 +334,7 @@ export function TvBoxChannels({ start, onSwipe }: { start?: ChannelCard; onSwipe
           </optgroup>;
         })}
       </select>
-      <button className="ghost" onClick={() => { setEntry(undefined); refresh(Date.now()); }}>刷新站点</button>
+      <button className="ghost" disabled={directory.isFetching} onClick={() => { void directory.refetch(); refresh(Date.now()); }}>刷新站点</button>
       <a download="mdc-swipe.js" href={pluginUrl}>下载 HGhub 插件</a>
     </div>
     {keyword && <div className="tvbox-categories station-terms">{visible.length ? visible.slice(0, 16).map(s =>
@@ -333,8 +342,8 @@ export function TvBoxChannels({ start, onSwipe }: { start?: ChannelCard; onSwipe
     {directory.isLoading && <p role="status">正在读取站点…</p>}
     {directory.error && <p role="alert">{directory.error.message}</p>}
     {directory.data?.unavailable ? <p className="muted">{directory.data.unavailable} 个站点或目录暂不可用</p> : null}
-    {directory.data && !all.length && <p>暂无来源。可在「导入和管理片源」添加影视仓，或配置本地插件。</p>}
-    {selected && <Channel key={selected.id + revision} site={selected} onSwipe={onSwipe}
-      start={entry?.site === selected.id ? entry : undefined} revision={revision} />}
+    {directory.data && !all.length && <p>暂无来源。请到「源管理」导入影视仓，或配置本地插件。</p>}
+    {directory.data && id && !selected && <p role="status">所选站点已不可用，请重新选站。</p>}
+    {selected && <Channel key={selected.id + revision} site={selected} onSwipe={onSwipe} revision={revision} />}
   </div>;
 }

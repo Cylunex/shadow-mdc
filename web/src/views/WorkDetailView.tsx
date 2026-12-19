@@ -143,6 +143,8 @@ export function WorkDetailView(props: {
   busy: string | null;
   backLabel?: string;
   onBack: () => void;
+  onCollect?: (title: string) => void;
+  onFindOnline?: (query: string, alternative?: string) => void;
   onOpenWork: (workId: string) => void;
   onToggleWant?: (workId: string, wanted: boolean) => void | Promise<void>;
   onSave: (workId: string, payload: WorkUpdate) => Promise<void>;
@@ -318,6 +320,12 @@ export function WorkDetailView(props: {
     }
   }
 
+  function jumpTo(id: string) {
+    const heading = document.getElementById(id);
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView?.({ block: "center" });
+  }
+
   const backText = props.backLabel ?? "← 返回影片列表";
 
   if (loading && !work) {
@@ -367,11 +375,7 @@ export function WorkDetailView(props: {
           {backText}
         </button>
         <div className="work-page-toolbar-actions">
-          <select aria-label="跳至作品详情章节" value="" onChange={event => {
-            const heading = document.getElementById(event.currentTarget.value);
-            heading?.focus({ preventScroll: true });
-            heading?.scrollIntoView?.({ block: "center" });
-          }}>
+          <select aria-label="跳至作品详情章节" value="" onChange={event => jumpTo(event.currentTarget.value)}>
             <option value="">跳至章节…</option>
             <option value="work-plot">简介</option><option value="work-samples">片段图片</option>
             <option value="work-reviews">精选评价</option><option value="work-magnets">磁力链接</option>
@@ -475,6 +479,11 @@ export function WorkDetailView(props: {
                 <Icon name="play" filled />{playerBusy ? "查找片源中…" : lastPosition
                   ? `继续播放 · ${playbackTime(lastPosition.seconds)}` : "播放"}
               </button>
+              {props.onFindOnline && (work.primary_code || work.title) &&
+                <button type="button" className="ghost" title="使用番号或片名搜索在线站点"
+                  onClick={() => props.onFindOnline?.(work.primary_code || work.title, work.title)}>
+                  <Icon name="search" />在线找片
+                </button>}
           {props.onToggleWant && (
             <button
               type="button"
@@ -483,6 +492,14 @@ export function WorkDetailView(props: {
               onClick={() => void props.onToggleWant?.(work.id, !work.want_list)}
             ><Icon name="book" filled={work.want_list} />{work.want_list ? "取消想看" : "想看"}</button>
           )}
+            </div>
+            <div className="work-resources" aria-label="作品资源">
+              <button type="button" className="ghost" onClick={() => jumpTo("work-assets")}>关联文件 {work.assets.length}</button>
+              <button type="button" className="ghost" onClick={() => jumpTo("work-magnets")}>磁力 {work.magnets.length}</button>
+              {offlineTasks.length > 0 && <button type="button" className="ghost"
+                onClick={() => jumpTo("work-offline")}>离线任务 {offlineTasks.length}</button>}
+              {props.onCollect && <button type="button" className="ghost"
+                onClick={() => props.onCollect?.([work.primary_code, work.title].filter(Boolean).join(" · "))}>添加资源</button>}
             </div>
             <dl className="work-page-meta-table work-page-meta-table--labeled">
               <MetaRow label="演职员">
@@ -681,9 +698,8 @@ export function WorkDetailView(props: {
               <button type="button" className="secondary" disabled={playerBusy}
                 onClick={startOnlinePlayback}>{playerBusy ? "解析中…" : "在线播放"}</button>
             </div>
-            <p className="muted">可在「榜单 → 多源搜索」勾选磁力并保存到作品。</p>
             {(work.magnets ?? []).length === 0
-              ? <p className="muted">暂无已保存磁力。可在「榜单 → 多源番号搜索」勾选后保存到作品。</p>
+              ? <p className="muted">暂无已保存磁力。可在「发现 → 榜单」搜索番号，勾选磁力后保存。</p>
               : (
                 <div className="magnet-list">
                   {(work.magnets ?? []).map((magnet) => {
@@ -758,7 +774,7 @@ export function WorkDetailView(props: {
           {offlineTasks.length > 0 && (
             <section className="work-page-section work-offline-strip">
               <div className="work-related-head">
-                <h2>离线任务</h2>
+                <h2 id="work-offline" tabIndex={-1}>离线任务</h2>
                 <span className="muted">{offlineTasks.length}</span>
               </div>
               <div className="magnet-list">

@@ -1915,7 +1915,7 @@ a.javranking-badge:hover { border-color: #6ec8b8; color: #fff; }
 .tvbox-view label:has(input[type="checkbox"]) { display: inline-flex; align-items: center; gap: .4rem; }
 .tvbox-grid, .tvbox-manage-list { list-style: none; padding: 0; margin: 0; }
 .tvbox-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(145px, 100%), 1fr)); gap: .9rem; }
-.tvbox-film { display: grid; gap: .35rem; text-align: start; width: 100%; background: none; border-color: transparent; padding: .28rem; }
+.tvbox-film { color: inherit; grid-template-columns: minmax(0, 1fr); display: grid; gap: .35rem; text-align: start; width: 100%; background: none; border-color: transparent; padding: .28rem; }
 .tvbox-film strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tvbox-film:hover, .tvbox-film:focus-visible { border-color: var(--tvbox-accent); }
 .tvbox-poster { position: relative; display: grid; place-items: center; aspect-ratio: 2/3; color: var(--tvbox-accent); background: linear-gradient(140deg, #1b3739, var(--panel)); border-radius: .65rem; overflow: hidden; font-size: 2rem; }
