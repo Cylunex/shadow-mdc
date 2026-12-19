@@ -11,7 +11,7 @@ import { createToolsRouter } from './routes/tools.js';
 import { createDownloadRouter } from './routes/download.js';
 import { createSessionRouter } from './routes/session.js';
 import { createMediaRouter, proxyUrl } from './routes/media.js';
-import { discoverCategories } from './plugins/category-discovery.js';
+import { discoverCategories, discoveredCategoryPage } from './plugins/category-discovery.js';
 import { browserInfo, browserQueueInfo } from './util/browser-fetch.js';
 import { registerSupportFiles } from './util/tools-catalog.js';
 import { listToolSites, getToolSite, toolSiteSummary } from './util/tool-sites.js';
@@ -203,7 +203,7 @@ apiRouter.get('/api/browse/:id', async (req, res) => {
   let categoryUrls = {};
   if (src) {
     for (const c of categories.slice(0, 80)) {
-      const u = categoryUrlFor(sourceId, c.id, 1);
+      const u = discoveredCategoryPage(sourceId, c.id) || categoryUrlFor(sourceId, c.id, 1);
       if (u) categoryUrls[c.id] = u;
     }
   }
@@ -467,7 +467,7 @@ apiRouter.get('/api/search', async (req, res) => {
     const page = await searchAll(q, cursor);
     return res.json(page);
   } catch (e) {
-    res.status(502).json({ error: e.message || String(e), items: [], nextCursor: null, hasMore: false });
+    res.status(e.status >= 400 && e.status < 600 ? e.status : 502).json({ error: e.message || String(e), items: [], nextCursor: null, hasMore: false });
   }
 });
 
@@ -496,7 +496,7 @@ apiRouter.post('/api/resolve', async (req, res) => {
       if (stream?.url) {
         // 浏览器直接拉跨域媒体会被 ORB / Referer 拦（phncdn、3go 等），
         // 统一换成同源代理地址；上游地址保留在 directUrl 里供「复制直链」。
-        const referer = card.pageUrl || stream.referer || '';
+        const referer = stream.referer || card.pageUrl || '';
         const wrap = (raw, type) => proxyUrl(raw, { type, referer });
         const proxied = {
           ...stream,
@@ -519,7 +519,7 @@ apiRouter.post('/api/resolve', async (req, res) => {
       throw e;
     }
   } catch (e) {
-    res.status(502).json({ error: e.message || String(e) });
+    res.status(e.status >= 400 && e.status < 600 ? e.status : 502).json({ error: e.message || String(e) });
   }
 });
 
@@ -577,24 +577,14 @@ apiRouter.get('/api/png-hls', async (req, res) => {
  */
 async function categoryFeedViaTemplate(src, slug, cursor) {
   const page = Number(cursor?.page) || 1;
-  const url = categoryUrlFor(src.id, slug, page);
+  const first = page === 1 && discoveredCategoryPage(src.id, slug);
+  const url = first || categoryUrlFor(src.id, slug, page);
   if (!url) return null;
   const parse = src.parseListing;
   if (typeof parse !== 'function') return null;
   const reqOpts = { referer: src.base || url };
-  let attempt = await fetchText(url, reqOpts);
-  let items = parse(attempt.body) || [];
-  if (!items.length && attempt.status >= 400) {
-    // 少数站对移动 UA 直接 403/404，换桌面头再试一次
-    const retry = await fetchText(url, { ...reqOpts, desktop: true, retry: false }).catch(() => null);
-    if (retry) {
-      const retryItems = parse(retry.body) || [];
-      if (retryItems.length) {
-        attempt = retry;
-        items = retryItems;
-      }
-    }
-  }
+  const attempt = await fetchText(url, reqOpts);
+  const items = parse(attempt.body) || [];
   const status = attempt.status;
   if (!items.length) {
     // 真的没内容才报错；有些站用 404 状态码给分类页（drtuber / anyporn 就是这样），

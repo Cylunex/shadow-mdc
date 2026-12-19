@@ -7,6 +7,7 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
+from functools import partial
 from time import monotonic
 from urllib.parse import urljoin
 
@@ -58,19 +59,28 @@ class PlaybackSession:
         return key
 
     def rewrite_manifest(self, source_url: str, text: str, *, relative_prefix: str = "") -> str:
-        def rewrite(value: str) -> str:
+        def rewrite(value: str, mime: str = "") -> str:
             if "{$" in value:
                 raise TvBoxError("此播放清单需要变量替换")
             url = str(http_url(urljoin(source_url, value), allow_http=self.allow_http))
-            return relative_prefix + self.register(url)
+            return relative_prefix + self.register(url, mime)
+
+        def rewrite_uri(match: re.Match[str], mime: str) -> str:
+            return f'"{rewrite(match[1], mime)}"'
 
         lines = []
+        variant = False
         for line in text.splitlines():
             line = line.strip()
             if line.startswith("#"):
-                line = _URI.sub(lambda match: f'"{rewrite(match[1])}"', line)
+                if line.startswith("#EXT-X-STREAM-INF:"):
+                    variant = True
+                playlist = line.startswith(("#EXT-X-MEDIA:", "#EXT-X-I-FRAME-STREAM-INF:"))
+                line = _URI.sub(partial(rewrite_uri, mime=HLS if playlist else ""), line)
             elif line:
-                line = rewrite(line)
+                # A player may send Range even on extensionless child playlists.
+                line = rewrite(line, HLS if variant else "")
+                variant = False
             lines.append(line)
         return "\n".join(lines) + "\n"
 

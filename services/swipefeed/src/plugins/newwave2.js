@@ -1,19 +1,46 @@
-/**
- * 2026-10-18 第二批（来自 tool/ 新脚本）：
- *
- *  · 18j     —— `Richy-18j.txt`（18J.TV 去广告·隐私·下载）
- *      列表 `a[href=/artdetail-<id>/]`，卡片标题在 `.post-item-title`，封面在 `background-image: url(&quot;…&quot;)`；
- *      详情页（artdetail）里直接带 `m3u8.*.com/.../index.m3u8`，不需要播放页。
- *  · avjb    —— `Richy-bv.txt` / `Richy-bv1.txt`（AVJB 去广告 + 悬浮下载）
- *      卡片 `div.item[data-vid] > a[href=https://avjb.com/video/<id>/<slug>/][title]`；
- *      详情页 `https://avjb.com/video/<id>/<slug>/` 里有 `oss.rw.*.com/.../hls/index.m3u8`。
- *  · 91rb    —— `91rb-vip-unlock.user v1.2.txt`（91rb 无限看 · VIP 直通）
- *      列表走 KVS 的 `/latest-updates/<n>/`；播放按脚本里那套「自动注册一次性账号拿 token」：
- *        POST {API}/user/register  form: username/email/pass/repass  (Device-Type: android) → content.token
- *        GET  {API}/videos/detail?id=<id>  headers: token/Authorization/access_token → content.video_url (m3u8)
- *      token 进程内缓存 50 分钟，失败自动重新注册一次。
- */
-import { fetchText } from '../util/http.js';
+// Only consume media explicitly published by the page. Never create accounts.
+import { collectHrefCards, fetchText, unescape } from '../util/http.js';
+import { capturePage } from '../util/browser-fetch.js';
+import { kvsFlashvarsParser } from './factory.js';
+
+async function readPage(url, base) {
+  const { status, body } = await fetchText(url, { referer: base + '/', headers: UA_REF });
+  if (status >= 400) throw Object.assign(new Error(`HTTP ${status}`), { status });
+  return body;
+}
+
+function pageResult(items, page) {
+  return { items, hasMore: !!items.length, nextCursor: items.length ? { page: page + 1 } : null };
+}
+
+function categoryLinks(base, folder, parse) {
+  return {
+    base,
+    categoryTemplate: `/${folder}/{slug}/`,
+    async categories() {
+      const html = await readPage(base + '/', base);
+      const result = new Map();
+      const links = /<a\b[^>]*\bhref=["']\/([\w-]+)\/([\w-]+)\/?["'][^>]*>([\s\S]{1,300}?)<\/a>/gi;
+      for (const [, kind, id, body] of html.matchAll(links)) {
+        const displayName = decode(body);
+        if (kind === folder && displayName && displayName.length <= 100) result.set(id, { id, displayName });
+      }
+      return [...result.values()].slice(0, 100);
+    },
+    async categoryPage(id, cursor) {
+      if (!/^[\w-]{1,100}$/.test(id)) throw new Error('无效分类');
+      const page = Math.max(1, cursor?.page ?? 1);
+      const url = `${base}/${folder}/${id}/` + (page > 1 ? `${page}/` : '');
+      return pageResult(parse(await readPage(url, base)), page);
+    },
+  };
+}
+
+function detailUrl(card, base, path) {
+  const page = new URL(card.pageUrl || path, base);
+  if (page.origin !== base || page.username || page.password) throw new Error('无效详情页');
+  return page.href;
+}
 
 const UA = { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36' };
 const UA_REF = { ...UA, 'accept-language': 'zh-CN,zh;q=0.9' };
@@ -34,6 +61,11 @@ function dur(text) {
 const J18 = 'https://18j.tv';
 
 function cards18j(html) {
+  const current = collectHrefCards(html, {
+    site: '18j', base: J18,
+    hrefRe: /href=["'](\/v\/([\w-]+)\/?)["']/gi,
+  });
+  if (current.length) return current;
   const out = [];
   const seen = new Set();
   const chunks = String(html).split(/<a href="\/artdetail-/).slice(1);
@@ -66,38 +98,26 @@ function cards18j(html) {
 }
 
 export const e18j = {
-  id: '18j',
-  name: '18J',
-  displayName: '18J.TV',
+  id: '18j', name: '18J', displayName: '18J.TV',
+  ...categoryLinks(J18, 't', cards18j),
+  parseListing: cards18j,
   async nextPage(cursor) {
     const page = Math.max(1, cursor?.page ?? 1);
-    const urls = [`${J18}/index.php/art/index/index.html?page=${page}`, `${J18}/`];
-    for (const url of urls) {
-      try {
-        const { status, body } = await fetchText(url, { referer: J18 + '/', headers: UA_REF });
-        if (status >= 400) continue;
-        const items = cards18j(body);
-        if (items.length) return { items, nextCursor: { page: page + 1 }, hasMore: true };
-      } catch { /* 换下一个路由 */ }
-    }
-    return { items: [], nextCursor: null, hasMore: false };
+    const url = page === 1 ? J18 + '/' : `${J18}/new/${page}/`;
+    return pageResult(cards18j(await readPage(url, J18)), page);
   },
   async search(q, cursor) {
     const page = Math.max(1, cursor?.page ?? 1);
-    const url = `${J18}/index.php/art/search/index.html?keyword=${encodeURIComponent(String(q || ''))}` + (page > 1 ? `&page=${page}` : '');
-    try {
-      const { status, body } = await fetchText(url, { referer: J18 + '/', headers: UA_REF });
-      if (status >= 400) return { items: [], nextCursor: null, hasMore: false };
-      const items = cards18j(body);
-      return { items, nextCursor: items.length ? { page: page + 1 } : null, hasMore: items.length > 0 };
-    } catch { return { items: [], nextCursor: null, hasMore: false }; }
+    const url = `${J18}/s/?wd=${encodeURIComponent(q.trim())}&page=${page}`;
+    return pageResult(cards18j(await readPage(url, J18)), page);
   },
   async resolve(card) {
-    const pageUrl = card.pageUrl || `${J18}/artdetail-${card.id}/`;
-    const { status, body } = await fetchText(pageUrl, { referer: J18 + '/', headers: UA_REF });
-    if (status >= 400) throw new Error(`18j 详情页 HTTP ${status}`);
-    const url = (body.match(/https?:\/\/[^"'\s<>\\]+\.m3u8[^"'\s<>\\]*/i) || [])[0];
-    if (!url) throw new Error('18j 未找到 m3u8');
+    const pageUrl = detailUrl(card, J18, `/artdetail-${card.id}/`);
+    const body = await readPage(pageUrl, J18);
+    const raw = body.match(/"contentUrl"\s*:\s*"([^"]+)"/i)?.[1] ||
+      body.match(/https?:\/\/[^"'\s<>\\]+\.m3u8[^"'\s<>\\]*/i)?.[0];
+    const url = unescape(raw);
+    if (!/^https?:\/\/\S+\.m3u8(?:[?#]|$)/i.test(url)) throw new Error('页面未提供 HLS 地址');
     return { url, type: 'hls', qualities: [{ label: '自动', url }], referer: pageUrl };
   },
 };
@@ -196,131 +216,37 @@ export const avjb = {
 /* ───────────────────────────── 91rb ───────────────────────────── */
 
 const RB = 'https://www.91rb.net';
-const RB_API = 'https://api.vuecloudrb.com';
-let rbToken = '';
-let rbTokenAt = 0;
-
-async function rbRegister() {
-  const rnd = Math.random().toString(36).replace(/[^a-z0-9]/g, '').slice(0, 9);
-  const user = `rb${rnd}u`;
-  const pass = `Rb${rnd}91x`;
-  const { status, body } = await fetchText(`${RB_API}/user/register`, {
-    method: 'POST',
-    referer: RB + '/',
-    headers: {
-      ...UA,
-      'content-type': 'application/x-www-form-urlencoded',
-      'device-type': 'android',
-      accept: 'application/json',
-    },
-    body: new URLSearchParams({ username: user, email: `${user}@163.com`, pass, repass: pass }).toString(),
-    timeout: 20000,
-  });
-  if (status >= 400) throw new Error(`91rb 注册 HTTP ${status}`);
-  let json = {};
-  try { json = JSON.parse(body); } catch { /* */ }
-  const token = json?.content?.token;
-  if (!token) throw new Error(`91rb 自动注册失败：${json?.message || 'no token'}`);
-  rbToken = token;
-  rbTokenAt = Date.now();
-  return token;
-}
-
-async function rbTokenGet(force = false) {
-  if (!force && rbToken && Date.now() - rbTokenAt < 50 * 60_000) return rbToken;
-  return rbRegister();
-}
 
 function cards91rb(html) {
-  const out = [];
-  const seen = new Set();
-  const re = /<a href="(https:\/\/www\.91rb\.net\/videos\/(\d+)\/[^"]+\/)"\s+title="([^"]*)"[\s\S]{0,700}?data-original="([^"]+)"/g;
-  for (const m of String(html).matchAll(re)) {
-    const id = m[2];
-    if (seen.has(id)) continue;
-    seen.add(id);
-    out.push({
-      site: '91rb',
-      id,
-      title: decode(m[3]) || `91rb ${id}`,
-      cover: m[4] && /^https?:/i.test(m[4]) ? m[4] : null,
-      duration: null,
-      pageUrl: m[1],
-      aspect: 'horizontal',
-      extra: {},
-    });
-  }
-  return out;
+  const links = html.split(RB + '/videos/').join('/videos/');
+  return collectHrefCards(links, {
+    site: '91rb', base: RB,
+    hrefRe: /href=["'](\/videos\/(\d+)\/[^"']*)["']/gi,
+  });
 }
 
 export const rb91 = {
-  id: '91rb',
-  name: '91rb',
-  displayName: '91rb',
+  id: '91rb', name: '91rb', displayName: '91rb',
+  ...categoryLinks(RB, 'categories', cards91rb),
+  parseListing: cards91rb,
   async nextPage(cursor) {
     const page = Math.max(1, cursor?.page ?? 1);
-    const urls = page <= 1 ? [`${RB}/`, `${RB}/latest-updates/`] : [`${RB}/latest-updates/${page}/`];
-    for (const url of urls) {
-      try {
-        const { status, body } = await fetchText(url, { referer: RB + '/', headers: UA_REF });
-        if (status >= 400) continue;
-        const items = cards91rb(body);
-        if (items.length) return { items, nextCursor: { page: page + 1 }, hasMore: true };
-      } catch { /* next */ }
-    }
-    return { items: [], nextCursor: null, hasMore: false };
+    const url = page === 1 ? RB + '/' : `${RB}/latest-updates/${page}/`;
+    return pageResult(cards91rb(await readPage(url, RB)), page);
   },
   async search(q, cursor) {
     const page = Math.max(1, cursor?.page ?? 1);
-    const url = `${RB}/search/?q=${encodeURIComponent(String(q || ''))}` + (page > 1 ? `&page=${page}` : '');
-    try {
-      const { status, body } = await fetchText(url, { referer: RB + '/', headers: UA_REF });
-      if (status >= 400) return { items: [], nextCursor: null, hasMore: false };
-      const items = cards91rb(body);
-      return { items, nextCursor: items.length ? { page: page + 1 } : null, hasMore: items.length > 0 };
-    } catch { return { items: [], nextCursor: null, hasMore: false }; }
+    const url = `${RB}/search?wd=${encodeURIComponent(q.trim())}&page=${page}`;
+    return pageResult(cards91rb(await readPage(url, RB)), page);
   },
   async resolve(card) {
-    // 先走脚本里那套「CDN 直连」：delivery.* 不校验签名，只要 id 就能拼出清单
-    const bucket = Math.floor(Number(card.id) / 1000) * 1000;
-    const hosts = ['https://delivery.douyinpaly.com', 'https://delivery.douyincontent.com'];
-    const suffixes = ['', '_1080p', '_720p', '_480p'];
-    for (const host of hosts) {
-      for (const sfx of suffixes) {
-        const url = `${host}/hls/contents/videos/${bucket}/${card.id}/${card.id}${sfx}.mp4/index.m3u8`;
-        try {
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 15000);
-          const r = await fetch(url, { headers: { ...UA, Referer: card.pageUrl || RB + '/' }, signal: ctrl.signal, redirect: 'follow' });
-          const ok = r.status === 200;
-          const text = ok ? (await r.text()).slice(0, 200) : '';
-          clearTimeout(timer);
-          if (ok && text.includes('#EXTM3U')) {
-            return { url, type: 'hls', qualities: [{ label: '自动', url }], referer: card.pageUrl || RB + '/' };
-          }
-        } catch { /* 换下一个候选 */ }
-      }
-    }
-    // 再退到站点 API（带自动注册的 token）
-    const hdr = (t) => ({ ...UA, 'device-type': 'android', token: t, authorization: t, access_token: t, accept: 'application/json' });
-    const ask = async (token) => {
-      const { status, body } = await fetchText(`${RB_API}/videos/detail?id=${encodeURIComponent(card.id)}`, {
-        referer: RB + '/', headers: hdr(token), timeout: 20000,
-      });
-      let json = {};
-      try { json = JSON.parse(body); } catch { /* */ }
-      if (status >= 400) return null;
-      const c = json?.content || {};
-      return c.video_url || c.video_secondary_url || c.m3u8 || c.url || null;
-    };
-    let url = await ask(await rbTokenGet());
-    if (!url) url = await ask(await rbTokenGet(true)); // token 过期 → 重新注册一次
-    if (!url) throw new Error('91rb 未取到播放地址');
-    return {
-      url,
-      type: /\.m3u8/i.test(url) ? 'hls' : 'mp4',
-      qualities: [{ label: '自动', url }],
-      referer: card.pageUrl || RB + '/',
-    };
+    const pageUrl = detailUrl(card, RB, `/videos/${card.id}/`);
+    const body = await readPage(pageUrl, RB);
+    const stream = kvsFlashvarsParser(body);
+    if (stream) return { ...stream, referer: pageUrl };
+    const shot = await capturePage(pageUrl, { timeoutMs: 20000, waitMs: 10000 });
+    const url = shot?.media.find(u => /\.m3u8(?:[?#]|$)/i.test(u) && !/preview|trailer/i.test(u));
+    if (!url) throw Object.assign(new Error('详情页未提供公开播放源'), { status: 422 });
+    return { url, type: 'hls', qualities: [{ label: '自动', url }], referer: pageUrl };
   },
 };

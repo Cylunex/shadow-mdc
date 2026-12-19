@@ -1,16 +1,19 @@
 """Local HPP modules. Only the parent owns the network and the source allowlist."""
 
 import asyncio
+import base64
 import contextlib
 import json
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import time
 from typing import Annotated, Literal
+from urllib.parse import urlencode
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from ..tvbox_http import TvBoxError, http_url, open_remote
 
@@ -28,16 +31,31 @@ class Registration(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     id: PluginId
     hosts: frozenset[str] = Field(max_length=32)
+    media_hosts: frozenset[str] = Field(default_factory=frozenset, max_length=64)
+    read_post_urls: frozenset[str] = Field(default_factory=frozenset, max_length=24)
     enabled: bool = True
     allow_mature: bool = False
     endpoint: str | None = None
     settings: dict[Identifier, str | int | bool | float] = Field(default_factory=dict, max_length=64)
+
+    @field_validator("hosts", "media_hosts")
+    @classmethod
+    def validate_hosts(cls, values: frozenset[str], info: ValidationInfo) -> frozenset[str]:
+        for value in values:
+            url = http_url("https://" + value, allow_http=False)
+            if value != url.netloc.decode() or (
+                url.port is not None and (info.field_name != "media_hosts" or not 1 <= url.port <= 65535)
+            ):
+                raise ValueError("需要规范的主机名或明确的媒体端口")
+        return values
 
     def __hash__(self) -> int:
         return hash(
             (
                 self.id,
                 self.hosts,
+                self.media_hosts,
+                self.read_post_urls,
                 self.enabled,
                 self.allow_mature,
                 self.endpoint,
@@ -45,11 +63,18 @@ class Registration(BaseModel):
             )
         )
 
-    def address(self, raw: str) -> httpx.URL:
+    @property
+    def playback_hosts(self) -> frozenset[str]:
+        return self.hosts | self.media_hosts
+
+    def address(self, raw: str, *, playback: bool = False) -> httpx.URL:
         if self.endpoint and not raw.startswith("https://"):
             raw = str(httpx.URL(self.endpoint).join(raw))
         url = http_url(raw, allow_http=False)
-        if len(raw) > 8192 or url.host not in self.hosts or url.port is not None:
+        allowed = url.port is None and url.host in self.hosts
+        if playback and url.netloc.decode() in self.media_hosts:
+            allowed = True
+        if len(raw) > 8192 or not allowed:
             raise TvBoxError("地址不在该站点的允许范围内")
         return url
 
@@ -108,10 +133,20 @@ class Resource(BaseModel):
         }
 
 
+class FormBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    form: dict[Identifier, str | int | bool | float] = Field(max_length=128)
+
+
+class JsonBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    json_value: dict[str, object] = Field(alias="json", max_length=128)
+
+
 class Fetch(Resource):
-    method: Literal["GET"] = "GET"
-    body: None = None
-    responseType: Literal["json", "text"] = "text"
+    method: Literal["GET", "HEAD", "POST"] = "GET"
+    body: str | FormBody | JsonBody | None = None
+    responseType: Literal["json", "text", "bytes"] = "text"
     query: dict[str, str | int | bool | float] = Field(default_factory=dict, max_length=64)
     maxBytes: int = Field(default=2**21, gt=0)
 
@@ -124,40 +159,98 @@ class CacheWrite(BaseModel):
 
 class Packet(BaseModel):
     writes: list[CacheWrite] = Field(default_factory=list, max_length=256)
-    fetch: Fetch | None = None
+    requests: list[Fetch] = Field(default_factory=list, max_length=4)
     result: object | None = None
+    failure: str | None = None
 
 
-async def read_resource(config: Registration, request: Fetch) -> tuple[httpx.URL, int, str, bytes]:
-    url = config.address(request.url).copy_merge_params(request.query)
+def _encode_body(request: Fetch) -> tuple[str, bytes]:
+    if isinstance(request.body, JsonBody):
+        encoded = json.dumps(request.body.json_value, ensure_ascii=False, allow_nan=False).encode()
+        mime = "application/json"
+    else:
+        mime = "application/x-www-form-urlencoded"
+        if isinstance(request.body, FormBody):
+            encoded = urlencode(request.body.form).encode()
+        elif isinstance(request.body, str):
+            encoded = request.body.encode()
+            for key, value in request.headers.items():
+                if key.lower() == "content-type" and value.split(";")[0].lower() == "application/json":
+                    json.loads(encoded)
+                    mime = "application/json"
+        else:
+            raise TvBoxError("缺少查询正文")
+    if len(encoded) > 65536:
+        raise TvBoxError("查询正文过大")
+    return mime, encoded
+
+
+@dataclass(frozen=True, slots=True)
+class ResourceResponse:
+    url: httpx.URL
+    status: int
+    headers: dict[str, str]
+    body: bytes
+
+
+async def read_resource(config: Registration, request: Fetch) -> ResourceResponse:
+    limit = min(request.maxBytes, 2**21)
+    byte_range = next((v for k, v in request.headers.items() if k.lower() == "range"), None)
+    probe = request.method == "HEAD"
+    if byte_range is not None:
+        match = re.fullmatch(r"bytes=0-(\d{1,7})", byte_range)
+        if not match or request.method != "GET" or int(match[1]) >= limit:
+            raise TvBoxError("无效的资源探测范围")
+        probe = True
+        limit = int(match[1]) + 1
+    url = config.address(request.url, playback=probe)
+    if request.query:
+        url = config.address(str(url.copy_merge_params(request.query)), playback=probe)
+    headers = request.safe_headers()
+    if byte_range:
+        headers["Range"] = byte_range
+    content = None
+    if request.method == "POST":
+        if str(url) not in config.read_post_urls:
+            raise TvBoxError("站点未授权此查询接口")
+        headers["Content-Type"], content = _encode_body(request)
+    elif request.body is not None:
+        raise TvBoxError("此方法不允许携带正文")
     async with open_remote(
-        str(config.address(str(url))),
+        str(url),
         allow_http=False,
-        headers=request.safe_headers(),
-        allowed_hosts=config.hosts,
+        method=request.method,
+        content=content,
+        headers=headers,
+        allowed_hosts=config.playback_hosts if probe else config.hosts,
     ) as (final, response):
         data = bytearray()
         async for chunk in response.aiter_raw(chunk_size=16384):
             data.extend(chunk)
-            if len(data) > min(request.maxBytes, 2**21):
+            if len(data) > limit:
                 raise TvBoxError("插件请求超过大小限制")
-        mime = response.headers.get("content-type", "").split(";", 1)[0].lower()
-        return final, response.status_code, mime, bytes(data)
+        visible = {"content-type", "content-length", "content-range", "accept-ranges", "last-modified"}
+        fields = {k: v for k, v in response.headers.items() if k in visible}
+        return ResourceResponse(final, response.status_code, fields, bytes(data))
 
 
 async def _fetch(config: Registration, request: Fetch) -> bytes:
     try:
-        url, status, mime, data = await read_resource(config, request)
-        text = data.decode("utf-8-sig", errors="replace")
+        response = await read_resource(config, request)
+        text = (
+            base64.b64encode(response.body).decode("ascii")
+            if request.responseType == "bytes"
+            else response.body.decode("utf-8-sig", errors="replace")
+        )
         return json.dumps(
             {
-                "ok": 200 <= status < 300,
-                "status": status,
-                "url": str(url),
-                "headers": {"content-type": mime},
+                "ok": 200 <= response.status < 300,
+                "status": response.status,
+                "url": str(response.url),
+                "headers": response.headers,
                 "fromCache": False,
                 "setCookies": [],
-                "data": json.loads(text) if request.responseType == "json" else text,
+                "data": json.loads(text) if request.responseType == "json" and text else text,
             },
             ensure_ascii=False,
             allow_nan=False,
@@ -214,18 +307,42 @@ async def invoke(
             process.stdin.write(json.dumps(module.source, ensure_ascii=False).encode() + b"\n")
             process.stdin.write(call.model_dump_json().encode() + b"\n")
             await process.stdin.drain()
+            remaining = 28
+            budget = 12 * 1024 * 1024
             for index in range(13):
                 line = await process.stdout.readline()
                 if not line:
                     break
                 packet = Packet.model_validate_json(line)
+                if packet.failure:
+                    messages = {
+                        "AUTH_REQUIRED": "插件需要登录",
+                        "RATE_LIMITED": "插件请求受到限流",
+                        "CONTENT_LOCKED": "此线路暂不可用",
+                        "UPSTREAM_CHANGED": "插件无法识别上游响应",
+                        "UNSUPPORTED": "插件需要尚未支持的能力",
+                        "NETWORK": "插件网络请求失败或不在授权范围内",
+                    }
+                    raise TvBoxError(messages.get(packet.failure, "插件未返回可用结果"))
                 if packet.result is not None:
                     if packet.writes:
                         _store(module, packet.writes)
                     return packet.result
-                if not packet.fetch or index == 12 or action == "describe":
+                if not packet.requests or index == 12 or action == "describe":
                     break
-                process.stdin.write(await _fetch(config, packet.fetch) + b"\n")
+                # Preserve Promise.all order. A rejected lookup must not discard
+                # successful siblings or prevent the module returning partial sections.
+                batch = packet.requests[:remaining] if budget > 0 else []
+                remaining -= len(batch)
+                replies = await asyncio.gather(*(_fetch(config, req) for req in batch))
+                chunks: list[bytes] = []
+                for reply in replies:
+                    budget -= len(reply)
+                    if budget < 0:
+                        break
+                    chunks.append(reply)
+                chunks.extend([b'{"error":true}'] * (len(packet.requests) - len(chunks)))
+                process.stdin.write(b"[" + b",".join(chunks) + b"]\n")
                 await process.stdin.drain()
         raise TvBoxError("插件未返回可用结果")
     finally:

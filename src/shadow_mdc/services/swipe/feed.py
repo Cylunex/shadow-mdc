@@ -282,7 +282,7 @@ class SwipeHub:
         source = lane.source
         _, key = source.id.split(":", 1)
         try:
-            async with asyncio.timeout(13), self._slots:
+            async with asyncio.timeout(20 if source.kind == "tube" else 13), self._slots:
                 params = PageParams(
                     cursor=lane.cursor,
                     query=query.query,
@@ -322,7 +322,9 @@ class SwipeHub:
         tasks = [asyncio.create_task(read(lane)) for lane in lanes]
         try:
             pending = set(tasks)
-            deadline = monotonic() + (13 if len(tasks) == 1 else 7)
+            # A single explicitly selected browser source may need a cold start.
+            single_timeout = 20 if lanes and lanes[0].source.kind == "tube" else 13
+            deadline = monotonic() + (single_timeout if len(tasks) == 1 else 7)
             while pending and monotonic() < deadline:
                 ready, pending = await asyncio.wait(
                     pending,

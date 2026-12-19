@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { e18j, rb91 } from '../src/plugins/newwave2.js';
+import { mainVideo, navigationCategories, okxxx, porntop, variantPlayer } from '../src/plugins/extras.js';
+import { listingSearchPath, playerManifest } from '../src/plugins/extras_batch2.js';
+import { extractCategoryLinks } from '../src/plugins/category-discovery.js';
+import { rewritePlaylist } from '../src/routes/media.js';
+
+test('listing paths keep the original link and deduplicate repeated cards', () => {
+  for (const [source, path, id] of [
+    [e18j, '/v/Ab_9-42/', 'Ab_9-42'],
+    [rb91, '/videos/41/film/', '41'],
+    [okxxx, '/video/42/', '42'],
+    [porntop, '/video/43/film/', '43'],
+    [porntop, '/videos/44/film/', '44'],
+  ]) {
+    const html = `<a class="card" href="${path}" title="A"></a>`;
+    const cards = source.parseListing(html + html);
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].id, id);
+    assert.equal(new URL(cards[0].pageUrl).pathname, path);
+    assert.deepEqual(source.parseListing('<a href="/category/45/">changed</a>'), []);
+    assert.deepEqual(source.parseListing(`<a href="https://other.example.com${path}">offsite</a>`), []);
+  }
+});
+
+test('public player metadata accepts an extensionless HLS master and rejects non-web values', () => {
+  const url = 'https://example.com/watch?id=1&lang=en';
+  const player = playerManifest('<div data-player="{&quot;hls&quot;:[0,&quot;https://example.com/watch?id=1&amp;lang=en&quot;]}">');
+  assert.equal(player.type, 'hls');
+  assert.equal(player.url, url);
+  assert.equal(playerManifest('{"hls":"file:///example.m3u8"}'), null);
+  assert.equal(playerManifest('{"poster":"https://example.com/a.jpg"}'), null);
+});
+
+test('fallback video selection excludes trailers, previews and unrelated resources', () => {
+  const previews = ['preview.m3u8', 'sample_tr.mp4', 'ads/main.m3u8', 'thumb_720p.mp4', 'banner.mp4']
+    .map(path => 'https://example.com/' + path);
+  assert.equal(mainVideo(previews), undefined);
+  const main = 'https://example.com/main.m3u8?x=1';
+  assert.equal(mainVideo([...previews, 'https://example.com/film_720p.mp4', main]), main);
+});
+
+test('resolve relative playlist resources against the final CDN URL', () => {
+  const result = rewritePlaylist('#EXTM3U\n#EXT-X-MAP:URI="init"\n../segment.ts',
+    'https://cdn.example.com/a/master/index', '/api', 'https://example.com/');
+  assert.match(result, /URI="\/api\/hls\?/);
+  const url = new URL(result.split('\n')[2], 'https://example.com');
+  assert.equal(url.searchParams.get('u'), 'https://cdn.example.com/a/segment.ts');
+  assert.equal(url.searchParams.get('r'), 'https://example.com/');
+});
+
+test('keep category links scoped to the same site and preserve mixed path styles', () => {
+  const links = extractCategoryLinks(
+    '<a href="/tags/news/"></a><a href="/channels/sports/"></a>' +
+    '<a href="https://other.example.com/tags/elsewhere/"></a>' +
+    '<a href="//bad@example.com/tags/unsafe/"></a>', 'https://example.com');
+  assert.deepEqual(links.map(x => new URL(x.url).pathname), ['/tags/news/', '/channels/sports/']);
+});
+
+test('distinguish the manifest route from a progressive MP4', () => {
+  const item = path => variantPlayer(`<source src="https://example.com/${path}" type="video/mp4">`);
+  assert.equal(item('film.mp4/').type, 'hls');
+  assert.equal(item('film.mp4').type, 'mp4');
+  assert.equal(mainVideo(['https://example.com/52/film.mp4'], '52'), 'https://example.com/52/film.mp4');
+  assert.equal(mainVideo(['https://example.com/52/film.mp4'], '5'), undefined);
+});
+
+test('navigation categories use the slug before the fixed suffix and skip foreign links', () => {
+  const html = '<a href="/category/news/l/"></a><a href="/category/music/l/"></a>' +
+    '<a href="/category/news/l/"></a><a href="https://other.example.com/category/no/l/"></a>' +
+    '<a href="/category/wrong/"></a><a href="/categories/home-video"></a>';
+  const base = 'https://example.com';
+  const result = navigationCategories(html, base, /^\/category\/([\w-]+)\/l\/?$/);
+  assert.deepEqual(result.map(x => x.id), ['news', 'music']);
+  assert.equal(porntop.categoryPattern, '/category/{slug}/l/');
+  assert.deepEqual(navigationCategories(html, base, /^\/categories\/([\w-]+)\/?$/),
+    [{ id: 'home-video', displayName: 'home video' }]);
+});
+
+test('slug search keeps user input in a single path segment', () => {
+  assert.equal(listingSearchPath(' two words ', 1), '/s/two-words/');
+  assert.equal(listingSearchPath('a/b?c', 2), '/s/a%2Fb%3Fc/2/');
+  assert.throws(() => listingSearchPath('..', 1));
+});

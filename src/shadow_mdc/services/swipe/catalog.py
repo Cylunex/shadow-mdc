@@ -159,6 +159,9 @@ def _registrations(settings: Settings) -> tuple[list[Registration], int]:
             config = Registration.model_validate(raw)
             if config.endpoint:
                 config.address(config.endpoint)
+            for url in config.read_post_urls:
+                if str(config.address(url)) != url:
+                    raise TvBoxError("查询接口需要完整规范地址")
         except (ValueError, httpx.InvalidURL):
             failed += 1
             continue
@@ -182,7 +185,8 @@ def _read(config: Registration, path: Path, mtime: int, ctime: int) -> Module:
     source = path.read_text(encoding="utf-8-sig")
     revision = _digest(
         config.id, str(config.allow_mature), config.endpoint or "", source,
-        json.dumps(config.settings, sort_keys=True), *sorted(config.hosts),
+        json.dumps(config.settings, sort_keys=True), json.dumps(sorted(config.hosts)),
+        json.dumps(sorted(config.media_hosts)), json.dumps(sorted(config.read_post_urls)),
     )
     return Module(config, source, revision)
 
@@ -410,9 +414,10 @@ class PluginCatalog:
         revision, image = self._pictures[key]
         if revision == module.revision:
             async with self._images, asyncio.timeout(8):
-                _, status, mime, data = await read_resource(module.config, image)
-                if status == 200 and mime in {"image/jpeg", "image/png", "image/webp", "image/avif"}:
-                    return data, mime
+                response = await read_resource(module.config, image)
+                mime = response.headers.get("content-type", "").split(";", 1)[0].lower()
+                if response.status == 200 and mime in {"image/jpeg", "image/png", "image/webp", "image/avif"}:
+                    return response.body, mime
         raise LookupError("封面不可用")
 
     async def resolve(self, site_id: str, request: PlayRequest, *, prefix: str) -> Resolved:
@@ -442,7 +447,7 @@ class PluginCatalog:
         for raw in streams[:32]:
             try:
                 stream = Stream.model_validate(raw)
-                url = str(module.config.address(stream.url))
+                url = str(module.config.address(stream.url, playback=True))
             except (ValueError, httpx.InvalidURL):
                 continue
             if url in seen:
@@ -462,7 +467,7 @@ class PluginCatalog:
                         stream.safe_headers(),
                         allow_http=False,
                         prefix=f"{prefix}/stream/{module.revision}",
-                        allowed_hosts=module.config.hosts,
+                        allowed_hosts=module.config.playback_hosts,
                     ),
                 )
             )

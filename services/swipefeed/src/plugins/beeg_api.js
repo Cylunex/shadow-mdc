@@ -1,7 +1,7 @@
 /**
  * Beeg —— 站点是 Vue SPA，静态 HTML 里没有列表也没有播放地址。
  * 协议（从 bundle + 实际抓包得到）：
- *   列表：GET https://store.externulls.com/facts/tag?slug=<tag>&limit=24&offset=N
+ *   列表按标签分页读取。
  *   文件：GET https://store.externulls.com/video/play_url/<fileId>
  *         → "<key=...,end=...,limit=10>/data=<hash>/media=hls4A/multi=<levels>"
  *   播放：https://video.beeg.com/<上面整段>/_TPL_/<fileId>.mp4.m3u8
@@ -33,8 +33,8 @@ function toCard(fact) {
   const file = fact?.file || {};
   const id = String(file.id ?? '');
   if (!id) return null;
-  const titleRow = (file.data || []).find((d) => d && d.cd_column === 'sf_name');
-  const tags = (fact.tags || []).map((t) => t?.tg_name).filter(Boolean);
+  const titleRow = (Array.isArray(file.data) ? file.data : []).find((d) => d && d.cd_column === 'sf_name');
+  const tags = (Array.isArray(fact.tags) ? fact.tags : []).map((t) => t?.tg_name).filter(Boolean);
   return {
     site: 'beeg',
     id,
@@ -61,11 +61,12 @@ async function getJson(url) {
 
 export const beegApi = {
   id: 'beeg', name: 'Beeg', displayName: 'Beeg',
+  categories: () => TAGS.map(id => ({ id, displayName: id })),
   async nextPage(cursor) {
     const page = Math.max(1, cursor?.page ?? 1);
     const slug = pickTag(page);
     const offset = (page - 1) * 24;
-    const arr = await getJson(`${STORE}/facts/tag?slug=${encodeURIComponent(slug)}&limit=24&offset=${offset}`);
+    const arr = await getJson(`${STORE}/tag/videos/${encodeURIComponent(slug)}?limit=24&offset=${offset}`);
     const items = (Array.isArray(arr) ? arr : []).map(toCard).filter(Boolean);
     return {
       items,
@@ -79,7 +80,7 @@ export const beegApi = {
     const wanted = String(q || '').trim().toLowerCase();
     if (!wanted) return { items: [], nextCursor: null, hasMore: false };
     const slug = TAGS.find((t) => t.includes(wanted) || wanted.includes(t)) || TAGS[0];
-    const arr = await getJson(`${STORE}/facts/tag?slug=${encodeURIComponent(slug)}&limit=24&offset=0`);
+    const arr = await getJson(`${STORE}/tag/videos/${encodeURIComponent(slug)}?limit=24&offset=0`);
     const items = (Array.isArray(arr) ? arr : []).map(toCard).filter(Boolean)
       .filter((c) => c.title.toLowerCase().includes(wanted));
     return { items, nextCursor: null, hasMore: false };
@@ -88,7 +89,7 @@ export const beegApi = {
     const page = Math.max(1, cursor?.page ?? 1);
     const slug = String(cat || '').trim() || TAGS[0];
     const offset = (page - 1) * 24;
-    const arr = await getJson(`${STORE}/facts/tag?slug=${encodeURIComponent(slug)}&limit=24&offset=${offset}`);
+    const arr = await getJson(`${STORE}/tag/videos/${encodeURIComponent(slug)}?limit=24&offset=${offset}`);
     const items = (Array.isArray(arr) ? arr : []).map(toCard).filter(Boolean);
     return { items, nextCursor: items.length ? { page: page + 1 } : null, hasMore: items.length > 0 };
   },
@@ -98,7 +99,8 @@ export const beegApi = {
     const pageUrl = card.pageUrl && /^https?:/i.test(card.pageUrl)
       ? card.pageUrl
       : `https://beeg.com/${card.id}`;
-    const shot = await capturePage(pageUrl, { timeoutMs: 30000, waitMs: 14000 });
+    if (new URL(pageUrl).origin !== new URL(REF).origin) throw new Error('无效详情页');
+    const shot = await capturePage(pageUrl, { timeoutMs: 15000, waitMs: 7000 }).catch(() => null);
     const masters = (shot?.media || []).filter((u) => /\.m3u8(\?|$)/i.test(u));
     const master = masters.find((u) => /_TPL_/i.test(u)) || masters[0];
     if (master) {

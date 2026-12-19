@@ -11,14 +11,20 @@ class PluginError extends Error {
 
 globalThis.takePacket = () => {
   if (output) return JSON.stringify(output);
-  active = pending.shift();
-  if (active) return JSON.stringify({ fetch: active.request });
+  active = pending.splice(0, 4);
+  if (active.length) return JSON.stringify({ requests: active.map(entry => entry.request) });
   throw new Error("unresolved promise");
 };
 globalThis.answerRequest = (text) => {
-  const response = JSON.parse(text);
-  if (response.error) active.reject(new PluginError("NETWORK", "请求失败"));
-  else active.resolve(response);
+  const replies = JSON.parse(text);
+  active.forEach((entry, index) => {
+    const response = replies[index];
+    if (response.error) entry.reject(new PluginError("NETWORK", "请求失败"));
+    else {
+      if (entry.request.responseType === "bytes") response.data = codec.base64Decode(response.data);
+      entry.resolve(response);
+    }
+  });
 };
 
 // HOST_DATA
@@ -38,7 +44,23 @@ function remove(key) {
   cache.delete(cacheKey(key));
   writes.set(key, { key });
 }
+const digest = globalThis.hostDigest, uuid = globalThis.hostUUID;
+delete globalThis.hostDigest;
+delete globalThis.hostUUID;
 const hg = {
+  crypto: {
+    digest(algorithm, data) {
+      if (!digest) throw new PluginError("UNSUPPORTED", "当前平台缺少摘要支持");
+      if (!["md5", "sha1", "sha256", "sha512"].includes(algorithm)) invalidData();
+      const input = bytes(data);
+      if (input.length > 262144) invalidData();
+      return codec.hexDecode(digest(algorithm, codec.hexEncode(input)));
+    },
+    randomUUID() {
+      if (!uuid) throw new PluginError("UNSUPPORTED", "当前平台缺少 UUID 支持");
+      return uuid();
+    },
+  },
   storage: {
     async get(key) {
       const value = cache.get(cacheKey(key));
@@ -184,4 +206,6 @@ async function run() {
   return { episodes, chosen, streams, expiresAt: result.expiresAt };
 }
 
-run().then(result => { output = { result, writes: [...writes.values()] }; }, () => { output = { failed: true }; });
+run().then(result => { output = { result, writes: [...writes.values()] }; }, error => {
+  output = { failure: typeof error?.code === "string" ? error.code : "PLUGIN" };
+});

@@ -83,13 +83,31 @@ export const sexvid = makePlugin({
   watchParsers: [kvsFlashvarsParser],
 });
 
+// The player publishes an extensionless master URL in its HTML-encoded data.
+export function playerManifest(html) {
+  const data = html.replace(/&quot;|&#34;/gi, '"');
+  const match = /"hls"\s*:\s*(?:\[0,\s*)?"(https:[^"]+)"/i.exec(data);
+  if (!match) return null;
+  const url = unescape(match[1]);
+  if (!/^https:\/\/[^\s<>"]+$/i.test(url)) return null;
+  return { url, type: 'hls', qualities: [{ label: '自动', url }] };
+}
+
+const BIGFUCK_BASE = 'https://bigfuck.tv';
+
+export function listingSearchPath(query, page) {
+  const term = String(query).trim().replace(/\s+/g, '-');
+  if (!term || /^\.+$/.test(term)) throw new Error('无效搜索词');
+  return `/s/${encodeURIComponent(term)}/${page > 1 ? page + '/' : ''}`;
+}
+
 export const bigfuck = makePlugin({
-  id: 'bigfuck', name: 'BigFuck', base: 'https://bigfuck.tv',
-  listUrl: (p) => (p <= 1 ? 'https://bigfuck.tv/recent/' : `https://bigfuck.tv/recent/${p}/`),
-  searchUrl: null,
-  categoryUrl: (cat, p) => (p <= 1 ? `https://bigfuck.tv/category/${cat}/` : `https://bigfuck.tv/category/${cat}/${p}/`),
+  id: 'bigfuck', name: 'BigFuck', base: BIGFUCK_BASE,
+  listUrl: p => `${BIGFUCK_BASE}/recent/${p > 1 ? p + '/' : ''}`,
+  searchUrl: (q, p) => BIGFUCK_BASE + listingSearchPath(q, p),
+  categoryUrl: (cat, p) => `${BIGFUCK_BASE}/category/${encodeURIComponent(cat)}/${p > 1 ? p + '/' : ''}`,
   hrefRe: /href=["']((?:https?:\/\/(?:www\.)?bigfuck\.tv)?\/video\/([0-9]+)\/[^"']*)["']/gi,
-  watchParsers: [kvsFlashvarsParser],
+  watchParsers: [playerManifest, kvsFlashvarsParser],
 });
 
 /** PornDoe — listing via HTML cards; resolve via public /service/index JSON (signed MP4). */

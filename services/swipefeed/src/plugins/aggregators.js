@@ -492,12 +492,20 @@ export const netflav = {
     const docs = st.search?.docs || st.all?.docs || [];
     return pageResult(netflavDocsToCards(docs), page, { _httpStatus: status, _raw: body });
   },
+  async categories() {
+    return [
+      { id: 'chinese-sub', displayName: '中文字幕' },
+      { id: 'censored', displayName: '有码' },
+      { id: 'uncensored', displayName: '无码' },
+    ];
+  },
   async categoryPage(category, cursor) {
     const page = cursor?.page ?? 1;
-    const path =
-      category === 'japanese' || category === 'asian' ? '/censored' :
-      category === 'amateur' ? '/uncensored' :
-      '/chinese-sub';
+    // Keep old category bookmarks working alongside the site's navigation.
+    const id = category === 'japanese' || category === 'asian' ? 'censored'
+      : category === 'amateur' ? 'uncensored' : category;
+    if (!['chinese-sub', 'censored', 'uncensored'].includes(id)) return pageResult([], page);
+    const path = '/' + id;
     const url = `${NETFLAV_BASE}${path}${page > 1 ? `?page=${page}` : ''}`;
     const { status, body } = await fetchText(url, { referer: NETFLAV_BASE });
     if (status >= 400 || !body || body.length < 100) {
@@ -505,7 +513,7 @@ export const netflav = {
     }
     const data = extractNextState(body);
     const st = data?.props?.initialState || {};
-    const docs = st.chinese?.docs || st.censored?.docs || st.uncensored?.docs || [];
+    const docs = st[id === 'chinese-sub' ? 'chinese' : id]?.docs || [];
     return pageResult(netflavDocsToCards(docs), page, { _httpStatus: status, _raw: body });
   },
   async resolve(card) {

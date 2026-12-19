@@ -26,6 +26,7 @@ const CHROME_CANDIDATES = [
   'C:\\Users\\' + (os.userInfo().username || '') + '\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe',
   'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
   'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/usr/bin/chromium',
   '/usr/bin/google-chrome',
 ].filter(Boolean);
@@ -33,8 +34,28 @@ const CHROME_CANDIDATES = [
 let chromePath = null; // 未探测
 let chromeDisabled = null;
 
+function browserArgs() {
+  const raw = process.env.PROXY_URL || process.env.HTTPS_PROXY || process.env.HTTP_PROXY;
+  if (!raw) return [];
+  try {
+    const url = new URL(raw);
+    if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) {
+      return [`--proxy-server=${url.origin}`];
+    }
+  } catch { /* No credential or unparsed input in command lines. */ }
+  return [];
+}
+
+function tempProfile() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'swipefeed-browser-'));
+}
+
+function removeProfile(folder) {
+  fs.rm(folder, { recursive: true, force: true, maxRetries: 3 }, () => {});
+}
+
 function chromeBin() {
-  if (chromeDisabled) return null;
+  if (chromeDisabled || ['0', 'false'].includes(process.env.SWIPEFEED_BROWSER_FETCH)) return null;
   if (chromePath !== null) return chromePath;
   for (const p of CHROME_CANDIDATES) {
     try {
@@ -70,7 +91,11 @@ export function browserInfo() {
 }
 
 /** 渲染一个 URL，返回 HTML（失败返回 null）。 */
-export async function renderHtml(url, { timeoutMs = TIMEOUT_MS } = {}) {
+export async function renderHtml(url, { timeoutMs = TIMEOUT_MS, selector } = {}) {
+  if (selector) {
+    const page = await capturePage(url, { selector, timeoutMs, waitMs: timeoutMs });
+    return page?.html || null;
+  }
   const hit = cache.get(url);
   if (hit && Date.now() < hit.at + CACHE_TTL_MS) return hit.html;
   if (!chromeBin()) return null;
@@ -83,9 +108,9 @@ export async function renderHtml(url, { timeoutMs = TIMEOUT_MS } = {}) {
       const again = cache.get(url);
       if (again && Date.now() < again.at + CACHE_TTL_MS) return resolve(again.html);
 
-      const profile = path.join(os.tmpdir(), 'swipefeed-chrome-profile');
+      const profile = tempProfile();
       const args = [
-        '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+        ...browserArgs(), '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
         '--disable-extensions', '--disable-background-networking', '--mute-audio',
         `--user-data-dir=${profile}`,
         `--virtual-time-budget=${Math.min(timeoutMs - 2000, 15000)}`,
@@ -105,7 +130,9 @@ export async function renderHtml(url, { timeoutMs = TIMEOUT_MS } = {}) {
       };
       try {
         child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'ignore'] });
+        child.once('close', () => removeProfile(profile));
       } catch {
+        removeProfile(profile);
         return resolve(null);
       }
     let out = '';
@@ -157,13 +184,11 @@ export function browserQueueInfo() {
   return { active: activeJobs, queued: jobQueue.length, max: MAX_CHROME_JOBS };
 }
 
-function cdpPort() {
-  return 9300 + Math.floor(Math.random() * 500);
-}
-
-async function waitJsonList(port, deadline) {
+async function waitJsonList(profile, deadline) {
   while (Date.now() < deadline) {
     try {
+      const info = await fs.promises.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8');
+      const port = parseInt(info, 10);
       const r = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) });
       const list = await r.json();
       const page = list.find((t) => t.type === 'page');
@@ -176,40 +201,44 @@ async function waitJsonList(port, deadline) {
 
 /**
  * 打开一个页面并抓它请求过的媒体地址。
- * @returns {Promise<{media: string[], html: string, finalUrl: string} | null>}
+ * @returns {Promise<{media: string[], playing: string[], html: string, finalUrl: string} | null>}
  */
-export async function capturePage(url, { timeoutMs = 30000, waitMs = 9000 } = {}) {
+export async function capturePage(url, { timeoutMs = 30000, waitMs = 9000, selector } = {}) {
   await acquireSlot();
   try {
-    return await capturePageInner(url, { timeoutMs, waitMs });
+    return await capturePageInner(url, { timeoutMs, waitMs, selector });
   } finally {
     releaseSlot();
   }
 }
 
-async function capturePageInner(url, { timeoutMs, waitMs }) {
+async function capturePageInner(url, { timeoutMs, waitMs, selector }) {
   const bin = chromeBin();
   if (!bin) return null;
-  const hit = captureCache.get(url);
+  const cacheKey = JSON.stringify([url, selector || null]);
+  const hit = captureCache.get(cacheKey);
   if (hit && Date.now() < hit.at + CACHE_TTL_MS) return hit.value;
 
-  const port = cdpPort();
-  const profile = path.join(os.tmpdir(), `swipefeed-cdp-${port}`);
+  const profile = tempProfile();
   let child;
   try {
     child = spawn(bin, [
-      '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+      ...browserArgs(), '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
       '--disable-extensions', '--mute-audio', '--autoplay-policy=no-user-gesture-required',
-      `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, 'about:blank',
+      '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
     ], { stdio: 'ignore' });
+    child.once('close', () => removeProfile(profile));
+    child.on('error', () => {});
   } catch {
+    removeProfile(profile);
     return null;
   }
 
   const cleanup = () => { try { child.kill(); } catch { /* ignore */ } };
   try {
-    const page = await waitJsonList(port, Date.now() + 8000);
-    if (!page) { cleanup(); return null; }
+    const finish = Date.now() + timeoutMs;
+    const page = await waitJsonList(profile, Math.min(finish, Date.now() + 8000));
+    if (!page) return null;
     const ws = new WebSocket(page.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => {
       const t = setTimeout(() => reject(new Error('cdp ws timeout')), 5000);
@@ -219,15 +248,18 @@ async function capturePageInner(url, { timeoutMs, waitMs }) {
 
     let msgId = 0;
     const pending = new Map();
+    ws.addEventListener('close', () => {
+      for (const done of pending.values()) done(null);
+      pending.clear();
+    });
     const media = new Set();
-    const requests = new Map();
+
     ws.addEventListener('message', (ev) => {
       let m;
       try { m = JSON.parse(ev.data); } catch { return; }
       if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); return; }
       if (m.method === 'Network.requestWillBeSent') {
         const u = m.params?.request?.url || '';
-        requests.set(m.params.requestId, u);
         if (MEDIA_RE.test(u) && /^https?:/i.test(u)) media.add(u);
       }
       if (m.method === 'Network.responseReceived') {
@@ -238,7 +270,9 @@ async function capturePageInner(url, { timeoutMs, waitMs }) {
     });
     const send = (method, params = {}) => new Promise((resolve) => {
       const id = ++msgId;
-      pending.set(id, resolve);
+      if (ws.readyState !== WebSocket.OPEN) return resolve(null);
+      const timer = setTimeout(() => { pending.delete(id); resolve(null); }, 2500);
+      pending.set(id, message => { clearTimeout(timer); resolve(message); });
       try { ws.send(JSON.stringify({ id, method, params })); } catch { resolve(null); }
     });
 
@@ -247,10 +281,20 @@ async function capturePageInner(url, { timeoutMs, waitMs }) {
     await send('Runtime.enable');
     await send('Page.navigate', { url });
 
-    const deadline = Date.now() + Math.min(waitMs, timeoutMs);
+    const deadline = Math.min(Date.now() + waitMs, finish);
+    let ready = false;
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 400));
-      if (media.size >= 2) break; // 够用了，不必等满
+      if (selector) {
+        // One matching navigation link often precedes the actual result grid.
+        const count = await send('Runtime.evaluate', {
+          expression: `document.querySelectorAll(${JSON.stringify(selector)}).length`,
+          returnByValue: true,
+        });
+        if (count?.result?.result?.value >= 6) { ready = true; break; }
+        continue;
+      }
+      if ([...media].some(u => /\.m3u8(\?|$)/i.test(u) && !/preview|trailer/i.test(u))) break; // 够用了，不必等满
     }
     let html = '';
     const evalRes = await send('Runtime.evaluate', {
@@ -258,13 +302,21 @@ async function capturePageInner(url, { timeoutMs, waitMs }) {
       returnByValue: true,
     });
     html = evalRes?.result?.result?.value || '';
-    const finalUrl = (await send('Page.getNavigationHistory'))?.result?.currentIndex >= 0
+    const finalUrl = !selector && (await send('Page.getNavigationHistory'))?.result?.currentIndex >= 0
       ? (await send('Runtime.evaluate', { expression: 'location.href', returnByValue: true }))?.result?.result?.value || url
       : url;
+    const selected = !selector && await send('Runtime.evaluate', {
+      expression: 'Array.from(document.querySelectorAll("video:not([loop])"), v => v.currentSrc)',
+      returnByValue: true,
+    });
+    const playing = selected?.result?.result?.value;
     try { ws.close(); } catch { /* ignore */ }
 
-    const value = { media: [...media], html, finalUrl };
-    captureCache.set(url, { value, at: Date.now() });
+    const value = {
+      media: [...media], html, finalUrl,
+      playing: Array.isArray(playing) ? playing.filter(u => media.has(u)) : [],
+    };
+    if (!selector || ready) captureCache.set(cacheKey, { value, at: Date.now() });
     if (captureCache.size > 40) captureCache.delete(captureCache.keys().next().value);
     return value;
   } catch {

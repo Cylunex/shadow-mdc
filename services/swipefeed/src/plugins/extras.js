@@ -1,4 +1,4 @@
-import { makePlugin, mediaDefinitionsParser, xvideosStyleParser, encodingsParser } from './factory.js';
+import { makePlugin, kvsFlashvarsParser, mediaDefinitionsParser, xvideosStyleParser, encodingsParser } from './factory.js';
 import { looseMp4Hls, firstMatch, unescape, streamFromMap, fetchText, collectHrefCards } from '../util/http.js';
 import { CAT_PATHS } from './categories.js';
 import { renderHtml, capturePage } from '../util/browser-fetch.js';
@@ -43,88 +43,72 @@ export const tube8 = makePlugin({
  */
 const TXXX_REF = 'https://www.txxx.com/';
 
-function txxxPickMedia(media) {
-  const list = (media || []).filter((u) => /^https?:/i.test(u));
-  const score = (u) => {
-    let s = 0;
-    if (/\/get_file\//i.test(u)) s += 8;
-    if (/_hq\.mp4/i.test(u)) s += 6;
-    if (/_(\d{3,4})p\.mp4/i.test(u)) s += 4;
-    if (/\.m3u8/i.test(u)) s += 2;
-    if (/_tr\.mp4|_preview|_trailer|sprite|thumb/i.test(u)) s -= 10;
-    return s;
-  };
-  return list.map((u) => ({ u, s: score(u) })).filter((x) => x.s > -10).sort((a, b) => b.s - a.s)[0]?.u || null;
+export function mainVideo(media, id) {
+  return (media || []).filter(u => /^https?:\/\//i.test(u)
+    && !/preview|_tr\.mp4|trailer|sprite|thumb|\/ads?\//i.test(u)
+    && (/\/get_file\/|_hq\.mp4|_\d{3,4}p\.mp4|\.m3u8(?:[?#]|$)/i.test(u)
+      || (/^\d+$/.test(id) && /\.mp4(?:[?#]|$)/i.test(u)
+        && new URL(u).pathname.split(/\D+/).includes(String(id)))))
+    .sort((a, b) => Number(b.includes('.m3u8')) - Number(a.includes('.m3u8')))[0];
+}
+
+async function renderedVideo(card, base) {
+  const page = new URL(card.pageUrl, base);
+  if (!card.pageUrl || page.origin !== new URL(base).origin || page.username || page.password) {
+    throw new Error('无效详情页');
+  }
+  const shot = await capturePage(page.href, { timeoutMs: 26000, waitMs: 18000 });
+  const url = shot?.playing?.find(u => /^https?:\/\//i.test(u) &&
+    !/preview|_tr\.mp4|trailer|thumb|\/ads?\//i.test(u)) || mainVideo(shot?.media, card.id);
+  if (!url) throw new Error('播放器未提供正片地址');
+  const type = /\.m3u8/i.test(url) ? 'hls' : 'mp4';
+  return { url, type, qualities: [{ label: '自动', url }], referer: shot.finalUrl || page.href };
+}
+
+// Both sites publish a short navigation list with their current category URLs.
+export function navigationCategories(html, base, path) {
+  const origin = new URL(base).origin;
+  const ids = new Set();
+  for (const match of html.matchAll(/<a\b[^>]*?\shref=["']([^"']+)["']/gi)) {
+    let link;
+    try { link = new URL(match[1], base); } catch { continue; }
+    if (link.origin !== origin || link.username || link.password) continue;
+    const slug = link.pathname.match(path)?.[1];
+    if (slug) ids.add(slug);
+  }
+  return [...ids].map(id => ({ id, displayName: id.replaceAll('-', ' ') }));
+}
+
+async function renderedListing(path) {
+  const url = new URL(path, TXXX_REF).href;
+  const html = await renderHtml(url, { timeoutMs: 17000, selector: 'a[href*="/videos/"]' });
+  if (!html) throw new Error('TXXX 渲染失败（本机 Chrome 不可用或超时）');
+  return html;
+}
+
+async function txxxPage(path, page = 1) {
+  const url = new URL(path, TXXX_REF);
+  if (page > 1) url.searchParams.set('page', page);
+  const html = await renderedListing(url);
+  const items = collectHrefCards(html, {
+    site: 'txxx', base: TXXX_REF,
+    hrefRe: /href=["']((?:https?:\/\/(?:www\.)?txxx\.com)?\/videos\/([0-9]+)\/[^"']*)["']/gi,
+  });
+  return { items, nextCursor: items.length ? { page: page + 1 } : null, hasMore: !!items.length, _rendered: true };
 }
 
 export const txxx = {
   id: 'txxx', name: 'TXXX', displayName: 'TXXX',
-  async nextPage(cursor) {
-    const page = cursor?.page ?? 1;
-    const url = page <= 1 ? 'https://www.txxx.com/videos/' : `https://www.txxx.com/videos/?page=${page}`;
-    const html = await renderHtml(url, { timeoutMs: 32000 });
-    if (!html) throw new Error('TXXX 渲染失败（本机 Chrome 不可用或超时）');
-    const items = collectHrefCards(html, {
-      site: 'txxx', base: 'https://www.txxx.com',
-      hrefRe: /href=["']((?:https?:\/\/(?:www\.)?txxx\.com)?\/videos\/([0-9]+)\/[^"']*)["']/gi,
-    });
-    return { items, nextCursor: items.length ? { page: page + 1 } : null, hasMore: !!items.length, _rendered: true };
+  nextPage: cursor => txxxPage('/videos/', cursor?.page),
+  search: (q, cursor) => txxxPage('/search/?s=' + encodeURIComponent(String(q).trim()), cursor?.page),
+  async categories() {
+    return navigationCategories(await renderedListing('/videos/'), TXXX_REF, /^\/categories\/([\w-]+)\/?$/);
   },
-  async search(q, cursor) {
-    const page = cursor?.page ?? 1;
-    const enc = encodeURIComponent(String(q || '').trim());
-    const url = `https://www.txxx.com/search/?q=${enc}` + (page > 1 ? `&page=${page}` : '');
-    const html = await renderHtml(url, { timeoutMs: 32000 });
-    if (!html) throw new Error('TXXX 渲染失败（本机 Chrome 不可用或超时）');
-    const items = collectHrefCards(html, {
-      site: 'txxx', base: 'https://www.txxx.com',
-      hrefRe: /href=["']((?:https?:\/\/(?:www\.)?txxx\.com)?\/videos\/([0-9]+)\/[^"']*)["']/gi,
-    });
-    return { items, nextCursor: items.length ? { page: page + 1 } : null, hasMore: !!items.length, _rendered: true };
+  categoryPage(cat, cursor) {
+    if (!/^[\w-]+$/.test(cat)) throw new Error('无效分类');
+    return txxxPage(`/categories/${cat}`, cursor?.page);
   },
-  async categoryPage(cat, cursor) {
-    const page = cursor?.page ?? 1;
-    const slug = encodeURIComponent(String(cat || '').trim());
-    const url = `https://www.txxx.com/categories/${slug}/` + (page > 1 ? `${page}/` : '');
-    const html = await renderHtml(url, { timeoutMs: 32000 });
-    if (!html) throw new Error('TXXX 渲染失败（本机 Chrome 不可用或超时）');
-    const items = collectHrefCards(html, {
-      site: 'txxx', base: 'https://www.txxx.com',
-      hrefRe: /href=["']((?:https?:\/\/(?:www\.)?txxx\.com)?\/videos\/([0-9]+)\/[^"']*)["']/gi,
-    });
-    return { items, nextCursor: items.length ? { page: page + 1 } : null, hasMore: !!items.length, _rendered: true };
-  },
-  async resolve(card) {
-    const pageUrl = card.pageUrl && /^https?:/i.test(card.pageUrl)
-      ? card.pageUrl
-      : `${TXXX_REF}videos/${card.id}/`;
-    // 第一次 22 秒；抓不到就再给一次更长的等待（播放器偶发懒加载）
-    let shot = await capturePage(pageUrl, { timeoutMs: 40000, waitMs: 22000 });
-    let url = txxxPickMedia(shot?.media);
-    if (!url) {
-      shot = await capturePage(pageUrl, { timeoutMs: 50000, waitMs: 30000 });
-      url = txxxPickMedia(shot?.media);
-    }
-    if (!url) {
-      // 最后退到预告片（_tr.mp4），至少能播而不是直接报错
-      const preview = (shot?.media || []).find((u) => /_tr\.mp4|preview/i.test(u));
-      if (preview) url = preview;
-    }
-    if (url) {
-      return {
-        url,
-        type: /\.m3u8/i.test(url) ? 'hls' : 'mp4',
-        qualities: [{ quality: /\.m3u8/i.test(url) ? 'hls' : 'auto', url }],
-        referer: pageUrl,
-      };
-    }
-    // 抓不到媒体就退回静态 HTML 的兜底
-    if (shot?.html) {
-      const loose = looseMp4Hls(shot.html);
-      if (loose) return loose;
-    }
-    throw new Error('TXXX 未抓到播放地址（渲染或等待超时）');
-  },
+  resolve: card => renderedVideo(card, TXXX_REF),
 };
 
 export const drtuber = makePlugin({
@@ -224,17 +208,29 @@ export const fourtube = makePlugin({
   watchParsers: [],
 });
 
+// Both old plural and current singular routes occur, including absolute links.
+function numericVideoLinks(base) {
+  const host = new URL(base).hostname.replaceAll('.', '\\.');
+  return new RegExp(String.raw`href=["']((?:https?://(?:www\.)?${host})?/videos?/([0-9]+)/[^"']*)["']`, 'gi');
+}
+
+const PORN_TOP_BASE = 'https://porntop.com';
 export const porntop = makePlugin({
-  id: 'porntop', name: 'PornTop', base: 'https://porntop.com',
-  listUrl: (p) => p <= 1 ? 'https://porntop.com/latest-updates/' : `https://porntop.com/latest-updates/${p}/`,
+  id: 'porntop', name: 'PornTop', base: PORN_TOP_BASE,
+  listUrl: (p) => porntop.base + (p <= 1 ? '/' : `/${p}/`),
   searchUrl: (q, p) => {
     const enc = encodeURIComponent(q);
     return p <= 1 ? `https://porntop.com/search/${enc}/` : `https://porntop.com/search/${enc}/${p}/`;
   },
-  categoryUrl: (cat, p) => `https://porntop.com/categories/${cat}/${p > 1 ? p + '/' : ''}`,
-  hrefRe: /href=["']((?:https?:\/\/(?:www\.)?porntop\.com)?\/videos\/([0-9]+)\/[^"']*)["']/gi,
-  watchParsers: [],
+  categoryUrl: (cat, p) => `${PORN_TOP_BASE}/category/${encodeURIComponent(cat)}/l/${p > 1 ? p + '/' : ''}`,
+  get hrefRe() { return numericVideoLinks(this.base); },
+  resolve: card => renderedVideo(card, porntop.base),
 });
+
+porntop.categories = async () => {
+  const { _raw } = await porntop.nextPage();
+  return navigationCategories(_raw, porntop.base, /^\/category\/([\w-]+)\/l\/?$/);
+};
 
 export const peekvids = makePlugin({
   id: 'peekvids', name: 'PeekVids', base: 'https://www.peekvids.com',
@@ -443,16 +439,24 @@ export const pornhat = makePlugin({
   watchParsers: [],
 });
 
+// A trailing slash denotes the site's manifest endpoint even when the player
+// labels the source video/mp4. Tell native players which demuxer to select.
+export function variantPlayer(html) {
+  const result = kvsFlashvarsParser(html);
+  if (result && /\.mp4\/(?:[?#]|$)/i.test(result.url)) result.type = 'hls';
+  return result;
+}
+
 export const okxxx = makePlugin({
   id: 'okxxx', name: 'OK.XXX', base: 'https://ok.xxx',
-  listUrl: (p) => p <= 1 ? 'https://ok.xxx/latest-updates/' : `https://ok.xxx/latest-updates/${p}/`,
+  listUrl: (p) => okxxx.base + (p <= 1 ? '/' : `/${p}/`),
   searchUrl: (q, p) => {
     const enc = encodeURIComponent(q);
     return p <= 1 ? `https://ok.xxx/search/${enc}/` : `https://ok.xxx/search/${enc}/${p}/`;
   },
   categoryUrl: (cat, p) => `https://ok.xxx/categories/${cat}/${p > 1 ? p + '/' : ''}`,
-  hrefRe: /href=["']((?:https?:\/\/(?:www\.)?ok\.xxx)?\/videos\/([0-9]+)\/[^"']*)["']/gi,
-  watchParsers: [],
+  get hrefRe() { return numericVideoLinks(this.base); },
+  watchParsers: [variantPlayer],
 });
 
 export const porngo = makePlugin({

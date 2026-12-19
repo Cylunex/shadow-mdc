@@ -119,7 +119,7 @@ const INDEX_PATHS = [
  * 分类链接抽取。slug 可能不止一段（porndoe 是 /category/32/hd-videos），
  * 这时把「去掉末段」当成形状的一部分，保证 {slug} 替换后地址仍然成立。
  */
-function extractCategoryLinks(html, base, { directory = false } = {}) {
+export function extractCategoryLinks(html, base, { directory = false } = {}) {
   const found = new Map(); // slug -> { slug, url, label }
   const patterns = directory
     ? [/href="([^"]*\/(?:categories|category|tags|channels)\/([^"?#]+))"/gi]
@@ -134,6 +134,8 @@ function extractCategoryLinks(html, base, { directory = false } = {}) {
     for (const m of html.matchAll(re)) {
       const url = abs(m[1], base);
       if (!url) continue;
+      const target = new URL(url);
+      if (target.origin !== new URL(base).origin || target.username || target.password) continue;
       const tail = /(?:categories|category|tags|c|channels)\/([^/?#]+(?:\/[^/?#]+)?)/i.exec(url)?.[1];
       if (!tail || tail.length < 2 || tail.length > 48) continue;
       const slug = tail.split('/').filter(Boolean).slice(-1)[0];
@@ -150,6 +152,23 @@ function extractCategoryLinks(html, base, { directory = false } = {}) {
     }
   }
   return [...found.values()];
+}
+
+// A directory may contain tags and channels with different path shapes.
+// Keep the first page associated with the cached category, never a client URL.
+const firstPages = new WeakMap();
+
+function category(link) {
+  const row = { id: link.id, displayName: link.displayName };
+  firstPages.set(row, link.url);
+  return row;
+}
+
+export function discoveredCategoryPage(siteId, slug) {
+  const hit = cache.get(siteId);
+  if (!hit || Date.now() - hit.at >= CACHE_TTL_MS) return null;
+  const row = hit.value.categories.find(item => item.id === slug);
+  return firstPages.get(row) || null;
 }
 
 /**
@@ -180,7 +199,7 @@ async function discoverViaDirectory(base, siteId, src) {
       if (probe.length) {
         return {
           site: siteId,
-          categories: links.slice(0, 60).map((l) => ({ id: l.id, displayName: l.displayName })),
+          categories: links.slice(0, 60).map(category),
           source: 'category-index',
           pattern,
           note: `${links.length} 个来自目录页 ${dir}`,
@@ -289,7 +308,7 @@ export async function discoverCategories(siteId, src = null, { force = false } =
         if (probe.length) {
           result = {
             site: siteId,
-            categories: links.slice(0, 60).map((l) => ({ id: l.id, displayName: l.displayName })),
+            categories: links.slice(0, 60).map(category),
             source: 'homepage-links',
             pattern,
             note: `${links.length} 个来自 ${new URL(url).pathname} 的链接`,
@@ -320,7 +339,7 @@ export async function discoverCategories(siteId, src = null, { force = false } =
         const pattern = derivePattern(pool[0].url, pool[0].id, pool[0]._prefix || '') || patternOf(src, siteId);
         result = {
           site: siteId,
-          categories: pool.slice(0, 60).map((l) => ({ id: l.id, displayName: l.displayName })),
+          categories: pool.slice(0, 60).map(category),
           source: 'browser-render',
           pattern,
           note: `headless 浏览器渲染 ${new URL(url).pathname} 得到 ${pool.length} 个分类`,

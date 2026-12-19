@@ -10,7 +10,7 @@
     "probe:tool": "node scripts/probe-tool-sources.mjs",
     "test:cards": "node scripts/test-card-parse.mjs",
     "test:cache": "node scripts/test-list-cache.mjs",
-    "test": "node scripts/test-card-parse.mjs && node scripts/test-list-cache.mjs"
+    "test": "node scripts/test-card-parse.mjs && node scripts/test-list-cache.mjs && node --test scripts/test-live-adapters.mjs"
   },
   "engines": {
     "node": ">=20"

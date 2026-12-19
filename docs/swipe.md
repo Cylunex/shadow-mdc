@@ -103,14 +103,31 @@ Web 前缀为 `/api/swipe/v1`，沿用 MDC 网页会话。Media 前缀为 `/api/
 4. [离线测试插件](../tests/fixtures/swipe/sections.js) 示范两级分类、演员和标签分组、分区、搜索、图文及详情字段，媒体仅用于模拟测试。客户端按方法识别 `home.getSections/listSection`、`catalog.getCategories/list/getFilters`、`search.search/getFilters/suggest/trending`、`articles.list/getDetail` 和 `media.getDetail/resolvePlayback`。
 5. 推荐优先调用 `feed.list`，缺少时平铺 `home.getSections` 的分区。支持 `catalog.getCategories/list` 和 `search.search`。卡片提供 `entryEpisodeId` 时直接调用 `media.resolvePlayback`，其余通过 `media.getDetail` 的播放列表选集，跳过锁定集与花絮。只接受 HLS 或普通视频媒体流。
 
-实现对照 [HGhub 的 HPP 1.0 草案](https://github.com/Minireel/HGhub/tree/main/docs/plugin-protocol) 和 [Stremio 的资源声明](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/api/README.md)。MDC 自行实现宿主、调用协议和适配层，没有内置第三方站点脚本或自动下载订阅。宿主提供 `hg.endpoint.current`、`endpoint.url`、`PluginError`、环境信息、匿名 HTTPS GET、白名单请求头、查询参数、文本和 JSON。相对地址按配置的 endpoint 解析，仍逐次检查允许的主机。模块可使用以下能力。
+实现对照 [HGhub 的 HPP 1.0 草案](https://github.com/Minireel/HGhub/tree/main/docs/plugin-protocol) 和 [Stremio 的资源声明](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/api/README.md)。MDC 自行实现宿主、调用协议和适配层，没有内置第三方站点脚本或自动下载订阅。宿主提供 `hg.endpoint.current`、`endpoint.url`、`PluginError`、环境信息、匿名 HTTPS GET 和 HEAD、按完整地址授权的 POST、白名单请求头、查询参数、文本、JSON 和字节响应。相对地址按配置的 endpoint 解析，仍逐次检查允许的主机。模块可使用以下能力。
 
 - `hg.html.parse` 解析静态标签和属性，支持标签、ID、类、属性条件、子代、后代和逗号选择器。支持节点遍历、文本和原始片段。不会执行页面脚本或加载子资源。没有完整 HTML5 容错和 CSS 伪类支持。
 - 常见 HTTP URL 的只读解析、UTF-8、十六进制、Base64 和 URL 安全字母表。`hg.settings` 读取插件默认值与站点登记中的 `settings` 标量配置。
 - `hg.storage` 提供限量 JSON 内存缓存，按模块修订隔离，默认一小时，最长一天。模块被淘汰或服务重启会清空，不能用于持久登录。单个模块最多缓存 256 键、256 KiB。
-- 仅适用于上述 HPP 子集。依赖登录、Cookie、POST、专用加解密、WebView、独立解析器、资源变换或直播的来源需单独适配。
+- macOS 和 Linux 提供 `hg.crypto.digest` 及 `randomUUID`。摘要支持协议指定的 MD5、SHA-1、SHA-256 和 SHA-512，单次输入最多 256 KiB。
+- 依赖登录、Cookie、专用加解密、WebView、独立解析器、资源变换或直播的来源仍需单独适配。
 
-本地目录最多读取前 100 项插件配置，插件限本机配置的单文件模块。每次调用由独立 QuickJS 子进程处理，不暴露 Python 回调。单模块不超过 2 MiB，JS 堆上限 48 MiB，单次业务调用最多 12 次 GET、每次响应最多 2 MiB，调用总时限 12 秒。重定向及媒体资源请求逐跳检查地址与站点允许范围。不会转交浏览器 Cookie 和认证头。仅安装自己信任的代码，进程隔离不能替代操作系统级沙箱。
+### 查询接口和播放主机
+
+`hosts` 只填普通 HTTPS 主机名。可选的 `media_hosts` 只用于播放、HEAD 和从第 0 字节开始的有界探测，可按 `video.example.com:8443` 登记非默认端口。端口必须完全一致。主清单、子清单、分片和重定向可能落在不同主机，每个都需要登记。主机解析到非公网地址时停止请求。
+
+`read_post_urls` 默认空。仅加入核实过的只读查询接口，包含固定查询串且不含凭据。支持表单、JSON 对象或字符串，编码后最多 64 KiB。301、302、303 只继续发送无正文 GET，307、308 不转发。宿主无法判断一个业务接口有无写入副作用，不要登记注册、登录、写入或通用操作入口。允许范围或查询地址变化会使旧票据失效。
+
+```json
+{
+  "id": "sample.cms",
+  "hosts": ["example.com"],
+  "media_hosts": ["video.example.com", "segments.example.com"],
+  "read_post_urls": ["https://example.com/catalog?mode=list"],
+  "enabled": false
+}
+```
+
+本地目录最多读取前 100 项插件配置，插件限本机配置的单文件模块。每次调用由独立 QuickJS 子进程处理，网络请求由父进程校验和执行。单模块不超过 2 MiB，JS 堆上限 48 MiB。单次调用最多 12 轮、共 28 个请求，每轮最多 4 个并发请求。各请求结果按顺序回填，个别失败由插件决定是否保留其他分区。每个响应最多 2 MiB，传入子进程的响应合计最多 12 MiB。业务调用总时限 12 秒。重定向及媒体资源请求逐跳检查地址与站点允许范围。不会转交浏览器 Cookie 和认证头。仅安装自己信任的代码，进程隔离不能替代操作系统级沙箱。
 
 ## 旧侧车与兼容接口
 

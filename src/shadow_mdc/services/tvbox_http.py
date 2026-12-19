@@ -62,9 +62,12 @@ async def open_remote(
     headers: dict[str, str] | None = None,
     proxy: httpx.URL | None = None,
     method: str = "GET",
+    content: bytes | None = None,
     timeout: float = 4,
     allowed_hosts: frozenset[str] | None = None,
 ) -> AsyncIterator[tuple[httpx.URL, httpx.Response]]:
+    if content is not None and (proxy is not None or method != "POST"):
+        raise TvBoxError("不支持此请求正文")
     async with httpx.AsyncClient(
         trust_env=False,
         timeout=timeout,
@@ -72,7 +75,7 @@ async def open_remote(
     ) as client:
         url = http_url(value, allow_http=allow_http)
         for _ in range(4):
-            if allowed_hosts is not None and (url.host not in allowed_hosts or url.port is not None):
+            if allowed_hosts is not None and url.netloc.decode() not in allowed_hosts:
                 raise TvBoxError("请求超出来源允许的范围")
             async with AsyncExitStack() as stack:
                 async with asyncio.timeout(7):
@@ -84,6 +87,7 @@ async def open_remote(
                         method,
                         url.copy_with(host=ip),
                         headers=request_headers,
+                        content=content,
                         extensions={"sni_hostname": url.raw_host.decode()},
                     )
                     request.headers.pop("cookie", None)
@@ -93,6 +97,11 @@ async def open_remote(
                     else:
                         response = await stack.enter_async_context(open_proxy(proxy, request))
                 if response.is_redirect:
+                    if method == "POST":
+                        if response.status_code not in (301, 302, 303):
+                            raise TvBoxError("不允许转发查询正文")
+                        method, content = "GET", None
+                        headers = {k: v for k, v in (headers or {}).items() if k.lower() != "content-type"}
                     location = response.headers.get("location")
                     if not location:
                         raise TvBoxError("上游重定向缺少目标")

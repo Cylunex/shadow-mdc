@@ -59,7 +59,7 @@ async function openUpstream(url, headers) {
 }
 
 /** 清单里所有 URI（分片、子清单、KEY、MAP、MEDIA）都改回本代理。 */
-function rewritePlaylist(text, upstreamUrl, prefix, referer) {
+export function rewritePlaylist(text, upstreamUrl, prefix, referer) {
   const wrap = (abs) =>
     `${prefix}/hls?u=${encodeURIComponent(abs)}&r=${encodeURIComponent(referer || '')}`;
   const resolve = (raw) => {
@@ -105,6 +105,17 @@ function passThroughHeaders(res, upstream, extra = {}) {
   for (const [k, v] of Object.entries(extra)) if (v) res.set(k, v);
 }
 
+function sendManifest(res, upstream, buf, referer) {
+  const text = buf.toString('utf8').replace(/^\uFEFF/, '').trimStart();
+  if (!text.startsWith('#EXTM3U')) return res.status(502).send('invalid playlist');
+  // Use the final URL after redirects. CDN manifests often contain relative segments.
+  const rewritten = rewritePlaylist(text, upstream.url, BROWSER_API_ROOT, referer);
+  res.set('Content-Type', 'application/vnd.apple.mpegurl');
+  res.set('Cache-Control', 'no-store');
+  res.set('Access-Control-Allow-Origin', '*');
+  return res.send(rewritten);
+}
+
 async function pipeUpstream(req, res, url, referer) {
   const headers = {};
   if (req.headers.range) headers.Range = req.headers.range;
@@ -113,6 +124,10 @@ async function pipeUpstream(req, res, url, referer) {
   if (upstream.status >= 400) {
     res.status(upstream.status).type('text').send(`upstream ${upstream.status}`);
     return;
+  }
+  // Some pages advertise MP4 but redirect the player to HLS.
+  if (/mpegurl/i.test(upstream.headers.get('content-type') || '')) {
+    return sendManifest(res, upstream, Buffer.from(await upstream.arrayBuffer()), referer);
   }
   passThroughHeaders(res, upstream, {
     'Cache-Control': 'no-store',
@@ -166,11 +181,7 @@ export function createMediaRouter() {
         });
         return res.status(upstream.status).send(buf);
       }
-      const rewritten = rewritePlaylist(buf.toString('utf8'), u, BROWSER_API_ROOT, referer);
-      res.set('Content-Type', 'application/vnd.apple.mpegurl');
-      res.set('Cache-Control', 'no-store');
-      res.set('Access-Control-Allow-Origin', '*');
-      return res.send(rewritten);
+      return sendManifest(res, upstream, buf, referer);
     } catch (e) {
       return res.status(502).type('text').send(e.message || String(e));
     }
