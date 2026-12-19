@@ -215,6 +215,17 @@ class ExternalIdentity(Base):
     source_url: Mapped[str | None] = mapped_column(Text)
 
 
+class SwipeWorkLink(Base):
+    """Explicit association, independent of upstream tickets and metadata identities."""
+
+    __tablename__ = "swipe_work_links"
+    site: Mapped[str] = mapped_column(String(90), primary_key=True)
+    item_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    stable_id: Mapped[str | None] = mapped_column(String(128))
+    entry_episode: Mapped[str | None] = mapped_column(String(128))
+    work_id: Mapped[str | None] = mapped_column(ForeignKey("works.id", ondelete="CASCADE"), index=True)
+
+
 class MediaAsset(Base):
     __tablename__ = "media_assets"
 

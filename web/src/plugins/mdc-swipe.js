@@ -1,6 +1,6 @@
 // Standalone HPP client. Import this file into HGhub, not into the MDC server.
 export const meta = {
-  id: "shadow.mdc.swipe", name: "MDC 刷流", version: "1.1.0", protocol: 1,
+  id: "shadow.mdc.swipe", name: "MDC 刷流", version: "1.2.0", protocol: 1,
   kind: "source", mature: true, timeouts: { read: 25, playback: 35 },
   description: "在插件登录页填写自己的 MDC HTTPS 地址和移动端令牌。支持首页、分类筛选、搜索、详情、图文和混刷。",
 };
@@ -28,10 +28,10 @@ export default function (hg) {
       responseType: "text", ...(body ? { body: { json: JSON.parse(JSON.stringify(body)) } } : {}),
     });
     if ([401, 403].includes(response.status)) {
-      if (path === "session") fail("AUTH_INVALID", "连接失败，请检查移动端令牌");
+      if (path.startsWith("session")) fail("AUTH_INVALID", "连接失败，请检查移动端令牌");
       fail("AUTH_EXPIRED", "连接已失效，请重新登录 MDC");
     }
-    if (response.status === 404 && path !== "session") expired();
+    if (response.status === 404 && !path.startsWith("session")) expired();
     if (!response.ok) fail("UPSTREAM_ERROR", "请检查 MDC 地址、版本和站点可用性");
     if (method === "DELETE") return;
     try { return JSON.parse(response.data); } catch { invalid(); }
@@ -44,6 +44,7 @@ export default function (hg) {
         fields: [
           { key: "base", label: "MDC 地址（含子目录）", type: "text", required: true, placeholder: "https://example.com/mdc" },
           { key: "token", label: "移动端令牌", type: "password", required: true },
+          { key: "library", label: "私人片库（选填）", type: "text", placeholder: "输入 MIX 允许播放本地和网盘资源" },
         ],
       } }] };
     },
@@ -55,9 +56,11 @@ export default function (hg) {
         fail("AUTH_INVALID", "请使用 HTTPS 根地址和移动端令牌");
       }
       const base = root.href.replace(/\/+$/, "");
-      const session = await request({ base, token }, "session", ctx, {});
+      const library = values.library?.trim().toUpperCase() === "MIX";
+      const session = await request({ base, token }, library ? "session?library=true" : "session", ctx, {});
+      if (library && !session?.library) fail("UNAVAILABLE", "请升级 MDC 后再开启片库混刷");
       if (!/^[a-zA-Z0-9_-]{43}$/.test(session?.token) || !Number.isInteger(session.ttlSec) || session.ttlSec < 1) invalid();
-      const account = { base, token: session.token, scope: hg.crypto.randomUUID() };
+      const account = { base, library, seed: Math.floor(Math.random() * 1000000), token: session.token, scope: hg.crypto.randomUUID() };
       await hg.storage.set("account", account, { ttlSec: Math.min(86400, session.ttlSec) });
       return { status: "ok", user: profile(account) };
     },
@@ -148,7 +151,9 @@ export default function (hg) {
         active[field.filter] = values;
       } else active[key] = values;
     }
-    const page = await request(account, "feed", ctx, {
+    const queue = account.library && !site && !category && !selected.section && !sort;
+    const page = await request(account, queue ? "queue/page" : "feed", ctx, {
+      ...(queue ? { mode: selected.mode || "mixed", seed: account.seed } : {}),
       sites: site ? [site] : [], query: query || "", cursor: cursor ?? null,
       category, section: selected.section, sort, filters: active,
       limit: Math.max(1, Math.min(limit || 12, 48)),
@@ -167,6 +172,10 @@ export default function (hg) {
       const account = await current();
       const directory = await sites(account, ctx);
       const result = [];
+      if (account.library) {
+        result.push({ id: await route(account, { mode: "mixed" }, "mixed"), label: "全部混刷" });
+        result.push({ id: await route(account, { mode: "library" }, "library"), label: "私人片库" });
+      }
       // Only local HPP sources have a second level with per-category filters.
       // Never probe each sidecar or TVBox site while opening the directory.
       for (const site of directory) {
@@ -197,6 +206,7 @@ export default function (hg) {
     async getFilters({ categoryId }, ctx) {
       const account = await current();
       const { site, category, dynamic } = await target(account, categoryId);
+      if (!site) return {};
       if (dynamic && category) return request(account, "filters", ctx, { site, category });
       if (category) {
         const row = (await categories(account, site, ctx)).find(c => c.id === category);
@@ -243,6 +253,12 @@ export default function (hg) {
     const account = await current();
     const directory = await sites(account, ctx);
     const sources = directory.filter(s => s.capabilities.includes(kind));
+    if (account.library && kind === "home" && !params.cursor) {
+      const id = await route(account, { mode: "mixed" }, "mixed");
+      const page = await list({ sectionId: id, limit: 12 }, ctx);
+      return { items: [{ id, title: "全部混刷", layout: "row", items: page.items, more: !!page.next }],
+        next: sources.length ? JSON.stringify([sources[0].id, null]) : null };
+    }
     if (!sources.length && kind === "home") {
       const station = directory.find(s => s.capabilities.includes("feed"));
       if (!station) return { items: [], next: null };
@@ -279,7 +295,7 @@ export default function (hg) {
     const key = account.scope + ":" + id;
     const card = await hg.storage.get(key);
     if (!card) expired();
-    const data = await request(account, "detail", ctx, { site: card.site, ticket: card.ticket });
+    const data = await request(account, card.site === "queue" ? "queue/detail" : "detail", ctx, { site: card.site, ticket: card.ticket });
     if (!Array.isArray(data?.episodes)) invalid();
     return { account, key, card, data };
   }
@@ -348,7 +364,7 @@ export default function (hg) {
           if (!choice) expired();
           body.selection = choice.selection;
         }
-        return playback(account, await request(account, "resolve", ctx, body));
+        return playback(account, await request(account, card.site === "queue" ? "queue/resolve" : "resolve", ctx, body));
       },
     },
   };

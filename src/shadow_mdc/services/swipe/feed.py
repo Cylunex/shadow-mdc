@@ -133,6 +133,7 @@ class Continuation:
 class ClientSession(BaseModel):
     token: str
     ttlSec: int = 86400
+    library: bool = False
 
 
 class SwipeHub:
@@ -142,12 +143,12 @@ class SwipeHub:
         self.pages: OrderedDict[str, Continuation] = OrderedDict()
         self._slots = asyncio.Semaphore(12)
         self._browsing: OrderedDict[str, tuple[str, str, float]] = OrderedDict()
-        self._sessions: OrderedDict[bytes, float] = OrderedDict()
+        self._sessions: OrderedDict[bytes, tuple[float, bool]] = OrderedDict()
 
-    def login(self, owner: str) -> ClientSession:
-        session = ClientSession(token=secrets.token_urlsafe(32))
+    def login(self, owner: str, *, library: bool = False) -> ClientSession:
+        session = ClientSession(token=secrets.token_urlsafe(32), library=library)
         key = self._session_key(owner, "Bearer " + session.token)
-        self._sessions[key] = monotonic() + session.ttlSec
+        self._sessions[key] = monotonic() + session.ttlSec, library
         if len(self._sessions) > 64:
             self._sessions.popitem(last=False)
         return session
@@ -156,8 +157,9 @@ class SwipeHub:
     def _session_key(owner: str, authorization: str) -> bytes:
         return sha256((owner + "\0" + authorization).encode()).digest()
 
-    def authenticated(self, owner: str, authorization: str) -> bool:
-        return self._sessions.get(self._session_key(owner, authorization), 0) > monotonic()
+    def authenticated(self, owner: str, authorization: str, *, library: bool = False) -> bool:
+        expiry, allowed = self._sessions.get(self._session_key(owner, authorization), (0, False))
+        return expiry > monotonic() and (not library or allowed)
 
     def logout(self, owner: str, authorization: str) -> None:
         self._sessions.pop(self._session_key(owner, authorization), None)

@@ -111,6 +111,13 @@ class Tube:
             and not type_name_banned(c.get("displayName") or str(c["id"]))
         ]
 
+    def issue(self, site: str, item: TubeItem, prefix: str) -> Card:
+        key = secrets.token_urlsafe(18)
+        self.cards[key] = site, item
+        if len(self.cards) > 4096:
+            self.cards.popitem(last=False)
+        return item.card(site, key, prefix)
+
     async def page(self, client: httpx.AsyncClient, site: str, params: PageParams, prefix: str) -> Page:
         query = {"site": site}
         if params.cursor:
@@ -131,11 +138,7 @@ class Tube:
                 continue
             if type_name_banned(item.title):
                 continue
-            key = secrets.token_urlsafe(18)
-            self.cards[key] = site, item
-            if len(self.cards) > 4096:
-                self.cards.popitem(last=False)
-            result.append(item.card(site, key, prefix))
+            result.append(self.issue(site, item, prefix))
         cursor = payload.nextCursor
         more = cursor is not None and payload.hasMore
         return Page(items=result, nextCursor=json.dumps(cursor) if more else None)
@@ -219,6 +222,11 @@ class Tube:
     ) -> Response:
         session = self.sessions.lookup(key, prefix + "/tube")
         target = session.resources[resource]
+        # Some master manifests mix sidecar paths and public CDN playlists.
+        # Only server-issued entries can get here. Public children use the
+        # normal DNS/redirect checks and receive no sidecar credentials.
+        if urlsplit(target.url).netloc != urlsplit(self.base).netloc:
+            return await self.sessions.response(session, resource, byte_range, timeout=12)
         headers = {"Range": byte_range} if byte_range and target.mime != HLS else {}
         req = httpx.Request("GET", self._target(target.url), headers=headers)
         upstream = await client.send(req, stream=True)

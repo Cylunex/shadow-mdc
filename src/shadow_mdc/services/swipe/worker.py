@@ -16,7 +16,11 @@ def run() -> None:
     # is available for the adapter's import. No filesystem loader is installed.
     context.module(json.loads(sys.stdin.buffer.readline()))
     context.set("invocation", sys.stdin.buffer.readline().decode())
-    context.module(Path(__file__).with_name("bridge.js").read_text(encoding="utf-8"))
+    directory = Path(__file__).parent
+    helpers = (directory / "host-data.js").read_text(encoding="utf-8")
+    bridge = (directory / "bridge.js").read_text(encoding="utf-8")
+    context.set("platform", {"darwin": "macos", "win32": "windows"}.get(sys.platform, "linux"))
+    context.module(bridge.replace("// HOST_DATA", helpers))
     for _ in range(13):
         for _ in range(1024):
             if not context.execute_pending_job():

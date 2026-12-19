@@ -134,3 +134,31 @@ it("exposes native sections, category filters, search hints and linked illustrat
   expect(full.mediaId).toBe(detail.id);
   expect(full.streams[0].format).toBe("hls");
 });
+
+it("opts into the work queue explicitly and resolves a selected cloud version", async () => {
+  const { plugin, fetch } = host();
+  fetch.mockReset().mockImplementation(async req => {
+    const path = req.url.slice((base + routes).length);
+    if (path === "session?library=true") return response({ token: limited, ttlSec: 86400, library: true });
+    expect(req.headers).toEqual(scope);
+    if (path === "sites") return response({ sites: [] });
+    if (path === "queue/page") return response({ items: [{ ...row, site: "queue" }] });
+    if (path === "queue/detail") return response({ episodes: [
+      { id: "asset", title: "A", line: "本库" }, { id: "cloud", title: "B", line: "网盘" },
+    ] });
+    if (path === "queue/resolve") {
+      expect(req.body.json.selection.id).toBe("cloud");
+      return response({ qualities: [{ url: routes + "queue/file/t/cloud", mime_type: "video/mp4" }] });
+    }
+    throw new Error(path);
+  });
+  await plugin.auth.submit({ values: { base, token, library: "mix" } }, ctx);
+  const categories = await plugin.catalog.getCategories({}, ctx);
+  expect(categories.map(c => c.label)).toEqual(["全部混刷", "私人片库"]);
+  const { items: [card] } = await plugin.catalog.list({ categoryId: categories[1].id }, ctx);
+  expect(fetch.mock.lastCall[0].body.json.mode).toBe("library");
+  const detail = await plugin.media.getDetail({ id: card.id }, ctx);
+  const episodeId = detail.playlists[1].episodes[0].id;
+  const result = await plugin.media.resolvePlayback({ mediaId: card.id, episodeId }, ctx);
+  expect(result.streams[0]).toMatchObject({ url: base + routes + "queue/file/t/cloud", headers: scope });
+});

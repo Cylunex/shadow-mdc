@@ -95,7 +95,10 @@ def build_swipe_router(runtime: Callable[[Request], "Runtime"], *, mobile: bool)
     async def page(params: FeedRequest, request: Request, response: Response) -> FeedPage:
         response.headers["Cache-Control"] = "private, no-store"
         rt = runtime(request)
-        return await _run(request, rt.swipe.feed(request.app.state.swipe_http, rt.tvbox, params, prefix))
+        data = await _run(request, rt.swipe.feed(request.app.state.swipe_http, rt.tvbox, params, prefix))
+        for card in data.items:
+            rt.queue.remember(prefix, card)
+        return data
 
     @router.post("/resolve")
     async def resolve(params: ResolveRequest, request: Request, response: Response) -> Resolved:

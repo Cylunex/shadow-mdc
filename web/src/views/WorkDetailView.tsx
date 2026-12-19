@@ -9,9 +9,9 @@ import { Lightbox } from "../components/Lightbox";
 import { CoverImage } from "../components/CoverImage";
 import { InAppPlayer, type PlayerSource } from "../components/InAppPlayer";
 import { OfflineDownloadDialog, offlineDirectoryLabel, offlineTaskLabel } from "../components/OfflineDownloadDialog";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { api, appUrl, type WorkUpdate } from "../api";
+import { api, appUrl, type ChannelCard, type WorkUpdate } from "../api";
 import { copyToClipboard } from "../lib/clipboard";
 import { mediaUrl } from "../lib/mediaUrl";
 import { StatusBadges } from "../components/StatusBadges";
@@ -171,6 +171,7 @@ export function WorkDetailView(props: {
     }
   }, [editOpen]);
   const [offlineMagnet, setOfflineMagnet] = useState<{ workId: string; id: string; name: string } | null>(null);
+  const [queueCard, setQueueCard] = useState<ChannelCard>();
   const [playerOpen, setPlayerOpen] = useState(false);
   const lastPosition = useMemo(() => playerOpen ? undefined : workPositions().get(props.workId),
     [props.workId, playerOpen]);
@@ -194,6 +195,7 @@ export function WorkDetailView(props: {
   }, [playerOpen]);
 
   useEffect(() => {
+    setQueueCard(undefined);
     setPlayerOpen(false); setPlayerBusy(false); setPlayerSources([]);
     setTitleMode("translated");
     setPlotMode("translated");
@@ -290,6 +292,23 @@ export function WorkDetailView(props: {
     })[0]?.info_hash ?? null;
   }, [work?.magnets]);
 
+  async function openVersions() {
+    playbackRequest.current?.abort();
+    const request = new AbortController();
+    playbackRequest.current = request;
+    setPlayerBusy(true);
+    try {
+      const result = await api.swipeFeed({ mode: "mixed", workId: props.workId }, request.signal);
+      if (request.signal.aborted) return;
+      if (result.items[0]) setQueueCard(result.items[0]);
+      else props.report?.("暂无本地、网盘或已关联的在线来源，可从在线找片关联站点。");
+    } catch {
+      if (!request.signal.aborted) props.report?.("读取作品来源失败，请重试");
+    } finally {
+      if (!request.signal.aborted) setPlayerBusy(false);
+    }
+  }
+
   async function startOnlinePlayback() {
     if (!work || work.id !== props.workId) return;
     playbackRequest.current?.abort();
@@ -309,9 +328,10 @@ export function WorkDetailView(props: {
       setPlayerOpen(true);
       const failures = resolved.failures?.length ?? 0;
       const local = list.filter(item => item.kind === "local").length;
+      const cloud = list.filter(item => item.kind === "cloud").length;
       const external = list.filter(item => item.kind === "external_site").length;
       const vod = list.filter(item => ["vod_m3u8", "vod", "m3u8"].includes(item.kind)).length;
-      props.report?.(`片源 ${list.length}（本地 ${local} / 外站 ${external} / VOD ${vod}）`
+      props.report?.(`片源 ${list.length}（本地 ${local} / 网盘 ${cloud} / 外站 ${external} / VOD ${vod}）`
         + (failures ? `，${failures} 路探测失败` : ""));
     } catch (err) {
       if (!request.signal.aborted) props.report?.(`播放解析失败，${err instanceof Error ? err.message : String(err)}`);
@@ -478,6 +498,9 @@ export function WorkDetailView(props: {
               <button type="button" className="detail-play" disabled={playerBusy} onClick={startOnlinePlayback}>
                 <Icon name="play" filled />{playerBusy ? "查找片源中…" : lastPosition
                   ? `继续播放 · ${playbackTime(lastPosition.seconds)}` : "播放"}
+              </button>
+              <button type="button" className="ghost" disabled={playerBusy} onClick={openVersions}>
+                全部来源
               </button>
               {props.onFindOnline && (work.primary_code || work.title) &&
                 <button type="button" className="ghost" title="使用番号或片名搜索在线站点"
@@ -965,6 +988,9 @@ export function WorkDetailView(props: {
           </section>
         </div>
       </div>
+      {queueCard && <Suspense fallback={<span role="status">载入来源…</span>}>
+        <WorkSources start={queueCard} close={() => setQueueCard(undefined)} />
+      </Suspense>}
       {playerOpen && playerSources.length > 0 ? (
         <div
           className="in-app-player-portal"
@@ -998,3 +1024,5 @@ export function WorkDetailView(props: {
     </section>
   );
 }
+
+const WorkSources = lazy(() => import("./FindView").then(m => ({ default: m.StationPanel })));

@@ -147,7 +147,7 @@ export function SwipeSources({ value, onApply, onClose, mixed }: {
         <span>{selected.length > 512 ? "一次最多选择 512 个站点" : unknown && directory ? `${unknown} 个已选站点已失效，请重选`
           : unsupported ? (query.trim() ? "所选站点中有不支持搜索的来源" : "请单选分类或输入搜索词")
           : selected.length ? `已选 ${selected.length} 站${mixed ? " · 分类只作用于在线站点" : ""}`
-          : mixed ? "本库文件和支持当前条件的在线站点" : "默认混刷已启用的外站与插件"}</span>
+          : mixed ? "本地、网盘和支持当前条件的在线站点" : "默认混刷已启用的外站与插件"}</span>
         <button type="submit" disabled={blocked}>{query.trim() ? "搜索并刷" : "开始刷流"}</button>
       </footer>
     </form>

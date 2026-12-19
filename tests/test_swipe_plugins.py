@@ -8,8 +8,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from shadow_mdc.api import app
+from shadow_mdc.db.models import ExternalIdentity, Library, MediaAsset, PanOfflineTask, Work
 from shadow_mdc.services import tvbox_http, tvbox_stream
 from shadow_mdc.services.media_server import MediaServerSettings
+from shadow_mdc.services.pan import PanSettings
+from shadow_mdc.services.strm_export import StrmEntry, export_source_scope, write_sidecar
+from shadow_mdc.services.strm_relay import RelayTarget
 from shadow_mdc.services.swipe import host
 
 BASE = "/api/swipe/v1"
@@ -418,3 +422,374 @@ def test_mobile_article_blocks_media_and_revocation(mdc: TestClient, tmp_path: P
     assert quality["url"].startswith(path + "/plugins/stream/")
     install(tmp_path)
     assert mdc.post(path + "/detail", headers=auth, json=card).status_code == 404
+
+
+def test_markup_plugin_with_scoped_http_and_codec(
+    tmp_path: Path, mdc: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = """
+    export const meta = {id:"html", protocol:1, version:"1", name:"HTML",
+      settings:[{key:"layout",default:"card"}], defaultHeaders:{"Accept":"text/html"}};
+    export default hg => ({
+      feed:{async list(){
+        const address = new URL("../cards?q=a+b", hg.endpoint.url("/a/item"));
+        if (address.pathname !== "/cards" || address.searchParams.get("q") !== "a b") throw Error();
+        const {data} = await hg.http.fetch({url:address.pathname});
+        const root = hg.html.parse(data);
+        const row = root.first("#list > li." + hg.settings.get("layout") + "[data-id]");
+        if (root.tag !== "#document" || row.parent().children().length !== 2 ||
+            row.select("a[href^='/'], span").length !== 2 || row.ownText() !== "A" ||
+            !row.html().includes("<span>") || row.first("img") !== null) throw Error();
+        const code = hg.codec.base64Encode(row.attr("data-id"),{urlSafe:true,pad:false});
+        const key = hg.codec.utf8Decode(hg.codec.base64Decode(code));
+        return {items:[{id:key,title:row.first("a").text(),entryEpisodeId:"1"}]};
+      }},
+      media:{resolvePlayback:()=>({streams:[{url:"/a.mp4",format:"progressive"}]})}
+    });
+    """
+    install(tmp_path, html=source)
+
+    @asynccontextmanager
+    async def fake(url: str, **kwargs: object) -> AsyncIterator[tuple[httpx.URL, httpx.Response]]:
+        assert url == "https://example.com/cards"
+        assert kwargs["headers"] == {"Accept": "text/html"}
+        doc = '<ul id="list"><li class="card" data-id="片1">A<a href="/play">B  &amp; <span>C</span></a></li>'
+        yield httpx.URL(url), httpx.Response(200, stream=httpx.ByteStream((doc + "<li></li></ul>").encode()))
+
+    monkeypatch.setattr(host, "open_remote", fake)
+    page = mdc.post(BASE + "/feed", json={"sites": ["hpp:html"]}).raise_for_status().json()
+    assert page["items"][0]["title"] == "B & C"
+    assert page["items"][0]["id"] == "片1"
+
+
+def sample_files(tmp_path: Path) -> None:
+    path = tmp_path / "A.mp4"
+    path.write_bytes(b"abcdefgh")
+    duplicate = tmp_path / "B.mp4"
+    duplicate.hardlink_to(path)
+    with app.state.runtime.database.session() as db:
+        db.add(Library(id="library", name="Library", root_path=str(tmp_path)))
+        db.add(Work(id="work", title="Movie", primary_code="ABC-123"))
+        db.flush()
+        for i, file in enumerate([path, duplicate]):
+            db.add(
+                MediaAsset(
+                    id=f"asset{i}", library_id="library", path=str(file), hints={}, size=8, work_id="work"
+                )
+            )
+
+
+def test_queue_work_identity_and_scoped_range(tmp_path: Path, mdc: TestClient) -> None:
+    sample_files(tmp_path)
+    (tmp_path / "A.zh.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nHi\n")
+    source = PLUGIN.replace('title:"A"', 'title:"ABC-123"')
+    install(tmp_path, fixture=source, other=source.replace('id:"fixture"', 'id:"other"'))
+    payload = {"mode": "mixed", "sites": ["hpp:fixture", "hpp:other"], "seed": 3}
+    page = mdc.post(BASE + "/queue/page", json=payload).raise_for_status().json()
+    assert len(page["items"]) == 1
+    card = page["items"][0]
+    assert card["site"] == "queue" and card["id"] == "work"
+    req = {"ticket": card["ticket"]}
+    detail = mdc.post(BASE + "/queue/detail", json=req).raise_for_status().json()
+    assert [ep["line"] for ep in detail["episodes"]] == ["本库", "在线", "在线"]
+    play = mdc.post(BASE + "/queue/resolve", json=req).raise_for_status().json()
+    url = play["qualities"][0]["url"]
+    assert "Hi" in mdc.get(play["subtitles"][0]["url"]).text
+    assert str(tmp_path) not in json.dumps(play)
+    assert mdc.get(url, headers={"Range": "bytes=1-2"}).content == b"bc"
+    remote = {**req, "selection": {"id": detail["episodes"][2]["id"]}}
+    selected = mdc.post(BASE + "/queue/resolve", json=remote).raise_for_status().json()
+    assert selected["qualities"][0]["url"].startswith(BASE + "/plugins/stream/")
+    assert mdc.get(url + "extra").status_code == 404
+    (tmp_path / "A.mp4").unlink()
+    assert mdc.get(url).status_code == 404
+    assert (
+        mdc.post(BASE + "/queue/page", json={**payload, "cursor": page["nextCursor"], "seed": 4}).status_code
+        == 404
+    )
+
+
+def test_link_unlink_and_reassociation(tmp_path: Path, mdc: TestClient) -> None:
+    sample_files(tmp_path)
+    install(tmp_path, fixture=PLUGIN)
+    page = mdc.post(BASE + "/feed", json={}).json()
+    item = page["items"][0]
+    link = {"ticket": item["ticket"], "site": item["site"]}
+    assert mdc.post(BASE + "/queue/link", json=link).json() == {"workId": None}
+    assert mdc.post(BASE + "/queue/link", json={**link, "workId": "work"}).json() == {"workId": "work"}
+    assert mdc.post(BASE + "/queue/link", json={**link, "workId": "other"}).status_code == 409
+    assert (
+        mdc.post(BASE + "/queue/link", json={**link, "ticket": "bogus", "workId": "work"}).status_code == 404
+    )
+    cards = mdc.post(BASE + "/queue/page", json={"workId": "work"}).raise_for_status().json()["items"]
+    assert cards[0]["siteName"] == "本库 · 在线"
+    assert len(mdc.post(BASE + "/queue/page", json={}).json()["items"]) == 1
+    assert mdc.post(BASE + "/queue/link", json={**link, "workId": "work", "unlink": True}).json() == {
+        "workId": None
+    }
+    assert len(mdc.post(BASE + "/queue/page", json={}).json()["items"]) == 2
+
+
+def test_queue_token_boundary_and_cursor(tmp_path: Path, mdc: TestClient) -> None:
+    sample_files(tmp_path)
+    install(tmp_path, fixture=PLUGIN)
+    mobile = "/api/media/v1/swipe"
+    rt = app.state.runtime
+    rt.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_MOBILE_TOKEN"))
+    owner = {"Authorization": "Bearer REPLACE_MOBILE_TOKEN"}
+
+    def session(library: bool) -> dict[str, str]:
+        res = (
+            mdc.post(mobile + "/session", headers=owner, params={"library": library})
+            .raise_for_status()
+            .json()
+        )
+        return {"Authorization": "Bearer " + res["token"]}
+
+    limited = session(False)
+    authorized = session(True)
+    route = mobile + "/queue/page"
+    assert mdc.post(route, headers=limited, json={}).status_code == 401
+    assert mdc.post(mobile + "/session?library=true", headers=limited).status_code == 401
+    assert mdc.get("/api/media/v1/works", headers=authorized).status_code == 401
+    assert mdc.post(mobile + "/queue/link", headers=authorized, json={}).status_code in (404, 405)
+    first = mdc.post(route, headers=authorized, json={"limit": 1}).raise_for_status().json()
+    assert len(first["items"]) == 1 and first["hasMore"]
+    second = mdc.post(route, headers=authorized, json={"cursor": first["nextCursor"], "limit": 1}).json()
+    assert [c["site"] for c in second["items"]] == ["hpp:fixture"]
+    req = {"ticket": first["items"][0]["ticket"]}
+    assert mdc.post(BASE + "/queue/resolve", json=req).status_code == 404
+    src = mdc.post(mobile + "/queue/resolve", json=req, headers=owner).json()["qualities"][0]["url"]
+    assert mdc.get(src, headers=limited).status_code == 401
+    assert mdc.get(src, headers=authorized).content == b"abcdefgh"
+    assert mdc.delete(mobile + "/session", headers=authorized).status_code == 204
+    assert mdc.get(src, headers=authorized).status_code == 401
+
+
+def test_queue_uses_only_matching_cloud_manifest(tmp_path: Path, mdc: TestClient) -> None:
+    sample_files(tmp_path)
+    rt = app.state.runtime
+    cfg = PanSettings(strm_output_root=str(tmp_path), offline_directory_id="one")
+    rt.pan_service.config_store.save(cfg)
+    scope = export_source_scope(rt.pan_service.source_fingerprint())
+    entries = [StrmEntry("A.strm", "12345"), StrmEntry("B.strm", "12345")]
+    write_sidecar(tmp_path, "ABC-123", entries, work_id="work", source_scope=scope)
+    with rt.database.session() as db:
+        db.add(
+            PanOfflineTask(
+                work_id="work",
+                info_hash="a" * 40,
+                directory_id="one",
+                status="done",
+                strm_path=str(tmp_path / "A.strm"),
+            )
+        )
+
+    def available() -> list[dict[str, str]]:
+        row = mdc.post(BASE + "/queue/page", json={"mode": "library"}).json()["items"][0]
+        return list(mdc.post(BASE + "/queue/detail", json={"ticket": row["ticket"]}).json()["episodes"])
+
+    options = available()
+    assert [ep["line"] for ep in options] == ["本库", "网盘"]
+    assert "12345" not in options[1]["id"]
+    rt.pan_service.config_store.save(cfg.model_copy(update={"offline_directory_id": "two"}))
+    assert len(available()) == 1
+    rt.pan_service.config_store.save(cfg)
+    write_sidecar(tmp_path, "ABC-123", entries, work_id="other", source_scope=scope)
+    assert len(available()) == 1
+
+
+async def test_hpp_cache_isolation_and_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
+    script = """
+    export const meta = {id:"demo",protocol:1,version:"1",name:"Demo"};
+    export default hg => ({
+      catalog:{async getCategories() {
+        const count=(await hg.storage.get("count") || 0)+1;
+        await hg.storage.set("count",count,{ttlSec:15});
+        return [count];
+      },list(){}}, media:{resolvePlayback(){}}
+    });"""
+    config = host.Registration(id="demo", hosts=frozenset())
+    first = host.Module(config, script, "a")
+    second = host.Module(config, script, "b")
+    assert await host.invoke(first, "categories") == {"items": [1]}
+    assert await host.invoke(first, "categories") == {"items": [2]}
+    assert await host.invoke(second, "categories") == {"items": [1]}
+    monkeypatch.setattr(host, "time", lambda: 1e12)
+    assert await host.invoke(first, "categories") == {"items": [1]}
+
+
+def test_explicit_link_restored_with_episodes_and_scoped_to_station(tmp_path: Path, mdc: TestClient) -> None:
+    sample_files(tmp_path)
+    source = (Path(__file__).parent / "fixtures/swipe/sections.js").read_text()
+    install(tmp_path, studio=source)
+    card = mdc.post(BASE + "/feed", json={}).json()["items"][0]
+    req = {"ticket": card["ticket"], "site": card["site"], "workId": "work"}
+    assert mdc.post(BASE + "/queue/link", json=req).raise_for_status().json()["workId"] == "work"
+    rt = app.state.runtime
+    rt.queue.recent.clear()
+    rt.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_TOKEN"))
+    headers = {"Authorization": "Bearer REPLACE_TOKEN"}
+    prefix = "/api/media/v1/swipe/queue"
+    response = mdc.post(prefix + "/page", headers=headers, json={"workId": "work"}).raise_for_status().json()
+    ticket = response["items"][0]["ticket"]
+    detail = mdc.post(prefix + "/detail", headers=headers, json={"ticket": ticket}).raise_for_status().json()
+    assert len(detail["episodes"]) == 3 and "下集" in detail["episodes"][2]["title"]
+    pick = {"ticket": ticket, "selection": {"id": detail["episodes"][2]["id"]}}
+    line = mdc.post(prefix + "/resolve", headers=headers, json=pick).raise_for_status().json()
+    assert line["qualities"][0]["label"] == "two"
+    assert line["qualities"][0]["url"].startswith("/api/media/v1/swipe/plugins/")
+    restricted = mdc.post(BASE + "/queue/page", json={"workId": "work", "sites": ["tube:other"]}).json()
+    assert restricted["items"][0]["siteName"] == "本库"
+    assert mdc.post(BASE + "/queue/link", json={**req, "unlink": True}).status_code == 200
+    assert mdc.post(prefix + "/resolve", headers=headers, json=pick).status_code == 404
+
+
+def test_ambiguous_codes_and_similar_titles_remain_separate(tmp_path: Path, mdc: TestClient) -> None:
+    sample_files(tmp_path)
+    with app.state.runtime.database.session() as db:
+        db.add(Work(id="duplicate", title="Movie", primary_code="ABC-123"))
+    source = PLUGIN.replace('title:"A"', 'title:"ABC-123"')
+    other = PLUGIN.replace('id:"fixture"', 'id:"other"').replace('title:"A"', 'title:"Movie"')
+    install(tmp_path, fixture=source, other=other)
+    payload = {"mode": "mixed", "sites": ["hpp:fixture", "hpp:other"]}
+    result = mdc.post(BASE + "/queue/page", json=payload).raise_for_status().json()
+    assert {row["site"] for row in result["items"]} == {"queue", "hpp:fixture", "hpp:other"}
+
+
+@pytest.mark.parametrize("backend", ["115_open", "openlist"])
+def test_queue_relays_cloud_bytes_without_leaking_credentials(
+    tmp_path: Path,
+    mdc: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+) -> None:
+    sample_files(tmp_path)
+    rt = app.state.runtime
+    cfg = PanSettings(
+        strm_output_root=str(tmp_path),
+        pan_backend=backend,
+        openlist_base_url="https://example.com",
+        openlist_offline_path="/files",
+    )
+    rt.pan_service.config_store.save(cfg)
+    file = "/files/movie.mp4" if backend == "openlist" else "12345"
+    write_sidecar(
+        tmp_path,
+        "ABC-123",
+        [StrmEntry("Movie.strm", file)],
+        work_id="work",
+        source_scope=export_source_scope(rt.pan_service.source_fingerprint()),
+    )
+    with rt.database.session() as db:
+        db.add(
+            PanOfflineTask(
+                work_id="work",
+                info_hash="b" * 40,
+                directory_id="one",
+                status="done",
+                strm_path=str(tmp_path / "Movie.strm"),
+                backend=backend,
+            )
+        )
+
+    async def relay(file_id: str, ua: str) -> RelayTarget:
+        assert file_id == file
+        return RelayTarget("https://cdn.example.com/file", "download")
+
+    async def redirect(req: httpx.Request, **kwargs: object) -> httpx.Response:
+        assert req.url.path == "/d/files/movie.mp4"
+        assert req.headers["range"] == "bytes=2-3" and "authorization" not in req.headers
+        return httpx.Response(302, request=req, headers={"Location": "https://cdn.example.com/file"})
+
+    @asynccontextmanager
+    async def remote(url: str, **options: object) -> AsyncIterator[tuple[httpx.URL, httpx.Response]]:
+        assert url == "https://cdn.example.com/file"
+        assert options["headers"] == {"User-Agent": "player", "Range": "bytes=2-3"}
+        yield (
+            httpx.URL(url),
+            httpx.Response(
+                206,
+                request=httpx.Request("GET", url),
+                headers={"content-range": "bytes 2-3/4", "content-type": "video/mp4"},
+                stream=httpx.ByteStream(b"cd"),
+            ),
+        )
+
+    monkeypatch.setattr(rt.strm_relay, "resolve", relay)
+    monkeypatch.setattr(rt.http, "send", redirect)
+    monkeypatch.setattr(tvbox_stream, "open_remote", remote)
+    mobile = "/api/media/v1/swipe/queue"
+    rt.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_TOKEN"))
+    auth = {"Authorization": "Bearer REPLACE_TOKEN"}
+    card = mdc.post(mobile + "/page", json={"mode": "library"}, headers=auth).json()["items"][0]
+    detail = mdc.post(mobile + "/detail", headers=auth, json={"ticket": card["ticket"]}).json()
+    req = {"ticket": card["ticket"], "selection": {"id": detail["episodes"][1]["id"]}}
+    line = mdc.post(mobile + "/resolve", json=req, headers=auth).raise_for_status().json()
+    url = line["qualities"][0]["url"]
+    assert file not in url and "example.com" not in url
+    data = mdc.get(url, headers={**auth, "User-Agent": "player", "Range": "bytes=2-3"})
+    assert data.status_code == 206 and data.content == b"cd"
+    assert data.headers["content-range"] == "bytes 2-3/4"
+    assert "location" not in data.headers
+    write_sidecar(tmp_path, "ABC-123", [], work_id="work")
+    assert mdc.get(url, headers=auth).status_code == 404
+
+
+def test_tube_external_variant_uses_checked_transport(
+    mdc: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tube = app.state.runtime.swipe.tube
+    monkeypatch.setattr(tube, "base", "https://example.com")
+    root = tube.sessions.issue(
+        "fixture", "https://example.com/api/hls?u=abc", "", {}, allow_http=True, prefix=BASE + "/tube"
+    )
+
+    async def sidecar(req: httpx.Request, **kwargs: object) -> httpx.Response:
+        assert req.url.host == "example.com" and req.url.path == "/api/hls"
+        body = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nhttps://cdn.example.com/child.m3u8\n"
+        return httpx.Response(
+            200,
+            request=req,
+            headers={"content-type": "application/vnd.apple.mpegurl"},
+            stream=httpx.ByteStream(body),
+        )
+
+    @asynccontextmanager
+    async def public(url: str, **kwargs: object) -> AsyncIterator[tuple[httpx.URL, httpx.Response]]:
+        assert kwargs["headers"] == {} and url == "https://cdn.example.com/child.m3u8"
+        yield (
+            httpx.URL(url),
+            httpx.Response(
+                200,
+                request=httpx.Request("GET", url),
+                stream=httpx.ByteStream(b"#EXTM3U\n#EXTINF:5,\nsample.ts\n"),
+            ),
+        )
+
+    monkeypatch.setattr(app.state.swipe_http, "send", sidecar)
+    monkeypatch.setattr(tvbox_stream, "open_remote", public)
+    manifest = mdc.get(root).raise_for_status().text
+    assert "example.com" not in manifest
+    sub = root.rsplit("/", 1)[0] + "/" + manifest.splitlines()[-1]
+    text = mdc.get(sub).raise_for_status().text
+    assert "#EXTINF" in text and "sample.ts" not in text
+
+
+def test_only_matching_station_identity_can_join_and_unlink_prevents_rematching(
+    tmp_path: Path,
+    mdc: TestClient,
+) -> None:
+    sample_files(tmp_path)
+    install(tmp_path, fixture=PLUGIN, other=PLUGIN.replace('id:"fixture"', 'id:"other"'))
+    with app.state.runtime.database.session() as db:
+        db.add(ExternalIdentity(work_id="work", provider="hpp:fixture", value="x", normalized_value="x"))
+    page = mdc.post(BASE + "/queue/page", json={}).raise_for_status()
+    assert "no-store" in page.headers["cache-control"]
+    assert {card["site"] for card in page.json()["items"]} == {"queue", "hpp:other"}
+    merged = next(c for c in page.json()["items"] if c["site"] == "queue")
+    item = mdc.post(BASE + "/queue/detail", json={"ticket": merged["ticket"]}).json()["related"][0]
+    assert item["site"] == "hpp:fixture"
+    req = {"site": item["site"], "ticket": item["ticket"], "workId": "work", "unlink": True}
+    assert mdc.post(BASE + "/queue/link", json=req).status_code == 200
+    assert len(mdc.post(BASE + "/queue/page", json={}).json()["items"]) == 3

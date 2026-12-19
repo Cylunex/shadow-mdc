@@ -250,6 +250,7 @@ from .providers.impersonate import set_default_proxy
 from .providers.javdb_api import build_javdb_app_api
 from .providers.r18_dump import build_r18_provider
 from .providers.sukebei import SukebeiClient
+from .queue_api import build_queue_router
 from .services.actor_catalog import (
     ActorCatalogStore,
     ActorProfile,
@@ -406,6 +407,7 @@ from .services.subscription_watch import (
 from .services.subscriptions import ActorSubscription, initialize_subscription_cursor
 from .services.subtitle_backfill import BackfillStatus, SubtitleBackfillJob
 from .services.swipe.feed import SwipeHub
+from .services.swipe.queue import Group, PlaybackQueue, locations
 from .services.tag_dictionary import TagDictionaryStore
 from .services.task_events import TaskEventHub
 from .services.translation import (
@@ -467,6 +469,7 @@ class Runtime:
     tvbox: TvBoxService
     swipe: SwipeHub
     tvbox_publishing: TvBoxPublishing
+    queue: PlaybackQueue = field(default_factory=PlaybackQueue)
     rescrape_quota: RescrapeQuota | None = None
     library_workers: dict[str, asyncio.Task[None]] = field(default_factory=dict)
     library_workers_stopping: Event = field(default_factory=Event)
@@ -1785,13 +1788,23 @@ async def work_play_resolve(
     app_runtime = runtime(request)
     media = app_runtime.media_server_store.load()
     sites = _playback_sites(app_runtime)
-    result, local = await asyncio.gather(
+    result, local, available = await asyncio.gather(
         resolve_play(
             work_id=work.id, code=work.primary_code, title=work.title,
             media=media, sites=sites, client=app_runtime.http,
         ),
         asyncio.to_thread(_local_play_sources, files, work.id, work.primary_code),
+        asyncio.to_thread(locations, app_runtime, work.id),
     )
+    local = [source for source in local if any(loc.key == source.source_id for loc in available)]
+    cloud = [loc for loc in available if loc.kind != "local"]
+    if cloud:
+        card = app_runtime.queue.issue("/api/swipe/v1", Group(work.id, work.title, cloud))
+        local.extend(PlaySourceOut(
+            kind="cloud", label="网盘 · " + loc.name,
+            url=f"/api/swipe/v1/queue/file/{card.ticket}/{loc.key}",
+            playable_in_app=True, version_id=loc.key, source_id=loc.key, mime_type=loc.mime,
+        ) for loc in cloud)
     chosen = result.chosen or result.preferred
     return PlayResolveOut(
         work_id=result.work_id,
@@ -6399,6 +6412,7 @@ app.include_router(build_operator_router(runtime))
 app.include_router(_intake_router)
 app.include_router(_intake_core_router)
 app.include_router(build_swipe_router(runtime, mobile=False))
+app.include_router(build_queue_router(runtime, mobile=False))
 app.include_router(create_swipe_proxy_router(Settings()))
 
 source_web_dist = Path(__file__).resolve().parents[2] / "web" / "dist"

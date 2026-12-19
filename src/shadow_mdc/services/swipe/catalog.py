@@ -181,7 +181,8 @@ def _module(settings: Settings, config: Registration) -> Module:
 def _read(config: Registration, path: Path, mtime: int, ctime: int) -> Module:
     source = path.read_text(encoding="utf-8-sig")
     revision = _digest(
-        config.id, str(config.allow_mature), config.endpoint or "", source, *sorted(config.hosts)
+        config.id, str(config.allow_mature), config.endpoint or "", source,
+        json.dumps(config.settings, sort_keys=True), *sorted(config.hosts),
     )
     return Module(config, source, revision)
 
@@ -304,6 +305,12 @@ class PluginCatalog:
         if len(self._tickets) > 2048:
             self._tickets.popitem(last=False)
         return card
+
+    async def restore(
+        self, site: str, media_id: str, title: str, episode: str | None, prefix: str,
+    ) -> Card:
+        module = await asyncio.to_thread(self._get, site)
+        return self._issue(module, Media(id=media_id, title=title[:500], entryEpisodeId=episode), prefix)
 
     def _cards(
         self, module: Module, entries: Sequence[object], prefix: str, article: bool = False

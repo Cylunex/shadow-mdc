@@ -82,7 +82,7 @@ function TvBoxWatch({ card, history, favorite, onFavorite, onBack, onPlay, onTer
     savedId={history?.episode.id} loading={detail.isFetching} problem={detail.error}
     retry={() => void detail.refetch()} resolve={async (episode, signal) => [await resolve(episode, signal)]}
     favorite={favorite} onFavorite={onFavorite} onBack={onBack} onPlay={onPlay}>
-    <StationLibrary title={detail.data?.title || card.title} />
+    <StationLibrary card={{ site: "tvbox:" + card.site_id, ticket: card.id }} title={detail.data?.title || card.title} />
     {([["演员", detail.data?.actors], ["导演", detail.data?.director], ["标签", detail.data?.tags]] as const)
       .map(([label, value]) => value && <div className="tvbox-categories station-terms" key={label}>
         <strong>{label}</strong>

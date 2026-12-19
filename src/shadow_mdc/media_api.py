@@ -9,7 +9,6 @@ import re
 import secrets
 from collections.abc import Callable
 from datetime import datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 import httpx
@@ -24,9 +23,9 @@ from sqlalchemy.orm import Session, load_only
 from .catalog_api import build_catalog_router, catalog_credit_names, catalog_text_match
 from .db.models import MediaEmbyBinding, Work, WorkTaxonomy
 from .db.repository import Repository
-from .media.artwork import package_portrait
 from .media.local_playback import LocalSubtitle, WorkSubtitle, local_playback
 from .media.subtitle_validation import read_webvtt
+from .queue_api import build_queue_router, local_poster
 from .services.playback import (
     PlaybackSettings,
     PlaySource,
@@ -144,14 +143,20 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             return token
         return verify(token, authorization or "")
 
+    async def authorize_queue(request: Request, authorization: Annotated[str | None, Header()] = None) -> str:
+        token = await run_in_threadpool(configured_token, request)
+        if runtime(request).swipe.authenticated(token, authorization or "", library=True):
+            return token
+        return verify(token, authorization or "")
+
     router = APIRouter(prefix="/api/media/v1", dependencies=[Depends(authorize)])
 
     @router.post("/swipe/session")
     async def login(
-        request: Request, response: Response, owner: str = Depends(authorize)
+        request: Request, response: Response, library: bool = False, owner: str = Depends(authorize)
     ) -> ClientSession:
         response.headers["Cache-Control"] = "no-store"
-        return runtime(request).swipe.login(owner)
+        return runtime(request).swipe.login(owner, library=library)
 
     def card(work: Work, explicit_year: int | None, *, detail: bool = False) -> MediaCard:
         return MediaCard(
@@ -169,7 +174,7 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             "browse", "search", "detail", "emby", "binding", "catalog", "playback_plan",
             "people_v2", "people_cards_paged", "playlists", "organizations", "media_mime",
             "tvbox_v1", "tvbox_groups", "tvbox_stream", "work_filters", "work_subtitles",
-            "playlist_pages_v1", "swipe_v1",
+            "playlist_pages_v1", "swipe_v1", "queue_v1",
         ]}
 
     @router.get("/works", response_model=MediaPage)
@@ -227,33 +232,7 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
 
     @router.get("/works/{work_id}/poster")
     def poster(work_id: str, request: Request) -> FileResponse:
-        # Only generated local artwork is exposed through the mobile contract.
-        root = (runtime(request).settings.data_dir / "artwork").resolve()
-        if not re.fullmatch(r"[A-Za-z0-9-]+", work_id):
-            raise HTTPException(404)
-        directory = (root / work_id).resolve()
-        if not directory.is_relative_to(root):
-            raise HTTPException(404)
-        with runtime(request).database.session() as session:
-            work = session.get(Work, work_id)
-            artwork = list(work.artwork) if work is not None else []
-            derived = package_portrait(work, directory) if work is not None else None
-        if derived is not None:
-            return FileResponse(derived, headers={"Cache-Control": "private, no-cache"})
-        for item in artwork:
-            local = item.get("local_path")
-            if item.get("kind") not in {"poster", "thumb"} or not isinstance(local, str):
-                continue
-            path = Path(local).resolve()
-            if (path.is_relative_to(directory) and path.is_file()
-                    and path.suffix.casefold() in {".jpg", ".jpeg", ".png", ".webp"}):
-                return FileResponse(path)
-        for stem in ("thumb", "poster", "fanart"):
-            for extension in (".jpg", ".jpeg", ".png", ".webp"):
-                path = directory / f"{stem}{extension}"
-                if path.is_file():
-                    return FileResponse(path)
-        raise HTTPException(404, "poster not available")
+        return local_poster(runtime(request), work_id)
 
     async def emby_get(request: Request, path: str, params: dict[str, str] | None = None) -> object:
         app = runtime(request)
@@ -438,4 +417,5 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
     combined = APIRouter()
     combined.include_router(router)
     combined.include_router(swipe, prefix="/api/media/v1", dependencies=[Depends(authorize_swipe)])
+    combined.include_router(build_queue_router(runtime, mobile=True), dependencies=[Depends(authorize_queue)])
     return combined

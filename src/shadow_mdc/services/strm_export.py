@@ -545,8 +545,13 @@ def read_sidecar_scope(directory: Path) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def read_sidecar(directory: Path) -> list[StrmEntry]:
+def read_sidecar(
+    directory: Path, *, work_id: str | None = None, source_scope: str | None = None,
+) -> list[StrmEntry]:
     payload = _sidecar(directory)
+    if ((work_id is not None and payload.get("work_id") != work_id)
+            or (source_scope is not None and payload.get("source_scope") != source_scope)):
+        return []
     raw = payload.get("entries")
     entries: list[StrmEntry] = []
     for item in raw if isinstance(raw, list) else []:

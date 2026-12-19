@@ -1,5 +1,4 @@
 import { orderedSources } from "../lib/playbackSources";
-import { mixedFeed, type FeedItem, type MixedCursor } from "../lib/mixedFeed";
 import { lazy, Suspense, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, appUrl, type ChannelCard } from "../api";
@@ -33,7 +32,7 @@ const EMPTY_WORKS: Work[] = [];
 const MAX_RESOLVE_CACHE = 48;
 const RESOLVE_TTL_MS = 5 * 60 * 1000;
 
-type TubeItem = FeedItem;
+type TubeItem = ChannelCard;
 
 function shuffle<T>(items: readonly T[]): T[] {
   const next = [...items];
@@ -70,20 +69,15 @@ function episodeKey(episode: Episode) {
   return JSON.stringify([episode.playlistId, episode.id]);
 }
 async function resolveItem(item: TubeItem, signal: AbortSignal, episode?: Episode, reason: "play" | "refresh" | "preload" = "play") {
-  if ("work" in item) {
-    const data = await api.workPlayResolve(item.id, signal, true);
-    const sources = orderedSources(data);
-    if (!sources.length) throw new Error("本库暂无可直接播放的文件，可在作品详情查看其他来源");
-    return { sources, episodes: [], chosen: { id: "main", title: "正片" }, expiresAt: Date.now() + RESOLVE_TTL_MS };
-  }
   const result = await api.swipeResolve({
     site: item.site, ticket: item.ticket, reason,
     selection: episode ? { id: episode.id, playlistId: episode.playlistId ?? null } : undefined,
   }, signal);
   const { episodes, chosen } = result;
   const sources: PlayerSource[] = result.qualities.map(row => ({
-    ...row, kind: "tube", playable_in_app: true, url: appUrl(row.url)!, skip_proxy: true,
-    version_id: item.site.startsWith("tvbox:") ? chosen.id : episodeKey(chosen),
+    ...row, kind: item.site === "queue" && chosen.line === "本库" ? "local" : "tube",
+    subtitles: result.subtitles, playable_in_app: true, url: appUrl(row.url)!, skip_proxy: true,
+    version_id: item.site === "queue" || item.site.startsWith("tvbox:") ? chosen.id : episodeKey(chosen),
   }));
   return { episodes, chosen, sources, expiresAt: Math.min(result.expiresAt ?? Infinity, Date.now() + RESOLVE_TTL_MS) };
 }
@@ -107,7 +101,7 @@ const TubeCard = memo(function TubeCard({ item, index, playback, resolving, fail
       <div className="swipe-card-stage">
         {playback?.sources.length ? (
           <InAppPlayer embedded title={item.title} sources={playback.sources} onReport={report}
-            playbackKey={"work" in item ? "work:" + item.id : item.site.startsWith("tvbox:") ? item.site + ":" + item.id : undefined}
+            playbackKey={item.site === "queue" ? "work:" + item.id : item.site.startsWith("tvbox:") ? item.site + ":" + item.id : undefined}
             onRefreshSource={onRefresh} onEnded={onEnded} onPlaybackStarted={onStarted} />
         ) : item.cover ? (
           <CoverImage src={appUrl(item.cover)!} className="swipe-card-cover" loading={index < 3 ? "eager" : "lazy"} />
@@ -127,9 +121,12 @@ const TubeCard = memo(function TubeCard({ item, index, playback, resolving, fail
               }}>{playback.episodes.map(ep => <option key={episodeKey(ep)} value={episodeKey(ep)}>
                 {[ep.line, ep.title].filter(Boolean).join(" · ")}
               </option>)}</select>}
-            {"work" in item ? <a className="flow-link" href={"?work=" + encodeURIComponent(item.id)}
+            {item.site === "queue" ? <a className="flow-link" href={"?work=" + encodeURIComponent(item.id)}
               target="_blank" rel="noopener">作品详情 ↗</a>
-              : onStation && <button type="button" className="ghost" onClick={onStation}>站点详情</button>}
+              : null}
+            {onStation && <button type="button" className="ghost" onClick={onStation}>
+              {item.site === "queue" ? "全部来源" : "站点详情"}
+            </button>}
             {failed && <button type="button" className="secondary" onClick={() => onSelect?.()}>重新解析</button>}
           </div>
         </div>
@@ -153,7 +150,6 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
 
   const [mixedSeed, setMixedSeed] = useState(orderKey);
   const [station, setStation] = useState<ChannelCard>();
-  const mixedCursor = useRef<MixedCursor>({});
   const [tubeItems, setTubeItems] = useState<TubeItem[]>([]);
   const [tubeCursor, setTubeCursor] = useState<string | null>(null);
   const [tubeHasMore, setTubeHasMore] = useState(true);
@@ -271,11 +267,10 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
       setTubeError(null);
       try {
         const cursor = opts.reset ? null : tubeCursor;
-        const res = mode === "mixed"
-          ? await mixedFeed(options, mixedSeed, opts.reset ? {} : mixedCursor.current, controller.signal)
-          : await api.swipeFeed({ cursor, limit: 12, ...options }, controller.signal);
+        const res = await api.swipeFeed({
+          cursor, limit: 12, ...options, ...(mode === "mixed" ? { mode, seed: mixedSeed } : {}),
+        }, controller.signal);
         if (controller.signal.aborted) return;
-        if ("next" in res) mixedCursor.current = res.next;
         const mapped = res.items;
         setTubeItems((prev) => {
           const next = opts.reset ? [] : prev;
@@ -549,7 +544,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
           本库
         </button>
         {pagedLibrary && <button type="button" className={mode === "mixed" ? "warm" : "ghost"}
-          onClick={() => setMode("mixed")} aria-pressed={mode === "mixed"} title="交替浏览本库文件和在线推荐">混刷</button>}
+          onClick={() => setMode("mixed")} aria-pressed={mode === "mixed"} title="按作品混刷本地、网盘与在线站点">混刷</button>}
       </div>}
       {mode === "library" ? (
         <>
@@ -576,7 +571,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
             <Icon name="filter" size={16} />选源{options.sites.length ? ` · ${options.sites.length}` : ""}
           </button>
           <span className="swipe-feed-hint">
-            {mode === "mixed" && "本库文件 + "}
+            {mode === "mixed" && "本地与网盘 + "}
             {options.query || (options.category ? "分类" : options.sites.length ? "已选来源" : mode === "mixed" ? "全部推荐" : "默认推荐")}
             {tubeLoading ? " · 加载中…" : ` · ${tubeItems.length} 条`}
           </span>
@@ -657,7 +652,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
                   playback={active ? current : undefined}
                   failed={active && failedKey === key && !tubeResolving}
                   onSelect={active ? episode => { setAdvanceFrom(undefined); setSelection({ episode: episode ?? selection?.episode, refresh: !episode }); } : undefined}
-                  onStation={active && !("work" in item) ? () => setStation(item) : undefined}
+                  onStation={active ? () => setStation(item) : undefined}
                   onStarted={active ? () => setStarted(key) : undefined}
                   onEnded={active && continuous ? () => setAdvanceFrom(key) : undefined}
                   onRefresh={active ? async (source, signal) => {

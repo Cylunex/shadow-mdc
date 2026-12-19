@@ -762,19 +762,24 @@ export const api = {
     request(z.array(z.string()), "/api/swipe/v1/suggest", {
       method: "POST", body: JSON.stringify({ site, query }), signal,
     }),
+  swipeLink: (card: { site: string; ticket: string }, workId?: string, unlink?: boolean, signal?: AbortSignal) =>
+    request(z.object({ workId: z.string().nullable() }), "/api/swipe/v1/queue/link", {
+      method: "POST", body: JSON.stringify({ site: card.site, ticket: card.ticket, workId, unlink }), signal,
+    }),
   swipeDetail: ({ site, ticket }: ChannelCard, signal: AbortSignal) => request(channelCard.extend({
     episodes: z.array(swipeEpisode), related: z.array(channelCard), linked: channelCard.nullish(),
     blocks: z.array(z.object({
       kind: z.enum(["text", "heading", "image", "quote"]), text: z.string(), image: z.string().nullish(),
     })),
-  }), "/api/swipe/v1/detail", { method: "POST", body: JSON.stringify({ site, ticket }), signal }),
+  }), site === "queue" ? "/api/swipe/v1/queue/detail" : "/api/swipe/v1/detail", { method: "POST", body: JSON.stringify({ site, ticket }), signal }),
   swipeFeed: (params: {
+    mode?: "mixed" | "library"; seed?: number; workId?: string;
     sites?: string[]; category?: string; query?: string; cursor?: string | null; limit?: number;
     filters?: Record<string, string[]>; sort?: string; section?: string;
   }, signal?: AbortSignal) => request(z.object({
     items: z.array(channelCard), nextCursor: z.string().nullish(),
     hasMore: z.boolean().optional(), failures: z.array(z.string()).optional(),
-  }), "/api/swipe/v1/feed", { method: "POST", body: JSON.stringify(params), signal }),
+  }), params.mode ? "/api/swipe/v1/queue/page" : "/api/swipe/v1/feed", { method: "POST", body: JSON.stringify(params), signal }),
   swipeSites: (signal?: AbortSignal) => request(z.object({
     sites: z.array(z.object({
       id: z.string(), name: z.string(), kind: z.enum(["hpp", "tube", "tvbox"]),
@@ -790,8 +795,9 @@ export const api = {
     site: string; ticket: string; reason: "play" | "preload" | "refresh"; selection?: { id: string; playlistId?: string | null };
   }, signal?: AbortSignal) => request(z.object({
     episodes: z.array(swipeEpisode), chosen: swipeEpisode, expiresAt: z.number().nullable(),
+    subtitles: playSourceSchema.shape.subtitles,
     qualities: z.array(z.object({ label: z.string(), url: z.string(), mime_type: z.string(), source_id: z.string() })),
-  }), "/api/swipe/v1/resolve", { method: "POST", body: JSON.stringify(params), signal }),
+  }), params.site === "queue" ? "/api/swipe/v1/queue/resolve" : "/api/swipe/v1/resolve", { method: "POST", body: JSON.stringify(params), signal }),
   swipeHealth: () =>
     request(
       z.object({

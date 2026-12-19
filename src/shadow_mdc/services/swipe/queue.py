@@ -1,0 +1,617 @@
+"""One queue per MDC runtime. No permanent media URLs or file paths in page tokens."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import random
+import re
+import secrets
+import unicodedata
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from pathlib import Path
+from time import monotonic
+from typing import TYPE_CHECKING, Any, Literal
+
+import httpx
+from pydantic import Field
+from sqlalchemy import and_, exists, false, func, or_, select, tuple_
+
+from ...catalog_management import resolve_catalog_codes
+from ...db.models import ExternalIdentity, MediaAsset, PanOfflineTask, SwipeWorkLink, Work
+from ...db.repository import Repository
+from ...enums import IdentityKind
+from ...media.local_playback import WorkSubtitle, local_media_path, local_subtitles
+from ...media.parts import find_subtitles
+from ...normalize_code import catalog_code_key
+from ..pan import SourceChangedError
+from ..pan_common import PanNotConfiguredError
+from ..strm_export import export_source_scope, read_sidecar
+from .catalog import PlayRequest, Quality, Resolved
+from .content import Card, Detail, Episode
+from .feed import FeedPage, FeedRequest, ItemRequest, ResolveRequest
+from .tube import TubeItem
+
+if TYPE_CHECKING:
+    from ...api import Runtime
+
+MIMES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm"}
+
+
+class QueuePlayback(Resolved):
+    subtitles: list[WorkSubtitle] = Field(default_factory=list)
+
+
+class QueueRequest(FeedRequest):
+    mode: Literal["mixed", "library"] = "mixed"
+    seed: int = Field(default=0, ge=0, le=1_000_000)
+    workId: str | None = Field(default=None, min_length=1, max_length=36)
+
+
+@dataclass(frozen=True)
+class Location:
+    kind: Literal["local", "115", "openlist"]
+    identity: str
+    name: str
+    path: Path | None = None
+    scope: str = ""
+
+    @property
+    def key(self) -> str:
+        return (
+            self.identity
+            if self.kind == "local"
+            else self.kind + "-" + hashlib.sha256((self.scope + self.identity).encode()).hexdigest()[:32]
+        )
+
+    @property
+    def mime(self) -> str:
+        return MIMES.get(Path(self.name).suffix.lower(), "video/mp4")
+
+
+@dataclass
+class Group:
+    work_id: str
+    title: str
+    locations: list[Location]
+    online: list[Card] = field(default_factory=list)
+    episodes: dict[tuple[str, str], list[Episode]] = field(default_factory=dict)
+
+    def streams(self) -> list[tuple[Episode, Card, Episode | None]]:
+        streams: list[tuple[Episode, Card, Episode | None]] = []
+        for card in self.online:
+            key = link_key(card.site + "\0" + card.id)[:32]
+            name = card.siteName or card.site
+            choices = self.episodes.get((card.site, card.id), [])
+            if not choices:
+                streams.append((Episode(id="site-" + key, line="在线", title=name[:200]), card, None))
+            for index, ep in enumerate(choices):
+                suffix = "-" + link_key((ep.playlistId or "") + "\0" + ep.id)[:20] if index else ""
+                title = " · ".join(filter(None, [name, ep.line, ep.title]))
+                streams.append((Episode(id="site-" + key + suffix, line="在线", title=title[:200]), card, ep))
+        return streams
+
+    def metadata(self) -> dict[str, Any]:
+        if not self.online:
+            return {}
+        return self.online[0].model_dump(
+            include={"people", "tags", "author", "year", "score", "description", "badge", "type"}
+        )
+
+    def choices(self) -> list[Episode]:
+        rows = [
+            Episode(id=loc.key, line="本库" if loc.kind == "local" else "网盘", title=loc.name[:200])
+            for loc in self.locations
+        ]
+        rows.extend(entry[0] for entry in self.streams())
+        return rows
+
+
+@dataclass(frozen=True)
+class Position:
+    scope: str
+    deadline: float
+    library: tuple[str, str] | None
+    online: str | None
+    sites: list[str]
+    seen: dict[str, str]
+    prefer_online: bool = False
+
+
+@dataclass(frozen=True)
+class Ticket:
+    prefix: str
+    deadline: float
+    group: Group
+
+
+def locations(rt: Runtime, work_id: str) -> list[Location]:
+    with rt.database.session() as db:
+        files = Repository(db).playback_files(work_id)
+        exports = list(
+            db.scalars(
+                select(PanOfflineTask.strm_path)
+                .where(
+                    PanOfflineTask.work_id == work_id,
+                    PanOfflineTask.status.in_(["done", "completed"]),
+                    PanOfflineTask.strm_path.is_not(None),
+                )
+                .order_by(PanOfflineTask.id)
+            )
+        )
+    result: list[Location] = []
+    seen: set[tuple[int, int]] = set()
+    for row in files:
+        path = local_media_path(row.root, row.path, MIMES)
+        if path:
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            inode = (stat.st_dev, stat.st_ino)
+            if stat.st_ino and inode in seen:
+                continue
+            seen.add(inode)
+            result.append(Location("local", row.asset_id, path.name, path))
+    if not exports:
+        return result
+    try:
+        cfg = rt.pan_service.config_store.load()
+        if not cfg.strm_output_root:
+            return result
+        root = Path(cfg.strm_output_root).resolve()
+        scope = export_source_scope(rt.pan_service.source_fingerprint())
+        for directory in dict.fromkeys(Path(p).parent.resolve() for p in exports if p):
+            if not directory.is_relative_to(root):
+                continue
+            for entry in read_sidecar(directory, work_id=work_id, source_scope=scope):
+                if entry.is_openlist != (cfg.pan_backend == "openlist"):
+                    continue
+                if not entry.is_openlist and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", entry.file_id):
+                    continue
+                if any(loc.kind != "local" and loc.identity == entry.file_id for loc in result):
+                    continue
+                result.append(
+                    Location(
+                        "openlist" if entry.is_openlist else "115", entry.file_id, entry.name, scope=scope
+                    )
+                )
+    except (OSError, ValueError, PanNotConfiguredError, SourceChangedError):
+        pass
+    return result
+
+
+def _web_subtitles(rt: Runtime, work: str, loc: Location) -> list[WorkSubtitle]:
+    if not loc.path:
+        return []
+    with rt.database.session() as db:
+        code = db.scalar(select(Work.primary_code).where(Work.id == work))
+    url = f"/api/works/{work}/local/{loc.key}/subtitle.vtt"
+    try:
+        return [
+            track.public(f"{url}?track={track.key}")
+            for track in local_subtitles(loc.key, loc.path, find_subtitles(loc.path, code))
+        ]
+    except (OSError, ValueError):
+        return []
+
+
+def _library(
+    rt: Runtime, params: QueueRequest, after: tuple[str, str] | None, size: int
+) -> tuple[dict[str, list[Location]], tuple[str, str] | None]:
+    if after is None:
+        return {}, None
+    order = func.mdc_shuffle_key(Work.id, params.seed)
+    attached = exists().where(SwipeWorkLink.work_id == Work.id, SwipeWorkLink.stable_id.is_not(None))
+    if params.sites:
+        attached = attached.where(SwipeWorkLink.site.in_(params.sites))
+    online = attached if params.mode == "mixed" else false()
+    statement = select(Work.id, order, online).where(
+        or_(
+            online,
+            exists().where(
+                MediaAsset.work_id == Work.id,
+                or_(*(MediaAsset.path.iendswith(extension) for extension in MIMES)),
+            ),
+            exists().where(
+                PanOfflineTask.work_id == Work.id,
+                PanOfflineTask.strm_path.is_not(None),
+                PanOfflineTask.status.in_(["done", "completed"]),
+            ),
+        )
+    )
+    if params.query:
+        statement = statement.where(
+            or_(
+                Work.title.icontains(params.query, autoescape=True),
+                Work.primary_code.icontains(params.query, autoescape=True),
+            )
+        )
+    if after[1]:
+        statement = statement.where(or_(order > after[0], and_(order == after[0], Work.id > after[1])))
+    # Skip stale paths and exports from another account. Keep a scan budget even
+    # if a volume has been unplugged, and leave the cursor at the last checked work.
+    budget = max(32, size * 3)
+    with rt.database.session() as db:
+        rows = db.execute(statement.order_by(order, Work.id).limit(budget + 1)).all()
+    valid: dict[str, list[Location]] = {}
+    for index, (work, rank, linked) in enumerate(rows[:budget]):
+        available = locations(rt, work)
+        if available or linked:
+            valid[work] = available
+        if len(valid) == size or index + 1 == budget:
+            return valid, (rank, work) if index + 1 < len(rows) else None
+    return valid, None
+
+
+def link_key(item_id: str) -> str:
+    return hashlib.sha256(item_id.encode()).hexdigest()
+
+
+def _associate(
+    rt: Runtime, local: dict[str, list[Location]], cards: list[Card], focus: str | None = None
+) -> tuple[list[Group], dict[tuple[str, str], str]]:
+    keys = [(card.site, card.id) for card in cards]
+    numbers: dict[tuple[str, str], set[str]] = {}
+    for key, card in zip(keys, cards, strict=True):
+        hints = [card.title]
+        # Accept explicit bracketed catalogue numbers, never free-text keywords.
+        hints.extend(
+            re.findall(
+                r"[\[【(]([A-Za-z0-9]{2,12}[-_]\d{2,10}[A-Za-z]?)[\]】)]",
+                unicodedata.normalize("NFKC", card.title),
+            )
+        )
+        if "-" in card.id or "_" in card.id:
+            hints.append(card.id)
+        numbers[key] = {code for hint in hints if (code := catalog_code_key(hint))}
+    hashes = {(site, link_key(item)): (site, item) for site, item in keys}
+    codes = sorted({code for values in numbers.values() for code in values})
+    with rt.database.session() as db:
+        saved = (
+            {
+                hashes[link.site, link.item_id]: link.work_id
+                for link in db.scalars(
+                    select(SwipeWorkLink).where(
+                        tuple_(SwipeWorkLink.site, SwipeWorkLink.item_id).in_(list(hashes))
+                    )
+                )
+            }
+            if keys
+            else {}
+        )
+        links = {key: work for key, work in saved.items() if work is not None}
+        matches = (
+            {m.code: m.work.id for m in resolve_catalog_codes(db, codes) if m.status == "matched" and m.work}
+            if codes
+            else {}
+        )
+        # Provider IDs are only comparable within the exact station namespace.
+        identities: dict[tuple[str, str], set[str]] = {}
+        if keys:
+            for site, item, work in db.execute(
+                select(
+                    ExternalIdentity.provider,
+                    ExternalIdentity.value,
+                    ExternalIdentity.work_id,
+                ).where(
+                    ExternalIdentity.kind == IdentityKind.PROVIDER_ID.value,
+                    tuple_(ExternalIdentity.provider, ExternalIdentity.value).in_(keys),
+                )
+            ):
+                identities.setdefault((site, item), set()).add(work)
+        for key, values in numbers.items():
+            if key in saved or len(values) > 1:
+                continue
+            possible = identities.get(key, set()) | {matches[code] for code in values if code in matches}
+            if len(possible) == 1:
+                links[key] = next(iter(possible))
+        ids = list(dict.fromkeys([*local, *links.values()]))
+        if focus:
+            ids = [focus]
+        titles = dict(db.execute(select(Work.id, Work.title).where(Work.id.in_(ids))).tuples().all())
+    groups = {
+        w: Group(w, titles[w], local[w] if w in local else locations(rt, w)) for w in ids if w in titles
+    }
+    for card in cards:
+        group = groups.get(links.get((card.site, card.id), ""))
+        if group:
+            group.online.append(card)
+    return list(groups.values()), links
+
+
+def _saved(rt: Runtime, ids: list[str]) -> list[tuple[str, str, str, str | None]]:
+    with rt.database.session() as db:
+        rows = db.execute(
+            select(
+                SwipeWorkLink.work_id,
+                SwipeWorkLink.site,
+                SwipeWorkLink.stable_id,
+                SwipeWorkLink.entry_episode,
+            )
+            .where(SwipeWorkLink.work_id.in_(ids), SwipeWorkLink.stable_id.is_not(None))
+            .order_by(SwipeWorkLink.site, SwipeWorkLink.item_id)
+            .limit(128)
+        )
+        return [(w, site, item, ep) for w, site, item, ep in rows if w and item]
+
+
+async def _restore(
+    rt: Runtime, client: httpx.AsyncClient, prefix: str, groups: dict[str, Group], sites: list[str]
+) -> None:
+    if not groups:
+        return
+    known = {(card.site, card.id) for g in groups.values() for card in g.online}
+    pending = [
+        row
+        for row in await asyncio.to_thread(_saved, rt, list(groups))
+        if (row[1], row[2]) not in known and (not sites or row[1] in sites)
+    ]
+    if not pending:
+        return
+    try:
+        available = {s.id: s.name for s in (await rt.swipe.directory(client, rt.tvbox)).sites}
+    except (OSError, ValueError, LookupError, httpx.HTTPError, TimeoutError):
+        return
+    for work, site, item, episode in pending:
+        if site not in available:
+            continue
+        group = groups[work]
+        kind, key = site.split(":", 1)
+        try:
+            if kind == "hpp":
+                card = await rt.swipe.plugins.restore(key, item, group.title, episode, prefix + "/plugins")
+            elif kind == "tube":
+                card = rt.swipe.tube.issue(key, TubeItem(id=item, title=group.title[:1024]), prefix)
+            else:
+                card = Card(site=site, title=group.title, id=item, ticket=item, cover=None)
+        except (OSError, LookupError, ValueError):
+            continue
+        group.online.append(card.model_copy(update={"siteName": available[site]}))
+
+
+class PlaybackQueue:
+    def __init__(self) -> None:
+        self.recent: OrderedDict[tuple[str, str, str], tuple[float, Card]] = OrderedDict()
+        self.pages: OrderedDict[str, Position] = OrderedDict()
+        self.tickets: OrderedDict[str, Ticket] = OrderedDict()
+
+    def remember(self, prefix: str, card: Card) -> None:
+        key = prefix, card.site, card.id
+        if card.kind != "video":
+            return
+        self.recent[key] = monotonic() + 1800, Card.model_validate(card.model_dump())
+        self.recent.move_to_end(key)
+        if len(self.recent) > 256:
+            self.recent.popitem(last=False)
+
+    def detach(self, site: str, item: str) -> None:
+        for ticket in self.tickets.values():
+            group = ticket.group
+            group.online[:] = [c for c in group.online if (c.site, c.id) != (site, item)]
+            group.episodes.pop((site, item), None)
+
+    def get(self, key: str, prefix: str) -> Group:
+        ticket = self.tickets[key]
+        if ticket.prefix != prefix or ticket.deadline < monotonic():
+            raise LookupError
+        return ticket.group
+
+    def issue(self, prefix: str, group: Group) -> Card:
+        token = secrets.token_urlsafe(24)
+        self.tickets[token] = Ticket(prefix, monotonic() + 3600, group)
+        while len(self.tickets) > 2048:
+            self.tickets.popitem(last=False)
+        labels = list(dict.fromkeys(e.line or "" for e in group.choices()))
+        return Card(
+            **group.metadata(),
+            id=group.work_id,
+            title=group.title,
+            site="queue",
+            ticket=token,
+            siteName=" · ".join(labels),
+            cover=f"{prefix}/queue/poster/{token}",
+        )
+
+    async def page(
+        self, rt: Runtime, client: httpx.AsyncClient, params: QueueRequest, prefix: str
+    ) -> FeedPage:
+        scope = prefix + params.model_dump_json(exclude={"cursor"})
+        count = max(1, params.limit // 2) if params.mode == "mixed" else params.limit
+        state = (
+            self.pages[params.cursor]
+            if params.cursor
+            else Position(
+                scope, monotonic() + 3600, ("", ""), "" if params.mode == "mixed" else None, params.sites, {}
+            )
+        )
+        if state.scope != scope or state.deadline < monotonic():
+            raise LookupError
+        seen = state.seen.copy()
+        sites = state.sites
+        failures: list[str] = []
+        if params.workId:
+            files, after = {params.workId: await asyncio.to_thread(locations, rt, params.workId)}, None
+        elif params.limit == 1 and state.online is not None and state.prefer_online:
+            files, after = {}, state.library
+        else:
+            files, after = await asyncio.to_thread(_library, rt, params, state.library, count)
+        local = list(files)
+        remote: list[Card] = []
+        cursor = state.online if not params.workId else None
+        if params.workId and params.mode == "mixed":
+            remote = [
+                c
+                for (p, site, _), (expiry, c) in self.recent.items()
+                if p == prefix and expiry > monotonic() and (not sites or site in sites)
+            ]
+        if state.online is not None and not params.workId and len(local) < params.limit:
+            cursor = None
+            try:
+                if not sites:
+                    directory = await rt.swipe.directory(client, rt.tvbox)
+                    if directory.unavailable:
+                        failures.append("站点目录")
+                    sites = [
+                        s.id
+                        for s in directory.sites
+                        if (
+                            "search" in s.capabilities
+                            if params.query
+                            else bool({"feed", "home"}.intersection(s.capabilities))
+                        )
+                    ]
+                    random.Random(params.seed).shuffle(sites)
+                if sites:
+                    data = FeedRequest.model_validate(params.model_dump(exclude={"seed", "mode", "workId"}))
+                    data.sites = sites[:512]
+                    data.cursor = state.online or None
+                    data.limit = max(1, params.limit - len(local))
+                    page = await rt.swipe.feed(client, rt.tvbox, data, prefix)
+                    remote, cursor = page.items, page.nextCursor
+                    failures.extend(page.failures)
+                    for card in remote:
+                        self.remember(prefix, card)
+            except (OSError, ValueError, LookupError, httpx.HTTPError, TimeoutError):
+                failures.append("在线站点")
+        if not local and not remote and after and params.limit == 1 and state.prefer_online:
+            files, after = await asyncio.to_thread(_library, rt, params, after, 1)
+            local = list(files)
+        groups, links = await asyncio.to_thread(_associate, rt, files, remote, params.workId)
+        by_id = {g.work_id: g for g in groups}
+        if params.mode == "mixed":
+            await _restore(rt, client, prefix, by_id, params.sites)
+        if params.workId:
+            remote = []
+        items: list[Card] = []
+        for i in range(max(len(local), len(remote))):
+            entries = [local[i]] if i < len(local) else []
+            if i < len(remote):
+                online = remote[i]
+                linked = links.get((online.site, online.id))
+                if linked:
+                    entries.append(linked)
+                else:
+                    entries.append("")
+            for work_id in entries:
+                if not work_id:
+                    items.append(remote[i])
+                    continue
+                group = by_id.get(work_id)
+                if not group or not (group.locations or group.online):
+                    continue
+                if work_id in seen:
+                    old = self.tickets.get(seen[work_id])
+                    if old and old.group is not group:
+                        known = {(c.site, c.id) for c in old.group.online}
+                        old.group.online.extend(c for c in group.online if (c.site, c.id) not in known)
+                    continue
+                item = self.issue(prefix, group)
+                items.append(item)
+                seen[work_id] = item.ticket
+        handle = None
+        if after or cursor is not None:
+            handle = secrets.token_urlsafe(24)
+            self.pages[handle] = Position(
+                scope, monotonic() + 3600, after, cursor, sites, dict(list(seen.items())[-2048:]), bool(local)
+            )
+            if len(self.pages) > 128:
+                self.pages.popitem(last=False)
+        return FeedPage(items=items, failures=failures, nextCursor=handle, hasMore=bool(handle))
+
+    @staticmethod
+    async def _expand(rt: Runtime, client: httpx.AsyncClient, prefix: str, group: Group, card: Card) -> None:
+        key = card.site, card.id
+        if key in group.episodes or card.site.startswith("tube:"):
+            return
+        try:
+            async with asyncio.timeout(8):
+                detail = await rt.swipe.detail(
+                    client, rt.tvbox, ItemRequest(site=card.site, ticket=card.ticket), prefix
+                )
+            if detail.id == card.id:
+                group.episodes[key] = detail.episodes
+        except (OSError, ValueError, LookupError, httpx.HTTPError, TimeoutError):
+            # The local file and the other sites are independent of this one.
+            return
+
+    async def detail(self, rt: Runtime, client: httpx.AsyncClient, prefix: str, ticket: str) -> Detail:
+        group = self.get(ticket, prefix)
+
+        await asyncio.gather(*(self._expand(rt, client, prefix, group, c) for c in group.online[:6]))
+        return Detail(
+            **group.metadata(),
+            siteName=" · ".join(dict.fromkeys(e.line or "" for e in group.choices())),
+            id=group.work_id,
+            title=group.title,
+            site="queue",
+            ticket=ticket,
+            cover=f"{prefix}/queue/poster/{ticket}",
+            episodes=group.choices(),
+            related=group.online,
+        )
+
+    async def resolve(
+        self, rt: Runtime, client: httpx.AsyncClient, params: PlayRequest, prefix: str
+    ) -> QueuePlayback:
+        group = self.get(params.ticket, prefix)
+        current = await asyncio.to_thread(locations, rt, group.work_id) if group.locations else []
+        available = {item.key for item in current}
+        selected = params.selection.id if params.selection else None
+        for loc in group.locations:
+            if loc.key not in available or (selected and selected != loc.key):
+                continue
+            url = f"{prefix}/queue/file/{params.ticket}/{loc.key}"
+            episodes = group.choices()
+            ep = next(e for e in episodes if e.id == loc.key)
+            choices = [Quality(url=url, source_id=loc.key, mime_type=loc.mime, label=ep.title)]
+            tracks = (
+                await asyncio.to_thread(_web_subtitles, rt, group.work_id, loc)
+                if prefix == "/api/swipe/v1"
+                else []
+            )
+            return QueuePlayback(
+                episodes=episodes, chosen=ep, qualities=choices, expiresAt=None, subtitles=tracks
+            )
+        attempted: set[tuple[str, str]] = set()
+        for row, card, choice in group.streams():
+            key = card.site, card.id
+            if (selected and row.id != selected) or key in attempted:
+                continue
+            attempted.add(key)
+            try:
+                if choice is None and params.reason != "preload":
+                    await self._expand(rt, client, prefix, group, card)
+                    options = group.episodes.get(key)
+                    if options:
+                        choice = options[0]
+                resolved = await rt.swipe.resolve(
+                    client,
+                    rt.tvbox,
+                    ResolveRequest(
+                        ticket=card.ticket, site=card.site, reason=params.reason, selection=choice
+                    ),
+                    prefix,
+                )
+            except (OSError, ValueError, LookupError, httpx.HTTPError, TimeoutError):
+                if selected or len(attempted) >= min(3, len(group.online)):
+                    raise
+                continue
+            if card not in group.online:
+                raise LookupError
+            if len(resolved.episodes) > 1 or key not in group.episodes:
+                group.episodes[key] = resolved.episodes
+            episodes = group.choices()
+            picked = next(
+                (
+                    option
+                    for option, source, episode in group.streams()
+                    if source is card and episode == resolved.chosen
+                ),
+                row,
+            )
+            return QueuePlayback(
+                episodes=episodes, chosen=picked, qualities=resolved.qualities, expiresAt=resolved.expiresAt
+            )
+        raise LookupError

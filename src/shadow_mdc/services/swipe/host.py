@@ -4,8 +4,9 @@ import asyncio
 import contextlib
 import json
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from time import time
 from typing import Annotated, Literal
 
 import httpx
@@ -30,8 +31,23 @@ class Registration(BaseModel):
     enabled: bool = True
     allow_mature: bool = False
     endpoint: str | None = None
+    settings: dict[Identifier, str | int | bool | float] = Field(default_factory=dict, max_length=64)
+
+    def __hash__(self) -> int:
+        return hash(
+            (
+                self.id,
+                self.hosts,
+                self.enabled,
+                self.allow_mature,
+                self.endpoint,
+                tuple(sorted(self.settings.items())),
+            )
+        )
 
     def address(self, raw: str) -> httpx.URL:
+        if self.endpoint and not raw.startswith("https://"):
+            raw = str(httpx.URL(self.endpoint).join(raw))
         url = http_url(raw, allow_http=False)
         if len(raw) > 8192 or url.host not in self.hosts or url.port is not None:
             raise TvBoxError("地址不在该站点的允许范围内")
@@ -43,6 +59,7 @@ class Module:
     config: Registration
     source: str
     revision: str
+    cache: dict[str, tuple[float, object]] = field(default_factory=dict, compare=False, repr=False)
 
 
 class Selection(BaseModel):
@@ -70,9 +87,11 @@ class ResolveParams(BaseModel):
 class Invocation(BaseModel):
     id: PluginId
     mature: bool
+    settings: dict[str, str | int | bool | float]
     endpoint: str | None
     action: Action
     params: PageParams | ResolveParams | None
+    cached: dict[str, object]
 
 
 class Resource(BaseModel):
@@ -97,7 +116,14 @@ class Fetch(Resource):
     maxBytes: int = Field(default=2**21, gt=0)
 
 
+class CacheWrite(BaseModel):
+    key: Identifier
+    value: object = None
+    ttl: float = Field(default=0, ge=0, le=86400)
+
+
 class Packet(BaseModel):
+    writes: list[CacheWrite] = Field(default_factory=list, max_length=256)
     fetch: Fetch | None = None
     result: object | None = None
 
@@ -140,6 +166,22 @@ async def _fetch(config: Registration, request: Fetch) -> bytes:
         return b'{"error":true}'
 
 
+def _store(module: Module, writes: list[CacheWrite]) -> None:
+    # Apply a delta to the latest state so two concurrent requests for distinct
+    # keys cannot undo one another. Cache belongs to this exact module revision.
+    now = time()
+    updated = {k: v for k, v in module.cache.items() if v[0] > now}
+    for op in writes:
+        if op.ttl:
+            updated[op.key] = (now + op.ttl, op.value)
+        else:
+            updated.pop(op.key, None)
+    if len(updated) > 256 or len(json.dumps(updated, ensure_ascii=False, allow_nan=False).encode()) > 262144:
+        raise TvBoxError("插件缓存过大")
+    module.cache.clear()
+    module.cache.update(updated)
+
+
 async def invoke(
     module: Module,
     action: Action,
@@ -149,6 +191,8 @@ async def invoke(
     call = Invocation(
         id=config.id,
         mature=config.allow_mature,
+        settings=config.settings,
+        cached={k: v for k, (deadline, v) in module.cache.items() if deadline > time()},
         endpoint=config.endpoint,
         action=action,
         params=params,
@@ -176,6 +220,8 @@ async def invoke(
                     break
                 packet = Packet.model_validate_json(line)
                 if packet.result is not None:
+                    if packet.writes:
+                        _store(module, packet.writes)
                     return packet.result
                 if not packet.fetch or index == 12 or action == "describe":
                     break

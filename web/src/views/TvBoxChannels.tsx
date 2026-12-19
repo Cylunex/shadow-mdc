@@ -70,7 +70,7 @@ export function StationDetail({ card, back, open, explore, name }: {
   const item = data ?? card;
   const article = item.kind === "article";
   const episodes = (data?.episodes ?? []).map(ep => ({
-    id: card.site.startsWith("tvbox:") ? ep.id : JSON.stringify([ep.playlistId, ep.id]), title: ep.title, line: ep.line || ep.playlistId || "",
+    id: card.site === "queue" || card.site.startsWith("tvbox:") ? ep.id : JSON.stringify([ep.playlistId, ep.id]), title: ep.title, line: ep.line || ep.playlistId || "",
     selection: { id: ep.id, playlistId: ep.playlistId },
   }));
   const chip = (term: string, text: string) => explore
@@ -79,7 +79,7 @@ export function StationDetail({ card, back, open, explore, name }: {
   return <TvBoxPlayer onBack={back} title={item.title || String(item.id)} poster={<Poster card={item} />}
     subtitle={[name, item.year, item.badge, item.score ? `${item.score} 分` : "", item.author?.name,
       item.publishedAt ? new Date(item.publishedAt).toLocaleDateString() : ""].filter(Boolean).join(" · ")}
-    playbackKey={card.site.startsWith("tvbox:") ? card.site + ":" + card.id : undefined}
+    playbackKey={card.site === "queue" ? "work:" + card.id : card.site.startsWith("tvbox:") ? card.site + ":" + card.id : undefined}
     loading={detail.isFetching} problem={detail.error} retry={() => void detail.refetch()}
     episodes={episodes} article={article} resolve={async (episode, signal, refresh) => {
       const selection = episodes.find(e => e.id === episode.id)?.selection;
@@ -87,10 +87,11 @@ export function StationDetail({ card, back, open, explore, name }: {
         site: item.site, ticket: item.ticket, selection, reason: refresh ? "refresh" : "play",
       }, signal);
       return result.qualities.map(line => ({
-        ...line, url: appUrl(line.url)!, kind: "vod", skip_proxy: true, playable_in_app: true, version_id: episode.id,
+        ...line, url: appUrl(line.url)!, subtitles: result.subtitles,
+        kind: item.site === "queue" && result.chosen.line === "本库" ? "local" : "vod", skip_proxy: true, playable_in_app: true, version_id: episode.id,
       }));
     }}>
-    {!article && <StationLibrary title={item.title || String(item.id)} />}
+    {!article && card.site !== "queue" && <StationLibrary card={card} title={item.title || String(item.id)} />}
     {!!item.people?.length && <div className="tvbox-categories station-terms" aria-label="演职员">
       {item.people.map(p => chip(p.name, [p.role, p.name].filter(Boolean).join(" · ")))}</div>}
     {!!item.tags?.length && <div className="tvbox-categories station-terms" aria-label="标签">
@@ -104,7 +105,7 @@ export function StationDetail({ card, back, open, explore, name }: {
         : <p key={index}>{block.text}</p>)}
       {data?.linked && <button onClick={() => open(data.linked!)}>查看关联影片</button>}
     </article>}
-    {!!data?.related.length && <><h2>相关推荐</h2><Grid cards={data.related} open={open} /></>}
+    {!!data?.related.length && <><h2>{card.site === "queue" ? "原站详情与分集" : "相关推荐"}</h2><Grid showSite={card.site === "queue"} cards={data.related} open={open} /></>}
   </TvBoxPlayer>;
 }
 

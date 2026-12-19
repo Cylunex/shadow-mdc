@@ -1,6 +1,6 @@
 # 刷流（Swipe / Tube）
 
-在 MDC 网页里可以刷外站、本库或两者混刷，也可以在 HGhub 里通过客户端插件刷 MDC 的外站。两个入口共用来源目录、分页和播放解析。
+MDC 网页、Media 和 HGhub 客户端插件共用按作品归组的播放队列。可只刷在线站点，或开启本地、网盘与在线混刷。
 
 ## 使用
 
@@ -10,9 +10,15 @@
 
 「本库」保留原有的筛选、续播、详情和入库操作。本库作品与外站卡片使用独立身份。
 
-「混刷」在网页里交替展示本库有关联文件的作品和在线卡片。没有手选站点时，使用支持当前操作的站点，包括已启用的影视仓。选源只作用于在线部分，搜索词同时用于本库筛选。换一批会重置两边的分页。某一边结束后，另一边可以继续翻页。
+「混刷」按作品交替展示片库和在线推荐。未选站点时，在线部分使用所有支持本次操作的已启用来源，包括影视仓。选源只限制在线部分，搜索词同时筛选片库。换一批会重置分页。一边结束后另一边可继续。上滑播放下一部，在当前卡片切换文件、网盘或站点，点「全部来源」看关联站点和分集。
 
-本库部分复用 `POST /api/catalog/works/query`，按作品分页。播放和预加载使用 `GET /api/works/{work_id}/play?local_only=true`，只读取该作品的文件与字幕，不调用媒体服务器或外站搜索。有文件不一定能在网页直接播放，遇到不支持的格式可以打开作品详情检查其他来源。普通作品播放仍保留原来的选源策略。此混刷模式仅在 Web 组合，现有 Media 和 HGhub 刷流接口不会因此返回私人片库文件。
+### 同一作品有哪些来源
+
+- 本地读取该作品名下、位于媒体库根目录内的 MP4、M4V 和 WebM。按设备号和文件号消除硬链接重复，保留不同文件。网页可加载同名字幕。
+- 网盘读取已完成离线任务的 STRM 清单。要求导出目录、作品、后端、账号与目标目录相符，按后端和文件标识去重。支持 115 和 OpenList。未导出或缺少归属信息的网盘文件暂不加入。读媒体时重新校验归属，不直接打开用户填写的 STRM 链接。
+- 在线站点优先使用手工关联。站点命名空间内完全匹配的外部 ID、完整番号、片名括号内的明确番号和带分隔符的条目标识，只有指向同一个唯一作品时才自动归组。重名、相互冲突或一号多作时分别展示。没有明确归属的卡片按站点和条目 ID 区分。不会仅为找关联而把片库标题发给外站。
+- 在站点影片详情展开「在片库查找」，找到作品后点「关联此作品」。点「解除关联」后会忽略该条目的自动匹配。手工关联保留站点和条目标识摘要，格式安全的稳定 ID 可用来重新取票。必须依赖临时页面地址的来源，需要再次浏览到该条目。自动关联随本次队列和近期结果生效，不修改作品元数据。
+- 从作品详情点「全部来源」查看可用版本，原播放入口保留 Emby、VOD 等选源策略。`local_only=true` 仍只读本地。混刷不把 Emby 深链、未下载的磁力和无法验证的远端地址当成直接可播文件。
 
 ## 在影视仓浏览站点
 
@@ -32,7 +38,7 @@
 
 1. 在 MDC 的「源管理 → 分组与发布」或「刷流 → 外站 → 选源」中点「下载 HGhub 客户端插件」，或取仓库中的 [mdc-swipe.js](../web/src/plugins/mdc-swipe.js)。将单个文件导入支持 HPP 1.0 的 HGhub。这个文件只在客户端使用，和下方放进 MDC 数据目录的站点模块用途不同。
 2. 启用「MDC 刷流」。考虑到现有站点的内容范围，插件声明了 `mature`，可能默认隐藏。打开插件登录页，填写自己的 MDC HTTPS 根地址（含反向代理子目录，例如 `https://example.com/mdc`）与现有移动端令牌。地址应直接到达 Media API，不能依赖网页登录或重定向。自建服务还要符合 [HGhub 的宿主网络规则](https://github.com/Minireel/HGhub/blob/main/docs/plugin-protocol/03-host-rules.md)。
-3. 客户端插件 1.1.0 保留信息流，并提供首页分区、分区更多、按站点的分类树、筛选与排序、搜索联想与热搜、详情、分线路选集和图文。没有独立首页时使用推荐列表。受保护的图片需要请求头，客户端图文用首张正文图或原封面作封面并显示纯文字正文，保留文内视频和关联影片。要按原顺序看所有配图，可使用 MDC 网页。更新已有安装时用新文件覆盖同 ID 插件。
+3. 需要私人片库时，在登录页选填项输入 `MIX`。留空只访问在线站点。开启后首页和信息流可混刷，在分类里可单独选「私人片库」。单选站点时仍只读该站。客户端插件 1.2.0 保留信息流，并提供首页分区、分区更多、按站点的分类树、筛选与排序、搜索联想与热搜、详情、分线路选集和图文。没有独立首页时使用推荐列表。受保护的图片需要请求头，客户端图文用首张正文图或原封面作封面并显示纯文字正文，保留文内视频和关联影片。要按原顺序看所有配图，可使用 MDC 网页。更新已有安装时用新文件覆盖同 ID 插件。
 4. 插件只向填写的 MDC 服务发送移动端令牌，登录后仅保存有时限的刷流凭据。根据 [HPP 存储约定](https://github.com/Minireel/HGhub/blob/main/docs/plugin-protocol/04-host-api.md)，插件存储是明文，限在可信设备使用。退出时清空本地状态并请求服务端撤销，离线退出时服务端会话在到期后失效。媒体 ID 按服务地址、站点和影片 ID 生成。客户端只缓存一小时的卡片票据，过期、服务重启或来源变更后请从列表重新进入。
 
 ## 统一刷流接口
@@ -50,8 +56,15 @@ Web 前缀为 `/api/swipe/v1`，沿用 MDC 网页会话。Media 前缀为 `/api/
 | POST | `/articles` | 传 `site` 和可选 `cursor` 获取独立图文列表 |
 | POST | `/detail` | 传卡片的 `site` 和 `ticket` 获取详情、`episodes` 和 `related`。图文还可返回 `blocks` 和 `linked` |
 | POST | `/resolve` | 传当前卡片的 `site`、`ticket`，可加 `selection` 和 `reason`。返回 `episodes`、`chosen`、`qualities` 和 `expiresAt` |
+| POST | `/queue/page` | `mode` 可选 `mixed` 或 `library`。传 `seed` 固定本轮顺序，支持 `/feed` 的筛选，指定 `workId` 时只查这部作品 |
+| POST | `/queue/detail` | 用作品票据取来源、可用分集和原站卡片。缺失分集的站点按需展开 |
+| POST | `/queue/resolve` | 传 `ticket`、可选 `selection` 与 `reason`，返回所选版本及线路。显式选源不会跳到其他来源 |
+| GET、HEAD | `/queue/file/{ticket}/{source}` | 按授权范围读取本地或网盘文件，支持 Range。播放地址、海报和分片按响应路径访问 |
+| POST | `/queue/link` | 仅网页。传 `site` 与 `ticket` 查询归属。传 `workId` 绑定，另加 `unlink: true` 解除 |
 
-仅 Media 提供 `POST /api/media/v1/swipe/session`。使用现有移动端 Bearer 令牌调用，响应含 `token` 和 `ttlSec`。把临时令牌放在 `Authorization: Bearer REPLACE_TOKEN` 中即可调用刷流接口。临时会话不能读写其他 Media 接口，也不能签发新会话。使用该临时令牌调用 `DELETE /api/media/v1/swipe/session` 可撤销当前会话。最多保留 64 个会话，期限 24 小时，服务重启或轮换移动端令牌后需重新登录。会话、游标、票据和代理资源保存在当前服务进程，多进程部署需要将同一客户端请求分配给同一进程。
+`queue_v1` 表示支持按作品混刷。返回卡片的 `site` 为 `queue` 时走 `/queue/detail` 和 `/queue/resolve`，其余卡片沿用原站接口。下一页原样带上 `nextCursor`、原筛选、页大小和种子。游标和作品票据最多有效一小时，缓存容量有限。已归组的作品在当前队列去重窗口内只出一张卡，后续页遇到新的站点版本可重新打开详情。网盘和线上线路都由 MDC 中转。
+
+仅 Media 提供 `POST /api/media/v1/swipe/session`。使用现有移动端 Bearer 令牌调用，响应含 `token`、`ttlSec` 和 `library`。仅显式传 `?library=true` 时授予队列读取权限。普通临时会话无法读取队列、海报或文件。把临时令牌放在 `Authorization: Bearer REPLACE_TOKEN` 中即可调用刷流接口。临时会话不能读写其他 Media 接口，也不能签发新会话。使用该临时令牌调用 `DELETE /api/media/v1/swipe/session` 可撤销当前会话。最多保留 64 个会话，期限 24 小时，服务重启或轮换移动端令牌后需重新登录。会话、游标、票据和代理资源保存在当前服务进程，多进程部署需要将同一客户端请求分配给同一进程。
 
 新增的首页、动态筛选、联想和图文接口仅用于具备对应能力的 `hpp:` 站点。普通分类与详情可供三类站点使用。图文含可播放分集时可直接用原卡片票据调用 `/resolve`。分页时将 `nextCursor` 原样传回同一入口和站点。
 
@@ -90,7 +103,12 @@ Web 前缀为 `/api/swipe/v1`，沿用 MDC 网页会话。Media 前缀为 `/api/
 4. [离线测试插件](../tests/fixtures/swipe/sections.js) 示范两级分类、演员和标签分组、分区、搜索、图文及详情字段，媒体仅用于模拟测试。客户端按方法识别 `home.getSections/listSection`、`catalog.getCategories/list/getFilters`、`search.search/getFilters/suggest/trending`、`articles.list/getDetail` 和 `media.getDetail/resolvePlayback`。
 5. 推荐优先调用 `feed.list`，缺少时平铺 `home.getSections` 的分区。支持 `catalog.getCategories/list` 和 `search.search`。卡片提供 `entryEpisodeId` 时直接调用 `media.resolvePlayback`，其余通过 `media.getDetail` 的播放列表选集，跳过锁定集与花絮。只接受 HLS 或普通视频媒体流。
 
-实现对照 [HGhub 的 HPP 1.0 草案](https://github.com/Minireel/HGhub/tree/main/docs/plugin-protocol) 和 [Stremio 的资源声明](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/api/README.md)。MDC 自行实现宿主、调用协议和适配层，没有内置第三方站点脚本或自动下载订阅。当前子集提供 `hg.endpoint.current`、`hg.PluginError` 和 `hg.http.fetch` 的匿名 HTTPS GET、查询参数、文本与 JSON 响应。不支持登录、持久化、HTML 宿主 API、独立解析器、资源变换、直播或完整 HPP 运行时。
+实现对照 [HGhub 的 HPP 1.0 草案](https://github.com/Minireel/HGhub/tree/main/docs/plugin-protocol) 和 [Stremio 的资源声明](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/api/README.md)。MDC 自行实现宿主、调用协议和适配层，没有内置第三方站点脚本或自动下载订阅。宿主提供 `hg.endpoint.current`、`endpoint.url`、`PluginError`、环境信息、匿名 HTTPS GET、白名单请求头、查询参数、文本和 JSON。相对地址按配置的 endpoint 解析，仍逐次检查允许的主机。模块可使用以下能力。
+
+- `hg.html.parse` 解析静态标签和属性，支持标签、ID、类、属性条件、子代、后代和逗号选择器。支持节点遍历、文本和原始片段。不会执行页面脚本或加载子资源。没有完整 HTML5 容错和 CSS 伪类支持。
+- 常见 HTTP URL 的只读解析、UTF-8、十六进制、Base64 和 URL 安全字母表。`hg.settings` 读取插件默认值与站点登记中的 `settings` 标量配置。
+- `hg.storage` 提供限量 JSON 内存缓存，按模块修订隔离，默认一小时，最长一天。模块被淘汰或服务重启会清空，不能用于持久登录。单个模块最多缓存 256 键、256 KiB。
+- 仅适用于上述 HPP 子集。依赖登录、Cookie、POST、专用加解密、WebView、独立解析器、资源变换或直播的来源需单独适配。
 
 本地目录最多读取前 100 项插件配置，插件限本机配置的单文件模块。每次调用由独立 QuickJS 子进程处理，不暴露 Python 回调。单模块不超过 2 MiB，JS 堆上限 48 MiB，单次业务调用最多 12 次 GET、每次响应最多 2 MiB，调用总时限 12 秒。重定向及媒体资源请求逐跳检查地址与站点允许范围。不会转交浏览器 Cookie 和认证头。仅安装自己信任的代码，进程隔离不能替代操作系统级沙箱。
 

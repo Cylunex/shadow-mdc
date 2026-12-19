@@ -2,7 +2,7 @@
 // the request envelope and the result. No plugin-supplied function crosses IPC.
 import create, { meta } from "<input>";
 
-const { action, params, endpoint, id, mature } = JSON.parse(invocation);
+const { action, params, endpoint, id, mature, settings, cached } = JSON.parse(invocation);
 const pending = [];
 let active, output;
 class PluginError extends Error {
@@ -21,14 +21,68 @@ globalThis.answerRequest = (text) => {
   else active.resolve(response);
 };
 
+// HOST_DATA
+const defaults = Object.create(null);
+if (Array.isArray(meta.settings)) {
+  for (const field of meta.settings) if (field?.key && "default" in field) defaults[field.key] = field.default;
+}
+const options = { ...defaults, ...settings };
+// A short-lived JSON cache, scoped by the parent to this module revision.
+const cache = new Map(Object.entries(cached || {}));
+const writes = new Map();
+function cacheKey(key) {
+  if (typeof key !== "string" || !key || codec.utf8Encode(key).length > 256) invalidData();
+  return key;
+}
+function remove(key) {
+  cache.delete(cacheKey(key));
+  writes.set(key, { key });
+}
 const hg = {
-  endpoint: { current: endpoint ? { url: endpoint } : null },
+  storage: {
+    async get(key) {
+      const value = cache.get(cacheKey(key));
+      return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+    },
+    async set(key, value, options = {}) {
+      cacheKey(key);
+      const ttl = Math.min(options.ttlSec ?? 3600, 86400);
+      if (!(ttl > 0)) invalidData();
+      const json = JSON.stringify(value);
+      if (!json || codec.utf8Encode(json).length > 262144) throw new PluginError("STORAGE_FULL", "缓存已满");
+      const copy = JSON.parse(json);
+      cache.set(key, copy);
+      writes.set(key, { key, value: copy, ttl });
+    },
+    async delete(key) { remove(key); },
+    async keys(prefix = "") { return [...cache.keys()].filter(key => key.startsWith(prefix)); },
+    async clear() { for (const key of cache.keys()) remove(key); },
+  },
+  codec,
+  html: { parse: parseMarkup },
+  env: { protocol: "1.0.0", app: { name: "MDC", version: "1.0.0" },
+    plugin: { id, version: meta.version }, platform, locale: "zh-CN", features: [],
+    media: { codecs: ["h264"], formats: ["hls", "progressive"] } },
+  settings: {
+    get: key => Object.prototype.hasOwnProperty.call(options, key) ? options[key] : undefined,
+    getAll: () => JSON.parse(JSON.stringify(options)),
+  },
+  log: { debug() {}, info() {}, warn() {}, error() {} },
+  endpoint: {
+    current: endpoint ? { id: "default", url: endpoint } : null,
+    url(path) {
+      if (!endpoint) throw new PluginError("UNSUPPORTED", "未配置线路");
+      if (typeof path !== "string" || !/^\/(?!\/)/.test(path)) invalidData();
+      return new URL(path, endpoint).href;
+    },
+  },
   PluginError,
   http: {
     fetch(request) {
       if (action === "describe") throw new PluginError("UNAVAILABLE", "初始化不能访问网络");
       return new Promise((resolve, reject) => {
-        pending.push({ request, resolve, reject });
+        const headers = { ...meta.defaultHeaders, ...request.headers };
+        pending.push({ request: { ...request, headers }, resolve, reject });
       });
     },
   },
@@ -130,4 +184,4 @@ async function run() {
   return { episodes, chosen, streams, expiresAt: result.expiresAt };
 }
 
-run().then(result => { output = { result }; }, () => { output = { failed: true }; });
+run().then(result => { output = { result, writes: [...writes.values()] }; }, () => { output = { failed: true }; });
