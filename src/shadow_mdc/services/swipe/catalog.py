@@ -20,6 +20,19 @@ from ...config import Settings
 from ..playback import type_name_banned
 from ..tvbox_http import TvBoxError
 from ..tvbox_stream import HLS, BrowserStreams
+from .content import (
+    ArticleBody,
+    Block,
+    Card,
+    Category,
+    Detail,
+    Episode,
+    Facets,
+    Home,
+    Metadata,
+    Page,
+    Section,
+)
 from .host import (
     Fetch,
     Identifier,
@@ -39,7 +52,20 @@ class Site(BaseModel):
     id: PluginId
     name: str = Field(min_length=1, max_length=200)
     version: str = Field(min_length=1, max_length=64)
-    capabilities: list[Literal["feed", "home", "catalog", "search"]] = Field(min_length=1, max_length=4)
+    capabilities: list[
+        Literal[
+            "feed",
+            "home",
+            "catalog",
+            "search",
+            "sections",
+            "articles",
+            "suggest",
+            "trending",
+            "filters",
+            "searchFilters",
+        ]
+    ] = Field(min_length=1, max_length=12)
 
 
 class Directory(BaseModel):
@@ -47,21 +73,16 @@ class Directory(BaseModel):
     unavailable: int = 0
 
 
-class Category(BaseModel):
-    id: Identifier
-    label: str = Field(min_length=1, max_length=200)
-
-
 class Listing(BaseModel):
     items: list[object]
     next: str | None = Field(default=None, max_length=2048)
 
 
-class Media(BaseModel):
+class Media(Metadata):
     id: Identifier
     title: str = Field(min_length=1, max_length=500)
     cover: object = None
-    tags: list[str] = Field(default_factory=list, max_length=64)
+    summary: str = Field(default="", max_length=5000)
     entryEpisodeId: Identifier | None = None
     durationSec: int | float | None = Field(default=None, ge=0, le=864000)
 
@@ -69,30 +90,17 @@ class Media(BaseModel):
 @dataclass(frozen=True, slots=True)
 class Ticket:
     revision: str
-    media_id: str
+    card: Card
     episode: str | None
-    cover: Fetch | None
 
 
-class Card(BaseModel):
-    id: str
-    title: str
-    ticket: str
-    cover: str | None
-    duration: int | str | None = None
-    views: str | None = None
-    site: str = ""
-    siteName: str = ""
-
-
-class Page(BaseModel):
-    items: list[Card]
-    nextCursor: str | None
-
-
-class Episode(Selection):
-    line: str | None = Field(default=None, max_length=128)
-    title: str = Field(max_length=200)
+class RawDetail(BaseModel):
+    id: Identifier
+    episodes: list[Episode] = Field(max_length=501)
+    related: list[object] = Field(default_factory=list)
+    mediaId: Identifier | None = None
+    contentText: str = Field(default="", max_length=200000)
+    contentHtml: str = Field(default="", max_length=300000)
 
 
 class Stream(Resource):
@@ -194,6 +202,7 @@ class PluginCatalog:
         self._images = asyncio.Semaphore(6)
         self._descriptions: dict[str, Site | None] = {}
         self._tickets: OrderedDict[str, Ticket] = OrderedDict()
+        self._pictures: OrderedDict[str, tuple[str, Fetch]] = OrderedDict()
 
     async def directory(self) -> Directory:
         configs, failed = await asyncio.to_thread(_registrations, self.settings)
@@ -238,39 +247,149 @@ class PluginCatalog:
             with suppress(ValidationError):
                 category = Category.model_validate(raw)
                 if not type_name_banned(category.label):
-                    categories.append(category)
+                    categories.append(
+                        category.model_copy(
+                            update={
+                                "children": [c for c in category.children if not type_name_banned(c.label)]
+                            }
+                        )
+                    )
         if result.items and not categories:
             raise TvBoxError("未找到可用分类")
         return categories
 
-    async def page(self, site_id: str, params: PageParams, *, prefix: str) -> Page:
+    async def filters(self, site_id: str, category: str | None) -> Facets:
         module = await asyncio.to_thread(self._get, site_id)
         async with self._slots:
-            result = Listing.model_validate(await invoke(module, "list", params))
-        cards: dict[str, Card] = {}
-        for raw in result.items[:100]:
-            try:
-                item = Media.model_validate(raw)
-            except ValidationError:
-                continue
-            if item.id in cards or any(type_name_banned(t) for t in [item.title, *item.tags]):
-                continue
-            key = secrets.token_urlsafe(18)
-            cover = _poster(module.config, item.cover)
-            self._tickets[key] = Ticket(module.revision, item.id, item.entryEpisodeId, cover)
-            if len(self._tickets) > 2048:
-                self._tickets.popitem(last=False)
-            cards[item.id] = Card(
-                id=item.id,
-                title=item.title,
-                ticket=key,
-                cover=f"{prefix}/{site_id}/cover/{key}" if cover else None,
-                duration=int(item.durationSec) if item.durationSec else None,
+            result = await invoke(module, "filters", PageParams(categoryId=category))
+        return Facets.model_validate(result)
+
+    async def suggest(self, site_id: str, query: str) -> list[str]:
+        module = await asyncio.to_thread(self._get, site_id)
+        async with self._slots:
+            result = Listing.model_validate(await invoke(module, "suggest", PageParams(query=query)))
+        return list(
+            dict.fromkeys(
+                item.strip()
+                for item in result.items
+                if isinstance(item, str) and 0 < len(item.strip()) <= 160 and not type_name_banned(item)
             )
+        )[:16]
+
+    def _image(self, module: Module, raw: object, prefix: str) -> str | None:
+        image = _poster(module.config, raw)
+        if not image:
+            return None
+        key = secrets.token_urlsafe(18)
+        self._pictures[key] = module.revision, image
+        if len(self._pictures) > 4096:
+            self._pictures.popitem(last=False)
+        return f"{prefix}/{module.config.id}/cover/{key}"
+
+    def _issue(self, module: Module, item: Media, prefix: str, article: bool = False) -> Card:
+        key = secrets.token_urlsafe(18)
+        metadata = Metadata.model_validate(item.model_dump())
+        metadata.description = metadata.description or item.summary
+        card = Card(
+            **metadata.model_dump(),
+            id=item.id,
+            title=item.title,
+            ticket=key,
+            site="hpp:" + module.config.id,
+            kind="article" if article else "video",
+            cover=self._image(module, item.cover, prefix),
+            duration=int(item.durationSec) if item.durationSec else None,
+        )
+        self._tickets[key] = Ticket(module.revision, card, item.entryEpisodeId)
+        if len(self._tickets) > 2048:
+            self._tickets.popitem(last=False)
+        return card
+
+    def _cards(
+        self, module: Module, entries: Sequence[object], prefix: str, article: bool = False
+    ) -> list[Card]:
+        cards: dict[str, Card] = {}
+        for raw in entries[:100]:
+            with suppress(ValidationError):
+                item = Media.model_validate(raw)
+                if item.id not in cards and not item.excluded() and not type_name_banned(item.title):
+                    cards[item.id] = self._issue(module, item, prefix, article)
+        return list(cards.values())
+
+    async def home(self, site_id: str, params: PageParams, *, prefix: str) -> Home:
+        module = await asyncio.to_thread(self._get, site_id)
+        async with self._slots:
+            result = Listing.model_validate(await invoke(module, "home", params))
+        sections: list[Section] = []
+        remaining = 300
+        for raw in result.items[:40]:
+            if not isinstance(raw, dict) or not isinstance(raw.get("items"), list) or not remaining:
+                continue
+            with suppress(ValidationError):
+                section = Section.model_validate({**raw, "items": []})
+                if type_name_banned(section.title):
+                    continue
+                section.items = self._cards(module, raw["items"][:remaining], prefix)
+                remaining -= len(section.items)
+                if section.items or section.more:
+                    sections.append(section)
+        if result.items and not sections:
+            raise TvBoxError("首页未返回可用分区")
+        return Home(items=sections, nextCursor=result.next if result.next != params.cursor else None)
+
+    async def page(self, site_id: str, params: PageParams, *, prefix: str, article: bool = False) -> Page:
+        module = await asyncio.to_thread(self._get, site_id)
+        async with self._slots:
+            result = Listing.model_validate(await invoke(module, "articles" if article else "list", params))
+        cards = self._cards(module, result.items, prefix, article)
         if result.items and not cards:
             raise TvBoxError("该页没有符合要求的卡片")
-        return Page(
-            items=list(cards.values()), nextCursor=result.next if result.next != params.cursor else None
+        return Page(items=cards, nextCursor=result.next if result.next != params.cursor else None)
+
+    async def detail(self, site_id: str, key: str, *, prefix: str) -> Detail:
+        module = await asyncio.to_thread(self._get, site_id)
+        ticket = self._ticket(module, key)
+        card = ticket.card
+        article = card.kind == "article"
+        params = ResolveParams(
+            mediaId=card.id,
+            entryEpisodeId=ticket.episode,
+            reason="play",
+            selection=None,
+            article=article,
+        )
+        async with self._slots:
+            raw = await invoke(module, "detail", params)
+        extra = RawDetail.model_validate(raw)
+        if extra.id != card.id or not isinstance(raw, dict):
+            raise TvBoxError("详情与卡片不符")
+        media = Media.model_validate(
+            {
+                **card.model_dump(exclude={"cover"}),
+                **raw,
+                "description": raw.get("description") or raw.get("summary") or card.description,
+            }
+        )
+        if media.excluded() or type_name_banned(media.title):
+            raise LookupError
+        fields = Metadata.model_validate(media.model_dump()).model_dump()
+        if media.cover:
+            fields["cover"] = self._image(module, media.cover, prefix)
+        blocks: list[Block] = []
+        if article and extra.contentHtml:
+            body = ArticleBody(lambda url: self._image(module, url, prefix))
+            blocks = body.parse(extra.contentHtml)
+        if article and not blocks and extra.contentText:
+            blocks = [Block(kind="text", text=extra.contentText)]
+        linked = None
+        if article and extra.mediaId:
+            linked = self._issue(module, Media(id=extra.mediaId, title="关联影片"), prefix)
+        return Detail(
+            **{**card.model_dump(), **fields, "title": media.title},
+            episodes=extra.episodes,
+            blocks=blocks,
+            linked=linked,
+            related=self._cards(module, extra.related[:36], prefix),
         )
 
     def _ticket(self, module: Module, key: str) -> Ticket:
@@ -281,8 +400,8 @@ class PluginCatalog:
 
     async def cover(self, site_id: str, key: str) -> tuple[bytes, str]:
         module = await asyncio.to_thread(self._get, site_id)
-        image = self._ticket(module, key).cover
-        if image:
+        revision, image = self._pictures[key]
+        if revision == module.revision:
             async with self._images, asyncio.timeout(8):
                 _, status, mime, data = await read_resource(module.config, image)
                 if status == 200 and mime in {"image/jpeg", "image/png", "image/webp", "image/avif"}:
@@ -293,7 +412,8 @@ class PluginCatalog:
         module = await asyncio.to_thread(self._get, site_id)
         ticket = self._ticket(module, request.ticket)
         params = ResolveParams(
-            mediaId=ticket.media_id,
+            mediaId=ticket.card.id,
+            article=ticket.card.kind == "article",
             entryEpisodeId=ticket.episode,
             selection=request.selection,
             reason=request.reason,

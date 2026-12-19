@@ -15,7 +15,12 @@ from ..tvbox_http import TvBoxError, http_url, open_remote
 
 PluginId = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")]
 Identifier = Annotated[str, Field(min_length=1, max_length=256)]
-Action = Literal["describe", "list", "categories", "resolve"]
+Action = Literal[
+    "describe", "list", "categories", "resolve", "home", "filters", "suggest", "articles", "detail"
+]
+Filters = Annotated[
+    dict[Identifier, Annotated[list[Identifier], Field(min_length=1, max_length=40)]], Field(max_length=24)
+]
 
 
 class Registration(BaseModel):
@@ -49,10 +54,14 @@ class PageParams(BaseModel):
     cursor: str | None = Field(default=None, max_length=2048)
     query: str = Field(default="", max_length=160)
     categoryId: Identifier | None = None
+    sectionId: Identifier | None = None
+    filters: Filters = Field(default_factory=dict)
+    sort: Identifier | None = None
 
 
 class ResolveParams(BaseModel):
     mediaId: Identifier
+    article: bool = False
     entryEpisodeId: Identifier | None
     reason: Literal["play", "preload", "refresh"]
     selection: Selection | None

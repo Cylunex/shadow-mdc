@@ -13,10 +13,12 @@ import httpx
 from pydantic import BaseModel, Field, model_validator
 
 from ...config import Settings
+from ..tvbox import Card as TvCard
 from ..tvbox import TvBoxService
 from ..tvbox_http import TvBoxError
-from .catalog import Card, Category, Episode, Page, PlayRequest, PluginCatalog, Quality, Resolved, Site
-from .host import Identifier, PageParams
+from .catalog import PlayRequest, PluginCatalog, Quality, Resolved, Site
+from .content import Card, Category, Detail, Episode, Facets, Home, Page, Person, names
+from .host import Filters, Identifier, PageParams
 from .tube import Tube
 
 SourceId = Annotated[str, Field(pattern=r"^(tube|hpp|tvbox):[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")]
@@ -33,12 +35,59 @@ class Sources(BaseModel):
     unavailable: int
 
 
+class ItemRequest(BaseModel):
+    site: SourceId
+    ticket: str = Field(min_length=1, max_length=1100)
+
+
+class PluginRequest(BaseModel):
+    site: Annotated[SourceId, Field(pattern=r"^hpp:[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")]
+
+    @property
+    def key(self) -> str:
+        return self.site.split(":", 1)[1]
+
+
+class BrowseRequest(PluginRequest):
+    cursor: str | None = Field(default=None, max_length=64)
+
+
+class FilterRequest(PluginRequest):
+    category: Identifier | None = None
+
+
+class SuggestRequest(PluginRequest):
+    query: str = Field(default="", max_length=160)
+
+
+def _tv_card(site: str, row: TvCard, prefix: str) -> Card:
+    people = [Person(name=name, role="演员") for name in names(row.actors)]
+    people.extend(Person(name=name, role="导演") for name in names(row.director))
+    return Card(
+        id=row.id,
+        title=row.title,
+        ticket=row.id,
+        site=f"tvbox:{site}",
+        year=int(row.year)
+        if row.year.isascii() and row.year.isdigit() and len(row.year) == 4 and int(row.year) > 0
+        else None,
+        description=row.overview,
+        badge=row.remarks,
+        people=people,
+        tags=names(row.tags),
+        cover=f"{prefix}/tvbox/sites/{site}/items/{row.id}/image" if row.image else None,
+    )
+
+
 class FeedRequest(BaseModel):
     sites: list[SourceId] = Field(default_factory=list, max_length=512)
     query: str = Field(default="", max_length=160)
     category: Identifier | None = None
     cursor: str | None = Field(default=None, max_length=64)
     limit: int = Field(default=12, ge=1, le=48)
+    section: Identifier | None = None
+    filters: Filters = Field(default_factory=dict)
+    sort: Identifier | None = None
 
     @model_validator(mode="after")
     def validate_filters(self) -> "FeedRequest":
@@ -46,6 +95,13 @@ class FeedRequest(BaseModel):
         self.query = self.query.strip()
         if self.category and (len(self.sites) != 1 or self.query):
             raise ValueError("分类需要单独选择一个站点且不填写搜索词")
+        if self.section or self.filters or self.sort:
+            if len(self.sites) != 1 or not self.sites[0].startswith("hpp:"):
+                raise ValueError("分区与筛选需要单选插件站点")
+            if self.section and (self.query or self.category or self.sort or self.filters):
+                raise ValueError("首页分区不能混用分类或搜索")
+            if (self.filters and not self.category and not self.query) or (self.sort and not self.category):
+                raise ValueError("筛选需要分类或搜索词。排序需要分类")
         return self
 
 
@@ -85,6 +141,7 @@ class SwipeHub:
         self.tube = Tube(settings.swipe_upstream_url)
         self.pages: OrderedDict[str, Continuation] = OrderedDict()
         self._slots = asyncio.Semaphore(12)
+        self._browsing: OrderedDict[str, tuple[str, str, float]] = OrderedDict()
         self._sessions: OrderedDict[bytes, float] = OrderedDict()
 
     def login(self, owner: str) -> ClientSession:
@@ -154,6 +211,69 @@ class SwipeHub:
                 raise LookupError
             return await self.tube.categories(client, key)
 
+    async def browse(self, request: BrowseRequest, prefix: str, *, articles: bool) -> Home | Page:
+        scope = f"{prefix}|{request.site}|{articles}"
+        cursor = None
+        if request.cursor:
+            owner, cursor, expires = self._browsing[request.cursor]
+            if owner != scope or expires <= monotonic():
+                raise LookupError
+        params = PageParams(cursor=cursor)
+        namespace = prefix + "/plugins"
+        page: Page | Home
+        if articles:
+            page = await self.plugins.page(request.key, params, prefix=namespace, article=True)
+        else:
+            page = await self.plugins.home(request.key, params, prefix=namespace)
+        if page.nextCursor:
+            ticket = secrets.token_urlsafe(24)
+            self._browsing[ticket] = scope, page.nextCursor, monotonic() + 3600
+            page.nextCursor = ticket
+            if len(self._browsing) > 256:
+                self._browsing.popitem(last=False)
+        return page
+
+    async def detail(
+        self, client: httpx.AsyncClient, tvbox: TvBoxService, request: ItemRequest, prefix: str
+    ) -> Detail:
+        kind, key = request.site.split(":", 1)
+        if kind == "hpp":
+            return await self.plugins.detail(key, request.ticket, prefix=prefix + "/plugins")
+        if kind == "tube":
+            return await self.tube.detail(client, key, request.ticket, prefix)
+        if not any(s.id == key for s in await asyncio.to_thread(tvbox.sites)):
+            raise LookupError
+        info = await tvbox.detail(key, request.ticket)
+        return Detail(
+            **_tv_card(key, info, prefix).model_dump(),
+            episodes=[Episode(id=e.id, line=e.line, title=e.title) for e in info.episodes],
+        )
+
+    async def _validate_facets(self, site: Source, query: FeedRequest) -> None:
+        key = site.id.split(":", 1)[1]
+        spec: Facets
+        if query.category and "filters" not in site.capabilities:
+            categories = await self.plugins.categories(key)
+            rows = [row for root in categories for row in (root, *root.children)]
+            category = next((c for c in rows if c.id == query.category), None)
+            if not category:
+                raise LookupError
+            spec = category
+        elif ("filters" if query.category else "searchFilters") in site.capabilities:
+            spec = await self.plugins.filters(key, query.category)
+        else:
+            raise ValueError("不支持筛选")
+        if query.sort and query.sort not in {s.id for s in spec.sorts}:
+            raise ValueError("不支持排序")
+        for field, values in query.filters.items():
+            group = next((g for g in spec.filters if g.id == field), None)
+            if (
+                not group
+                or (not group.multiple and len(values) > 1)
+                or not set(values).issubset({opt.id for opt in group.options})
+            ):
+                raise ValueError("无效的筛选项")
+
     async def _read(
         self, lane: Lane, query: FeedRequest, client: httpx.AsyncClient, tvbox: TvBoxService, prefix: str
     ) -> Page | None:
@@ -161,24 +281,22 @@ class SwipeHub:
         _, key = source.id.split(":", 1)
         try:
             async with asyncio.timeout(13), self._slots:
-                params = PageParams(cursor=lane.cursor, query=query.query, categoryId=query.category)
+                params = PageParams(
+                    cursor=lane.cursor,
+                    query=query.query,
+                    categoryId=query.category,
+                    filters=query.filters,
+                    sort=query.sort,
+                    sectionId=query.section,
+                )
                 if source.kind == "tube":
                     return await self.tube.page(client, key, params, prefix)
                 if source.kind == "hpp":
                     return await self.plugins.page(key, params, prefix=prefix + "/plugins")
                 page_no = int(lane.cursor or "1")
                 result = await tvbox.page(key, query.category, query.query, page_no)
-                base = prefix + "/tvbox"
                 return Page(
-                    items=[
-                        Card(
-                            id=c.id,
-                            title=c.title,
-                            ticket=c.id,
-                            cover=f"{base}/sites/{key}/items/{c.id}/image" if c.image else None,
-                        )
-                        for c in result.items
-                    ],
+                    items=[_tv_card(key, c, prefix) for c in result.items],
                     nextCursor=str(result.next_page) if result.next_page else None,
                 )
         except _UPSTREAM_ERRORS:
@@ -242,7 +360,11 @@ class SwipeHub:
             lanes = []
             for source in sources:
                 needs = {"search"} if query.query else {"catalog"} if query.category else {"home", "feed"}
+                if query.section:
+                    needs = {"sections"}
                 if needs.intersection(source.capabilities):
+                    if query.sort or query.filters:
+                        await self._validate_facets(source, query)
                     lanes.append(Lane(source))
                 elif query.sites:
                     failures.append(source.name)

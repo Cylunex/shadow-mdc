@@ -73,8 +73,20 @@ class Vod(BaseModel):
     vod_year: str = ""
     vod_remarks: str = ""
     vod_content: str = ""
+    vod_actor: str = ""
+    vod_director: str = ""
+    vod_tag: str = ""
+    vod_class: str = ""
     vod_play_from: str = ""
     vod_play_url: str = ""
+
+    @field_validator("vod_actor", "vod_director", "vod_class", "vod_tag", mode="before")
+    @classmethod
+    def optional_labels(cls, value: object) -> str:
+        # Some CMS feeds use arrays. Bad optional metadata must not lose a playable item.
+        if isinstance(value, list):
+            return ",".join(item for item in value[:100] if isinstance(item, str))
+        return value if isinstance(value, str) else ""
 
     @field_validator(
         "type_id",
@@ -149,6 +161,9 @@ class Card(BaseModel):
     image: bool = False
     year: str = ""
     remarks: str = ""
+    actors: str = ""
+    director: str = ""
+    tags: str = ""
 
 
 class Episode(BaseModel):
@@ -274,6 +289,9 @@ def _card(site_id: str, row: Vod) -> Card:
         image=bool(row.vod_pic),
         year=row.vod_year[:20],
         remarks=row.vod_remarks[:100],
+        actors=row.vod_actor[:1000],
+        director=row.vod_director[:300],
+        tags=",".join(filter(None, (row.type_name, row.vod_class, row.vod_tag)))[:1200],
     )
 
 

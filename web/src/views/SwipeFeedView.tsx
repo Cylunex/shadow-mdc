@@ -1,9 +1,9 @@
 import { orderedSources } from "../lib/playbackSources";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { api, appUrl } from "../api";
+import { api, appUrl, type ChannelCard } from "../api";
 import { Icon } from "../components/Icon";
-import { SwipeSources, initialSwipeFilter } from "./SwipeSources";
+import { SwipeSources, initialSwipeFilter, type SwipeFilter } from "./SwipeSources";
 import { appendCatalogItems, queryCatalog, type CatalogPage } from "../lib/catalogQuery";
 import { CoverImage } from "../components/CoverImage";
 import { InAppPlayer, type PlayerSource } from "../components/InAppPlayer";
@@ -13,6 +13,9 @@ import type { Work } from "../model";
 
 type Props = {
   works?: Work[];
+  initialSources?: SwipeFilter;
+  onExit?: () => void;
+  onStation?: (card: ChannelCard) => void;
   loading?: boolean;
   pagedLibrary?: boolean;
   initialLibrary?: SwipeLibrarySnapshot;
@@ -92,11 +95,12 @@ function durationLabel(duration: TubeItem["duration"]) {
   return `${Math.floor(duration / 60)}:${String(duration % 60).padStart(2, "0")}`;
 }
 
-const TubeCard = memo(function TubeCard({ item, index, playback, resolving, failed, onSelect, onEnded, onRefresh, onStarted, report }: {
+const TubeCard = memo(function TubeCard({ item, index, playback, resolving, failed, onSelect, onEnded, onRefresh, onStarted, onStation, report }: {
   item: TubeItem; index: number; playback?: Playback; resolving: boolean; failed: boolean;
   onSelect?: (episode?: Episode) => void;
   onEnded?: () => void;
   onStarted?: () => void;
+  onStation?: () => void;
   onRefresh?: (source: PlayerSource, signal: AbortSignal) => Promise<PlayerSource | null>;
   report: Props["report"];
 }) {
@@ -124,6 +128,7 @@ const TubeCard = memo(function TubeCard({ item, index, playback, resolving, fail
               }}>{playback.episodes.map(ep => <option key={episodeKey(ep)} value={episodeKey(ep)}>
                 {[ep.line, ep.title].filter(Boolean).join(" · ")}
               </option>)}</select>}
+            {onStation && <button type="button" className="ghost" onClick={onStation}>影视仓详情</button>}
             {failed && <button type="button" className="secondary" onClick={() => onSelect?.()}>重新解析</button>}
           </div>
         </div>
@@ -132,7 +137,7 @@ const TubeCard = memo(function TubeCard({ item, index, playback, resolving, fail
   );
 });
 
-export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, initialLibrary, onOpenDetail, report }: Props) {
+export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, initialLibrary, onOpenDetail, report, initialSources, onExit, onStation }: Props) {
   const [mode, setMode] = useState<Mode>(initialLibrary ? "library" : "tube");
   const [orderKey, setOrderKey] = useState(() => initialLibrary?.seed ?? Math.floor(Math.random() * 1_000_000));
   const [filter, setFilter] = useState<LibraryFilter>(initialLibrary?.filter ?? "all");
@@ -156,7 +161,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
   const [tubeResolving, setTubeResolving] = useState(false);
   const [failedKey, setFailedKey] = useState("");
   const [selection, setSelection] = useState<{ episode?: Episode; refresh?: boolean }>();
-  const [options, setOptions] = useState(initialSwipeFilter);
+  const [options, setOptions] = useState(() => initialSources ?? initialSwipeFilter());
   const [picker, setPicker] = useState(false);
   const [continuous, setContinuous] = useState(true);
   const [started, setStarted] = useState<string>();
@@ -513,6 +518,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
 
   const toolbar = (
     <div className="swipe-feed-toolbar">
+      {onExit ? <button className="ghost" type="button" onClick={onExit}>‹ 返回影视仓</button> :
       <div className="swipe-feed-filters" role="group" aria-label="刷流模式">
         <button type="button" className={mode === "tube" ? "warm" : "ghost"} onClick={() => setMode("tube")}>
           外站
@@ -520,7 +526,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
         <button type="button" className={mode === "library" ? "warm" : "ghost"} onClick={() => setMode("library")}>
           本库
         </button>
-      </div>
+      </div>}
       {mode === "library" ? (
         <>
           <span className="swipe-feed-hint">上下滑 · J/K · {page?.total ?? libraryFeed.length} 部</span>
@@ -620,6 +626,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
                   playback={active ? current : undefined}
                   failed={active && failedKey === key && !tubeResolving}
                   onSelect={active ? episode => { setAdvanceFrom(undefined); setSelection({ episode: episode ?? selection?.episode, refresh: !episode }); } : undefined}
+                  onStation={active && onStation ? () => onStation({ site: item.site, id: item.id, ticket: item.ticket, title: item.title }) : undefined}
                   onStarted={active ? () => setStarted(key) : undefined}
                   onEnded={active && continuous ? () => setAdvanceFrom(key) : undefined}
                   onRefresh={active ? async (source, signal) => {

@@ -49,7 +49,8 @@ it("uses only a swipe session after login and maintains stable media identities 
   expect(a.cover).toEqual({ url: base + row.cover, headers: scope });
   expect((await plugin.search.search({ query: "A" }, ctx)).items[0].id).toBe(a.id);
   const detail = await plugin.media.getDetail({ id: a.id }, ctx);
-  const episodeId = detail.playlists[0].episodes[1].id;
+  expect(detail.playlists).toHaveLength(2);
+  const episodeId = detail.playlists[1].episodes[0].id;
   const play = await plugin.media.resolvePlayback({ mediaId: a.id, episodeId, reason: "refresh" }, ctx);
   expect(fetch.mock.calls.at(-1)[0].body.json).toEqual({
     site: row.site, ticket: "b", selection: { playlistId: "m", id: "2" }, reason: "refresh",
@@ -77,4 +78,59 @@ it("rejects insecure login, changed payloads and externally directed media URLs"
     mediaId: card.id, episodeId: card.entryEpisodeId, reason: "preload",
   }, ctx)).rejects.toMatchObject({ code: "UPSTREAM_CHANGED" });
   await expect(plugin.feed.list({}, ctx)).rejects.toMatchObject({ code: "AUTH_EXPIRED" });
+});
+
+it("exposes native sections, category filters, search hints and linked illustrated articles", async () => {
+  const { login, plugin, fetch } = host();
+  await login();
+  const site = "hpp:a";
+  const options = [{ id: "east", label: "东部" }];
+  const filter = { id: "place", label: "地区", options };
+  const rich = { ...row, site, people: [{ name: "林雪", role: "演员" }], tags: ["自然"] };
+  const note = { ...row, site, kind: "article", title: "文章" };
+  fetch.mockImplementation(async ({ url, body }) => {
+    const path = new URL(url).pathname.split("/").at(-1);
+    const params = body?.json;
+    if (path === "sites") return response({ sites: [{
+      id: site, kind: "hpp", name: "测试",
+      capabilities: ["feed", "home", "sections", "catalog", "filters", "articles", "suggest", "search", "searchFilters"],
+    }] });
+    if (path === "home") return response({ items: [{ id: "chart", title: "榜单", layout: "row", more: true, items: [rich] }] });
+    if (path === "categories") return response([{ id: "cast", label: "演员", children: [{ id: "lin", label: "林雪" }] }]);
+    if (path === "filters") return response({ filters: [filter] });
+    if (path === "suggest") return response(["远山"]);
+    if (path === "feed") return response({ items: [rich] });
+    if (path === "articles") return response({ items: [note] });
+    if (path === "detail") return response({
+      ...data, ...rich, linked: rich, related: [rich],
+      blocks: [{ text: "文章内容" }, { image: routes + "photo" }],
+    });
+    if (path === "resolve") return response(data);
+    throw Error(params?.site || path);
+  });
+  const home = await plugin.home.getSections({}, ctx);
+  const section = home.items[0];
+  expect(section.title).toContain("榜单");
+  await plugin.home.listSection({ sectionId: section.id }, ctx);
+  expect(fetch.mock.calls.at(-1)[0].body.json.section).toBe("chart");
+  const root = (await plugin.catalog.getCategories({}, ctx))[0];
+  const categoryId = root.children.find(c => c.label.includes("林雪")).id;
+  expect((await plugin.catalog.getFilters({ categoryId }, ctx)).filters[0]).toEqual(filter);
+  await plugin.catalog.list({ categoryId, filters: { place: ["east"] }, sort: "year" }, ctx);
+  expect(fetch.mock.calls.at(-1)[0].body.json).toMatchObject({
+    sites: [site], category: "lin", sort: "year", filters: { place: ["east"] },
+  });
+  expect(await plugin.search.suggest({ query: "远" }, ctx)).toEqual(["远山"]);
+  const [, place] = await plugin.search.getFilters({}, ctx);
+  await plugin.search.search({ query: "山", filters: { [place.id]: ["east"] } }, ctx);
+  expect(fetch.mock.calls.at(-1)[0].body.json).toMatchObject({ sites: [site], filters: { place: ["east"] } });
+  const detail = await plugin.media.getDetail({ id: section.items[0].id }, ctx);
+  expect(detail.people).toEqual(rich.people);
+  expect(detail.tags).toContain("自然");
+  const article = (await plugin.articles.list({}, ctx)).items[0];
+  const full = await plugin.articles.getDetail({ id: article.id }, ctx);
+  expect(full.contentText).toBe("文章内容");
+  expect(full.cover.headers).toEqual(scope);
+  expect(full.mediaId).toBe(detail.id);
+  expect(full.streams[0].format).toBe("hls");
 });

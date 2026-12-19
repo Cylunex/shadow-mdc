@@ -12,6 +12,7 @@ import type { Asset, Candidate, LibraryPrefs, TaskRun } from "./model";
 import { Inbox } from "./panels";
 import { UnifiedCatalogView, type CatalogFeedStart } from "./views/UnifiedCatalogView";
 import { CategoriesView, categoryWorksHref } from "./views/CategoriesView";
+import type { ChannelCard } from "./api";
 import type { SwipeLibrarySnapshot } from "./views/SwipeFeedView";
 import {
   patchWorksFilters,
@@ -174,6 +175,8 @@ export function App() {
   function startCatalogFeed(state: CatalogFeedStart) {
     setCatalogFeed(state); setCatalogFeedReturn(view); setView("swipe");
   }
+  const [station, setStation] = useState<ChannelCard>();
+  useEffect(() => { if (view !== "tvbox") setStation(undefined); }, [view]);
   const [swipeLibrary, setSwipeLibrary] = useState<SwipeLibrarySnapshot>();
   const [catalogRefresh, setCatalogRefresh] = useState(0);
   const refreshCatalog = useCallback(() => {
@@ -590,7 +593,7 @@ export function App() {
 
         {view === "tvbox" && (
           <Suspense fallback={<p className="muted" aria-busy="true">正在打开在线影视…</p>}>
-            <TvBoxView />
+            <TvBoxView start={station} />
           </Suspense>
         )}
 
@@ -605,6 +608,7 @@ export function App() {
           <SwipeFeedView
             pagedLibrary
             initialLibrary={swipeLibrary}
+            onStation={item => { setStation(item); setView("tvbox"); }}
             onOpenDetail={openWorkDetail}
             report={setMessage}
           />

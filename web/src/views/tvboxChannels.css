@@ -1,0 +1,63 @@
+.tvbox-channels, .station-section, .station-facets, .station-body {
+  display: grid; min-width: 0; gap: 1rem; align-content: start;
+}
+.tvbox-channels, .station-section, .station-body, .tvbox-view { grid-template-columns: minmax(0, 1fr); }
+.tvbox-channels :is(.tvbox-detail, .tvbox-watch-main, .tvbox-film, li),
+.tvbox-view .tvbox-watch-main { min-width: 0; overflow-wrap: anywhere; }
+.tvbox-channels .tvbox-watch-main { grid-template-columns: minmax(0, 1fr); }
+.tvbox-channels .station-directory { justify-content: flex-start; }
+.station-directory :is(select, input) { flex: 1 1 11rem; max-width: 22rem; min-width: 0; }
+.station-directory a { color: var(--tvbox-accent); margin-inline-start: auto; font-size: .85rem; }
+.station-facets:not(:empty) { gap: .65rem; border-bottom: 1px solid var(--line); padding-bottom: .8rem; }
+.station-terms .ghost, .station-facets .ghost { padding: .36rem .72rem; font-size: .85rem; border-radius: 2rem; }
+.station-facets strong { min-width: 3.5rem; font-size: .88rem; }
+.station-section h2, .station-body h2 { font-size: 1.28rem; }
+.station-grid .tvbox-film { grid-template-columns: minmax(0, 1fr); color: inherit; }
+.station-grid .tvbox-film > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.station-grid[data-wide] .tvbox-poster { aspect-ratio: 16/9; }
+.station-grid[data-layout="row"], .station-grid[data-layout="banner"] {
+  display: flex; overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: thin; padding-bottom: .45rem;
+}
+.station-grid[data-layout="row"] li { flex: 0 0 clamp(118px, 16vw, 190px); scroll-snap-align: start; }
+.station-grid[data-layout="row"][data-wide] li { flex-basis: clamp(175px, 24vw, 290px); }
+.station-grid[data-layout="banner"] li { flex: 0 0 min(100%, 680px); scroll-snap-align: start; }
+.station-grid[data-layout="banner"] .tvbox-film { position: relative; border-radius: .9rem; overflow: hidden; }
+.station-grid[data-layout="banner"] .tvbox-poster { aspect-ratio: 2.7; }
+.station-grid[data-layout="banner"] .tvbox-poster::after {
+  position: absolute; content: ""; inset: 0; background: linear-gradient(transparent, #050709db); border-radius: inherit;
+}
+.station-grid[data-layout="banner"] .tvbox-film > strong {
+  position: absolute; inset: auto 1rem .9rem; color: white; font-size: clamp(1.2rem, 2.4vw, 1.8rem);
+}
+.station-grid[data-layout="banner"] .tvbox-film > span { display: none; }
+.station-grid[data-layout="list"] { grid-template-columns: minmax(0, 1fr); }
+.station-grid[data-layout="list"] .tvbox-film {
+  grid-template-columns: min(32%, 180px) minmax(0, 1fr); align-items: center; column-gap: 1rem;
+}
+.station-grid[data-layout="list"] .tvbox-poster { grid-row: 1/4; aspect-ratio: 1.5; }
+.station-body { max-width: 52rem; line-height: 1.85; white-space: pre-line; }
+.station-body img { border-radius: .6rem; max-width: 100%; }
+.station-body blockquote { margin: 0; padding-left: 1rem; border-left: 3px solid var(--tvbox-accent); }
+.tvbox-swipe {
+  width: 100%; max-width: none; height: 100dvh; max-height: none; padding: 0; color: inherit;
+  background: #050708; border: none; overflow: hidden;
+}
+.tvbox-notice { position: absolute; inset: 5rem 1rem auto auto; z-index: 8; }
+.swipe-card-info { flex-wrap: wrap; }
+@media (max-width: 600px) {
+  .station-directory :is(select, input) { flex-basis: 42%; }
+  .tvbox-view .tvbox-header { padding: .85rem; min-height: 0; }
+  .tvbox-view .tvbox-header button, .tvbox-channels button:not(.tvbox-film) { font-size: .8rem; padding: .48rem .65rem; }
+  .tvbox-view .tvbox-actions { gap: .35rem; }
+  .station-grid[data-layout="banner"] .tvbox-poster { aspect-ratio: 2.1; }
+}
+.station-people { color: var(--tvbox-accent); font-size: .9rem; }
+.station-people summary { width: fit-content; cursor: pointer; }
+.station-people .station-terms { margin-top: .75rem; max-height: 12rem; overflow: auto; }
+.station-body p { color: var(--text, inherit); }
+.tvbox-channels .tvbox-player, .tvbox-channels .station-grid { min-width: 0; }
+.station-grid[data-layout="banner"] .tvbox-poster-note { z-index: 1; }
+@media (max-width: 600px) {
+  .tvbox-channels .tvbox-feature { grid-template-columns: 92px minmax(0, 1fr); }
+  .tvbox-channels .tvbox-detail h1 { font-size: 1.5rem; }
+}

@@ -8,8 +8,19 @@ from typing import TYPE_CHECKING, Any
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from .services.swipe.catalog import Category, Resolved
-from .services.swipe.feed import FeedPage, FeedRequest, ResolveRequest, SourceId, Sources
+from .services.swipe.catalog import Resolved
+from .services.swipe.content import Category, Detail, Facets, Home, Page
+from .services.swipe.feed import (
+    BrowseRequest,
+    FeedPage,
+    FeedRequest,
+    FilterRequest,
+    ItemRequest,
+    ResolveRequest,
+    SourceId,
+    Sources,
+    SuggestRequest,
+)
 from .services.tvbox_http import TvBoxError
 
 if TYPE_CHECKING:
@@ -57,6 +68,28 @@ def build_swipe_router(runtime: Callable[[Request], "Runtime"], *, mobile: bool)
     async def categories(site: SourceId, request: Request) -> list[Category]:
         rt = runtime(request)
         return await _run(request, rt.swipe.categories(request.app.state.swipe_http, rt.tvbox, site))
+
+    @router.post("/home", response_model=Home)
+    async def home(params: BrowseRequest, request: Request) -> Home | Page:
+        return await _run(request, runtime(request).swipe.browse(params, prefix, articles=False))
+
+    @router.post("/articles", response_model=Page)
+    async def articles(params: BrowseRequest, request: Request) -> Home | Page:
+        return await _run(request, runtime(request).swipe.browse(params, prefix, articles=True))
+
+    @router.post("/filters")
+    async def filters(params: FilterRequest, request: Request) -> Facets:
+        return await _run(request, runtime(request).swipe.plugins.filters(params.key, params.category))
+
+    @router.post("/suggest")
+    async def suggest(params: SuggestRequest, request: Request) -> list[str]:
+        return await _run(request, runtime(request).swipe.plugins.suggest(params.key, params.query.strip()))
+
+    @router.post("/detail")
+    async def detail(params: ItemRequest, request: Request, response: Response) -> Detail:
+        response.headers["Cache-Control"] = "private, no-store"
+        rt = runtime(request)
+        return await _run(request, rt.swipe.detail(request.app.state.swipe_http, rt.tvbox, params, prefix))
 
     @router.post("/feed")
     async def page(params: FeedRequest, request: Request, response: Response) -> FeedPage:

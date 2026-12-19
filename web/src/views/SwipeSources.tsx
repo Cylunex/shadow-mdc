@@ -3,7 +3,10 @@ import { api } from "../api";
 import { Icon } from "../components/Icon";
 import pluginUrl from "../plugins/mdc-swipe.js?url";
 
-export type SwipeFilter = { sites: string[]; query: string; category?: string };
+export type SwipeFilter = {
+  sites: string[]; query: string; category?: string; section?: string;
+  sort?: string; filters?: Record<string, string[]>;
+};
 type Directory = Awaited<ReturnType<typeof api.swipeSites>>;
 const groups = [["hpp", "HGhub 插件"], ["tube", "刷流站点"], ["tvbox", "影视仓"]] as const;
 const savedKey = "shadow-mdc:swipe:sources";
@@ -58,8 +61,10 @@ export function SwipeSources({ value, onApply, onClose }: {
     const controller = new AbortController();
     void api.swipeCategories(categorySite, controller.signal).then(rows => {
       if (controller.signal.aborted) return;
-      setCategories(rows);
-      setCategory(prev => rows.some(row => row.id === prev) ? prev : undefined);
+      setCategories(rows.flatMap(row => [row, ...(row.children ?? []).map(child => ({
+        id: child.id, label: `${row.label} / ${child.label}`,
+      }))]));
+      setCategory(prev => rows.some(row => row.id === prev || row.children?.some(c => c.id === prev)) ? prev : undefined);
     }).catch(() => {
       if (controller.signal.aborted) return;
       setCategoryError(true);

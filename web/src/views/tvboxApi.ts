@@ -6,7 +6,7 @@ export type TvBoxSite = {
 };
 export type TvBoxCard = {
   site_id: string; id: string; title: string; image: boolean; overview: string;
-  year?: string; remarks?: string;
+  year?: string; remarks?: string; actors?: string; director?: string; tags?: string;
 };
 export type TvBoxEpisode = { id: string; title: string; line: string };
 export type TvBoxDetail = TvBoxCard & { episodes: TvBoxEpisode[] };

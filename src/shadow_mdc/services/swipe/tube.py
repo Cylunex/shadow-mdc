@@ -15,7 +15,8 @@ from starlette.background import BackgroundTask
 from ..playback import type_name_banned
 from ..tvbox_http import TvBoxError
 from ..tvbox_stream import HLS, BrowserStreams
-from .catalog import Card, Category, Episode, Page, PlayRequest, Quality, Resolved, Site
+from .catalog import PlayRequest, Quality, Resolved, Site
+from .content import Card, Category, Detail, Episode, Page, Person
 from .host import PageParams
 
 
@@ -38,6 +39,33 @@ class TubeItem(BaseModel):
     cover: str | None = Field(default=None, max_length=8192)
     duration: str | None = None
     views: str | None = None
+    author: object = None
+    tags: object = None
+    actors: object = None
+    description: object = None
+
+    def card(self, site: str, key: str, prefix: str) -> Card:
+        labels = self.tags if isinstance(self.tags, list) else []
+        names = self.actors if isinstance(self.actors, list) else []
+        people = [
+            Person(name=x[:100], role="演员")
+            for x in names[:30]
+            if isinstance(x, str) and x.strip() and not type_name_banned(x)
+        ]
+        if isinstance(self.author, str) and self.author.strip() and not type_name_banned(self.author):
+            people.append(Person(name=self.author[:100], role="作者"))
+        return Card(
+            id=self.id,
+            site="tube:" + site,
+            title=self.title or self.id,
+            ticket=key,
+            cover=f"{prefix}/poster/{key}" if self.cover else None,
+            duration=self.duration,
+            views=self.views,
+            description=self.description[:5000] if isinstance(self.description, str) else "",
+            tags=[x[:100] for x in labels[:40] if isinstance(x, str) and x and not type_name_banned(x)],
+            people=people,
+        )
 
 
 class Tube:
@@ -107,19 +135,17 @@ class Tube:
             self.cards[key] = site, item
             if len(self.cards) > 4096:
                 self.cards.popitem(last=False)
-            result.append(
-                Card(
-                    id=item.id,
-                    title=item.title or item.id,
-                    ticket=key,
-                    cover=f"{prefix}/poster/{key}" if item.cover else None,
-                    duration=item.duration,
-                    views=item.views,
-                )
-            )
+            result.append(item.card(site, key, prefix))
         cursor = payload.nextCursor
         more = cursor is not None and payload.hasMore
         return Page(items=result, nextCursor=json.dumps(cursor) if more else None)
+
+    async def detail(self, client: httpx.AsyncClient, site: str, key: str, prefix: str) -> Detail:
+        owner, item = self.cards[key]
+        if owner != site or not any(entry.id == site for entry in await self.sites(client)):
+            raise LookupError
+        card = item.card(site, key, prefix)
+        return Detail(**card.model_dump(), episodes=[Episode(id="main", title="正片")])
 
     async def poster(self, client: httpx.AsyncClient, key: str) -> Response:
         _, card = self.cards[key]

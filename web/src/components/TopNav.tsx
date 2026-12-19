@@ -7,7 +7,7 @@ export type AppView = "actors" | "actor-detail" | "works" | "work-detail" | "cat
 
 const ITEMS = [
   { id: "works", label: "影片" }, { id: "actors", label: "演员" }, { id: "categories", label: "分类" },
-  { id: "rankings", label: "榜单" }, { id: "swipe", label: "刷流" }, { id: "tvbox", label: "TVBox" },
+  { id: "rankings", label: "榜单" }, { id: "swipe", label: "刷流" }, { id: "tvbox", label: "影视仓" },
   { id: "subscriptions", label: "订阅" }, { id: "tasks", label: "任务" }, { id: "settings", label: "设置" },
 ] satisfies { id: AppView & IconName; label: string }[];
 

@@ -164,6 +164,22 @@ export type WorkUpdate = {
   field_locks?: string[];
 };
 
+const option = z.object({ id: z.string(), label: z.string() });
+const facets = z.object({
+  filters: z.array(option.extend({ options: z.array(option), multiple: z.boolean().optional() })).optional(),
+  sorts: z.array(option).optional(),
+});
+const subcategory = option.extend(facets.shape);
+const channelCard = z.object({
+  site: z.string().min(1), siteName: z.string().optional(), ticket: z.string().min(1),
+  id: z.union([z.string().min(1), z.number()]), title: z.string().optional(),
+  duration: z.union([z.number(), z.string()]).nullish(), views: z.string().nullish(), cover: z.string().nullish(),
+  kind: z.enum(["video", "article"]).optional(), description: z.string().optional(), badge: z.string().optional(),
+  people: z.array(z.object({ name: z.string(), role: z.string() })).optional(), tags: z.array(z.string()).optional(),
+  author: z.object({ id: z.string(), name: z.string() }).nullish(), publishedAt: z.number().nullish(),
+  year: z.number().nullish(), score: z.number().nullish(), type: z.string().optional(),
+});
+export type ChannelCard = z.infer<typeof channelCard>;
 const swipeEpisode = z.object({
   id: z.string(), title: z.string(), playlistId: z.string().nullish(), line: z.string().nullish(),
 });
@@ -731,14 +747,32 @@ export const api = {
     ),
   workPlayerUrl: (workId: string) => appUrl(`/api/works/${workId}/player`) ?? `/api/works/${workId}/player`,
 
+  swipeHome: (site: string, cursor: string | null, signal: AbortSignal) => request(z.object({
+    items: z.array(z.object({
+      id: z.string(), title: z.string(), layout: z.enum(["banner", "row", "grid", "list"]),
+      more: z.boolean(), imageAspect: z.string(), items: z.array(channelCard),
+    })), nextCursor: z.string().nullish(),
+  }), "/api/swipe/v1/home", { method: "POST", body: JSON.stringify({ site, cursor }), signal }),
+  swipeArticles: (site: string, cursor: string | null, signal: AbortSignal) => request(z.object({
+    items: z.array(channelCard), nextCursor: z.string().nullish(),
+  }), "/api/swipe/v1/articles", { method: "POST", body: JSON.stringify({ site, cursor }), signal }),
+  swipeFilters: (site: string, category: string | undefined, signal: AbortSignal) =>
+    request(facets, "/api/swipe/v1/filters", { method: "POST", body: JSON.stringify({ site, category }), signal }),
+  swipeSuggest: (site: string, query: string, signal: AbortSignal) =>
+    request(z.array(z.string()), "/api/swipe/v1/suggest", {
+      method: "POST", body: JSON.stringify({ site, query }), signal,
+    }),
+  swipeDetail: ({ site, ticket }: ChannelCard, signal: AbortSignal) => request(channelCard.extend({
+    episodes: z.array(swipeEpisode), related: z.array(channelCard), linked: channelCard.nullish(),
+    blocks: z.array(z.object({
+      kind: z.enum(["text", "heading", "image", "quote"]), text: z.string(), image: z.string().nullish(),
+    })),
+  }), "/api/swipe/v1/detail", { method: "POST", body: JSON.stringify({ site, ticket }), signal }),
   swipeFeed: (params: {
     sites?: string[]; category?: string; query?: string; cursor?: string | null; limit?: number;
+    filters?: Record<string, string[]>; sort?: string; section?: string;
   }, signal?: AbortSignal) => request(z.object({
-    items: z.array(z.object({
-      site: z.string().min(1), siteName: z.string().optional(), ticket: z.string().min(1),
-      id: z.union([z.string().min(1), z.number()]), title: z.string().optional(),
-      duration: z.union([z.number(), z.string()]).nullish(), views: z.string().nullish(), cover: z.string().nullish(),
-    })), nextCursor: z.string().nullish(),
+    items: z.array(channelCard), nextCursor: z.string().nullish(),
     hasMore: z.boolean().optional(), failures: z.array(z.string()).optional(),
   }), "/api/swipe/v1/feed", { method: "POST", body: JSON.stringify(params), signal }),
   swipeSites: (signal?: AbortSignal) => request(z.object({
@@ -749,7 +783,7 @@ export const api = {
     unavailable: z.number(),
   }), "/api/swipe/v1/sites", { signal }),
   swipeCategories: (site: string, signal: AbortSignal) => request(
-    z.array(z.object({ id: z.string(), label: z.string() })),
+    z.array(subcategory.extend({ children: z.array(subcategory).optional() })),
     `/api/swipe/v1/categories?site=${encodeURIComponent(site)}`, { signal },
   ),
   swipeResolve: (params: {

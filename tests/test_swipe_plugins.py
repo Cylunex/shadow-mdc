@@ -88,7 +88,7 @@ def test_plugin_example_through_browser_proxy(
     monkeypatch.setattr(host, "open_remote", upstream)
     monkeypatch.setattr(tvbox_stream, "open_remote", upstream)
     directory = mdc.get(BASE + "/sites").json()
-    assert directory["sites"][0]["capabilities"] == ["feed", "catalog", "search"]
+    assert directory["sites"][0]["capabilities"] == ["feed", "home", "catalog", "search", "sections"]
     assert not calls
     assert mdc.get(path + "/categories?site=hpp:sample.cms").json()[1]["id"] == "2"
     page = mdc.post(path + "/feed", json={"sites": ["hpp:sample.cms"], "category": "2"}).json()
@@ -308,6 +308,8 @@ def test_mixed_mobile_swipe_tracks_each_source_and_relays_only_issued_resources(
     assert [c["id"] for c in page_three["items"]] == ["2"]
     assert not page_three["hasMore"]
     play = {"ticket": page["items"][0]["ticket"], "site": "tube:fixture", "reason": "refresh"}
+    detail = mdc.post(mobile + "/detail", headers=auth, json=play).raise_for_status()
+    assert detail.json()["episodes"][0]["id"] == "main" and "pageUrl" not in detail.text
     response = mdc.post(mobile + "/resolve", headers=auth, json=play)
     assert "example.com" not in response.text and len(response.json()["qualities"]) == 1
     href = response.json()["qualities"][0]["url"]
@@ -346,3 +348,73 @@ def test_all_tube_sources_rotate_before_large_pages_are_drained(
             seen.add(key)
     assert {site for site, _ in seen} == {f"tube:{name}" for name in names}
     assert len(calls) == len(names)
+
+
+def test_channel_home_catalog_search_and_detail(tmp_path: Path, mdc: TestClient) -> None:
+    source = (Path(__file__).parent / "fixtures/swipe/sections.js").read_text()
+    install(tmp_path, studio=source)
+    site = "hpp:studio"
+    request = {"site": site}
+    caps = mdc.get(BASE + "/sites").json()["sites"][0]["capabilities"]
+    assert {"home", "sections", "filters", "articles", "searchFilters", "suggest", "trending"} <= set(caps)
+    home = mdc.post(BASE + "/home", json=request).raise_for_status().json()
+    hero, row = home["items"]
+    assert hero["layout"] == "banner" and hero["imageAspect"] == "landscape"
+    assert row["more"] and row["title"] == "热门榜单"
+    assert home["nextCursor"] and home["nextCursor"] != "second"
+    nxt = {**request, "cursor": home["nextCursor"]}
+    assert mdc.post(BASE + "/articles", json=nxt).status_code == 404
+    assert mdc.post(BASE + "/home", json=nxt).json()["items"][0]["id"] == "archive"
+    assert mdc.post(BASE + "/home", json={"site": "tube:studio"}).status_code == 422
+    more = {"sites": [site], "section": "chart"}
+    assert mdc.post(BASE + "/feed", json=more).json()["items"][0]["id"] == "c"
+    assert mdc.post(BASE + "/feed", json={**more, "query": "a"}).status_code == 422
+    categories = mdc.get(BASE + "/categories", params=request).json()
+    assert categories[1]["children"][0]["label"] == "林雪"
+    assert categories[2]["children"][0]["label"] == "旅行"
+    params = {**request, "category": "short"}
+    assert mdc.post(BASE + "/filters", json=params).json()["filters"][0]["multiple"]
+    selected = {"sites": [site], "category": "short", "filters": {"place": ["hill", "coast"]}, "sort": "year"}
+    picked = mdc.post(BASE + "/feed", json=selected).raise_for_status().json()["items"]
+    assert picked[0]["title"] == "short/hill+coast/year"
+    assert mdc.post(BASE + "/feed", json={**selected, "sort": "none"}).is_error
+    assert mdc.post(BASE + "/feed", json={**selected, "sites": []}).status_code == 422
+    assert mdc.post(BASE + "/suggest", json=request).json() == ["沿海", "群山"]
+    assert mdc.post(BASE + "/suggest", json={**request, "query": "沿海"}).json() == ["沿海公路"]
+    query = {"query": "海", "sites": [site], "filters": {"place": ["hill"]}}
+    assert mdc.post(BASE + "/feed", json=query).json()["items"][0]["title"] == "海hill"
+    card = {**request, "ticket": hero["items"][0]["ticket"]}
+    entry = mdc.post(BASE + "/resolve", json=card).raise_for_status().json()["chosen"]
+    refreshed = mdc.post(BASE + "/resolve", json={**card, "selection": entry, "reason": "refresh"})
+    assert refreshed.raise_for_status().json()["qualities"][0]["label"] == "one"
+    data = mdc.post(BASE + "/detail", json=card).raise_for_status().json()
+    assert data["people"][0]["name"] == "林雪" and "旅行" in data["tags"] and data["score"] == 8.4
+    assert len(data["episodes"]) == 2 and len(data["related"]) == 2
+    play = {**card, "selection": {"id": "two", "playlistId": "main"}}
+    assert mdc.post(BASE + "/resolve", json=play).json()["qualities"][0]["label"] == "two"
+
+
+def test_mobile_article_blocks_media_and_revocation(mdc: TestClient, tmp_path: Path) -> None:
+    source = (Path(__file__).parent / "fixtures/swipe/sections.js").read_text()
+    install(tmp_path, studio=source)
+    app.state.runtime.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_MOBILE_TOKEN"))
+    auth = {"Authorization": "Bearer REPLACE_MOBILE_TOKEN"}
+    path = "/api/media/v1/swipe"
+    request = {"site": "hpp:studio"}
+    page = mdc.post(path + "/articles", headers=auth, json=request).raise_for_status().json()
+    note = page["items"][0]
+    assert note["kind"] == "article" and note["author"]["name"] == "小溪"
+    card = {**request, "ticket": note["ticket"]}
+    assert mdc.post(path + "/detail", json=card).status_code == 401
+    response = mdc.post(path + "/detail", headers=auth, json=card).raise_for_status()
+    assert all(value not in response.text for value in ("example.com", "bad()", "onclick", "contentHtml"))
+    data = response.json()
+    assert [b["kind"] for b in data["blocks"]] == ["heading", "text", "image", "quote"]
+    assert data["blocks"][1]["text"] == "遇见大海"
+    assert mdc.get(data["blocks"][2]["image"]).status_code == 401
+    linked = {**request, "ticket": data["linked"]["ticket"]}
+    assert mdc.post(path + "/detail", headers=auth, json=linked).json()["title"] == "沿海公路"
+    quality = mdc.post(path + "/resolve", headers=auth, json=card).json()["qualities"][0]
+    assert quality["url"].startswith(path + "/plugins/stream/")
+    install(tmp_path)
+    assert mdc.post(path + "/detail", headers=auth, json=card).status_code == 404

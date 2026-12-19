@@ -44,13 +44,35 @@ async function run() {
   if (has("home", "getSections")) capabilities.push("home");
   if (has("catalog", "getCategories") && has("catalog", "list")) capabilities.push("catalog");
   if (has("search", "search")) capabilities.push("search");
-  if (!has("media", "resolvePlayback") || !capabilities.length) throw new Error("capabilities");
+  if (has("articles", "list") && has("articles", "getDetail")) capabilities.push("articles");
+  if (!capabilities.length || (!has("media", "resolvePlayback") && capabilities.some(c => c !== "articles"))) {
+    throw new Error("capabilities");
+  }
+  if (has("home", "listSection")) capabilities.push("sections");
+  if (has("catalog", "getFilters")) capabilities.push("filters");
+  if (has("search", "getFilters")) capabilities.push("searchFilters");
+  if (has("search", "suggest")) capabilities.push("suggest");
+  if (has("search", "trending")) capabilities.push("trending");
   const ctx = { signal: { aborted: false } };
   if (action === "describe") return { id, name: meta.name, version: meta.version, capabilities };
   if (action === "categories") return { items: await plugin.catalog.getCategories({}, ctx) };
+  if (action === "filters") {
+    if (!params.categoryId) return { filters: await plugin.search.getFilters({}, ctx) };
+    return plugin.catalog.getFilters({ categoryId: params.categoryId }, ctx);
+  }
+  if (action === "suggest") {
+    const items = params.query ? await plugin.search.suggest({ query: params.query }, ctx)
+      : await plugin.search.trending({}, ctx);
+    return { items };
+  }
+  const paging = { limit: 24 };
+  if (params.cursor != null) paging.cursor = params.cursor;
+  if (action === "home") return plugin.home.getSections(paging, ctx);
+  if (action === "articles") return plugin.articles.list(paging, ctx);
   if (action === "list") {
-    const paging = { limit: 24 };
-    if (params.cursor != null) paging.cursor = params.cursor;
+    if (Object.keys(params.filters).length) paging.filters = params.filters;
+    if (params.sort) paging.sort = params.sort;
+    if (params.sectionId) return plugin.home.listSection({ ...paging, sectionId: params.sectionId }, ctx);
     if (params.query) return plugin.search.search({ ...paging, query: params.query }, ctx);
     if (params.categoryId) return plugin.catalog.list({ ...paging, categoryId: params.categoryId }, ctx);
     if (capabilities.includes("feed")) return plugin.feed.list(paging, ctx);
@@ -60,15 +82,29 @@ async function run() {
     }
     throw new Error("missing selection");
   }
-  if (action !== "resolve") throw new Error("method");
-  const { mediaId, entryEpisodeId, reason, selection } = params;
+  const { mediaId, entryEpisodeId, reason, selection, article } = params;
+  function streamsOf(result) {
+    return (result.streams || []).filter(s => s?.url && (s.kind ?? "media") === "media"
+      && !s.transforms && ["hls", "progressive"].includes(s.format))
+      .map(s => ({ ...s, headers: { ...meta.defaultHeaders, ...s.headers } }));
+  }
   const episodes = [];
-  if (entryEpisodeId) {
+  let detail;
+  if (article) {
+    detail = await plugin.articles.getDetail({ id: mediaId }, ctx);
+    if (detail.id !== mediaId) throw new Error("article");
+    const streams = streamsOf(detail);
+    if (streams.length) episodes.push({ id: "inline", title: "文内视频" });
+    if (action === "detail") return { ...detail, episodes, streams: undefined };
+    return { episodes, chosen: episodes[0], streams };
+  }
+  if (entryEpisodeId && (!has("media", "getDetail") ||
+      (action === "resolve" && (!selection || (selection.id === entryEpisodeId && !selection.playlistId))))) {
     episodes.push({ id: entryEpisodeId, title: "正片" });
   } else {
-    const detail = await plugin.media.getDetail({ id: mediaId }, ctx);
+    detail = await plugin.media.getDetail({ id: mediaId }, ctx);
     if (detail.id !== mediaId) throw new Error("detail");
-    for (const line of detail.playlists) {
+    for (const line of detail.playlists || []) {
       if (line?.kind === "extra" || !line?.id || !Array.isArray(line.episodes)) continue;
       for (const ep of line.episodes) {
         if (!ep?.id || ep.locked) continue;
@@ -78,16 +114,19 @@ async function run() {
       }
       if (episodes.length >= 500) break;
     }
+    if (entryEpisodeId && !episodes.some(ep => ep.id === entryEpisodeId)) {
+      episodes.unshift({ id: entryEpisodeId, title: "正片" });
+    }
   }
+  if (action === "detail") return { ...detail, id: mediaId, playlists: undefined, episodes };
+  if (action !== "resolve") throw new Error("method");
   const chosen = selection ? episodes.find(ep =>
     ep.id === selection.id && (ep.playlistId ?? null) === selection.playlistId) : episodes[0];
   if (!chosen) throw new Error("no episode");
   const result = await plugin.media.resolvePlayback({
     mediaId, episodeId: chosen.id, playlistId: chosen.playlistId, reason, codecs: ["h264"],
   }, ctx);
-  const streams = result.streams.filter(s => s?.url && (s.kind ?? "media") === "media"
-    && !s.transforms && ["hls", "progressive"].includes(s.format))
-    .map(s => ({ ...s, headers: { ...meta.defaultHeaders, ...s.headers } }));
+  const streams = streamsOf(result);
   return { episodes, chosen, streams, expiresAt: result.expiresAt };
 }
 

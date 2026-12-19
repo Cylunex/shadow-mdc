@@ -19,15 +19,28 @@ export default function (hg) {
     return row?.vod_id != null && categories.some(c => c.id === String(row.type_id));
   }
 
+  function describe(row) {
+    const split = value => String(value || "").split(/[,，、/|]/).map(s => s.trim()).filter(Boolean);
+    const year = Number(row.vod_year);
+    return {
+      id: String(row.vod_id), title: row.vod_name, cover: row.vod_pic,
+      tags: [...new Set([row.type_name, ...split(row.vod_class), ...split(row.vod_tag)].filter(Boolean))].slice(0, 20),
+      people: [
+        ...split(row.vod_actor).map(name => ({ name, role: "演员" })),
+        ...split(row.vod_director).map(name => ({ name, role: "导演" })),
+      ].slice(0, 50),
+      ...(Number.isInteger(year) && year > 0 && year < 10000 ? { year } : {}),
+      description: String(row.vod_content || "").replace(/<[^>]*>/g, "").trim().slice(0, 5000),
+    };
+  }
+
   async function list({ cursor, categoryId, query }) {
     const page = Number(cursor || 1);
     if (!Number.isInteger(page) || page < 1 || page > 500) throw new hg.PluginError("INVALID_INPUT");
     if (categoryId && !categories.some(c => c.id === categoryId)) throw new hg.PluginError("INVALID_INPUT");
     const payload = await request({ pg: page, t: categoryId, wd: query });
     return {
-      items: payload.list.filter(allowed).map(row => ({
-        id: String(row.vod_id), title: row.vod_name, cover: row.vod_pic, tags: [row.type_name || ""],
-      })),
+      items: payload.list.filter(allowed).map(describe),
       next: page < Math.min(Number(payload.pagecount), 500) ? String(page + 1) : null,
     };
   }
@@ -49,15 +62,25 @@ export default function (hg) {
         return [{ id: String(j + 1), title, index: j + 1, url }];
       }),
     }));
-    loaded = { id, playlists };
+    loaded = { id, playlists, card: describe(row) };
     return playlists;
   }
   return {
+    home: {
+      async getSections() {
+        const page = await list({});
+        return { items: [{ id: "new", title: "最近更新", layout: "row", more: true, items: page.items }] };
+      },
+      listSection: list,
+    },
     feed: { list },
     catalog: { getCategories: () => categories, list },
     search: { search: list },
     media: {
-      async getDetail({ id }) { return { id, playlists: await tracks(id) }; },
+      async getDetail({ id }) {
+        const playlists = await tracks(id);
+        return { ...loaded.card, playlists };
+      },
       async resolvePlayback({ mediaId, playlistId, episodeId }) {
         const group = (await tracks(mediaId)).find(line => line.id === playlistId);
         const episode = group?.episodes.find(ep => ep.id === episodeId);

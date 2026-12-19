@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { appUrl } from "../api";
-import { InAppPlayer, type PlayerSource } from "../components/InAppPlayer";
+import type { PlayerSource } from "../components/InAppPlayer";
+import { TvBoxPlayer } from "./TvBoxPlayer";
+import { TvBoxChannels, TvBoxSwipe, type StationStart } from "./TvBoxChannels";
+import type { SwipeFilter } from "./SwipeSources";
 import { TvBoxManage } from "./TvBoxManage";
 import {
   tvboxCardKey, tvboxItemPath, tvboxRequest,
@@ -52,8 +55,9 @@ function FilmGrid({ cards, onSelect, subtitle }: {
   </ul>;
 }
 
-function TvBoxWatch({ card, history, favorite, onFavorite, onBack, onPlay }: {
+function TvBoxWatch({ card, history, favorite, onFavorite, onBack, onPlay, onTerm }: {
   card: TvBoxCard; history?: History; favorite: boolean;
+  onTerm: (term: string) => void;
   onFavorite: () => void; onBack: () => void; onPlay: (episode: TvBoxEpisode) => void;
 }) {
   const path = tvboxItemPath(card);
@@ -61,21 +65,6 @@ function TvBoxWatch({ card, history, favorite, onFavorite, onBack, onPlay }: {
     queryKey: ["tvbox", "detail", path],
     queryFn: ({ signal }) => tvboxRequest<TvBoxDetail>(path, "GET", undefined, signal),
   });
-  const [line, setLine] = useState<string>();
-  const [playing, setPlaying] = useState<{ episode: TvBoxEpisode; source: PlayerSource }>();
-  const [autoNext, setAutoNext] = useState(true);
-  const [error, setError] = useState("");
-  const [pending, setPending] = useState<string>();
-  const controller = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => controller.current?.abort(), []);
-  const episodes = detail.data?.episodes ?? [];
-  const lines = [...new Set(episodes.map((episode) => episode.line))];
-  const saved = episodes.find((episode) => episode.id === history?.episode.id);
-  const chosenLine = line ?? saved?.line ?? lines[0] ?? "";
-  const selected = episodes.filter((episode) => episode.line === chosenLine);
-  const queue = playing ? episodes.filter((episode) => episode.line === playing.episode.line) : [];
-  const index = queue.findIndex((episode) => episode.id === playing?.episode.id);
-
   async function resolve(episode: TvBoxEpisode, signal?: AbortSignal): Promise<PlayerSource> {
     const stream = await tvboxRequest<{ url: string; mime_type: string }>(
       path + "/watch", "POST", { episode_id: episode.id }, signal,
@@ -86,76 +75,25 @@ function TvBoxWatch({ card, history, favorite, onFavorite, onBack, onPlay }: {
     };
   }
 
-  async function play(episode: TvBoxEpisode | undefined) {
-    if (!episode) return;
-    controller.current?.abort();
-    const request = new AbortController();
-    controller.current = request;
-    setPending(episode.id);
-    setError("");
-    setLine(episode.line);
-    try {
-      const source = await resolve(episode, request.signal);
-      if (!request.signal.aborted) setPlaying({ episode, source });
-    } catch (problem) {
-      if (!request.signal.aborted) setError(problem instanceof Error ? problem.message : "线路暂时无法播放");
-    } finally {
-      if (!request.signal.aborted) setPending(undefined);
-    }
-  }
-
-  return <section className="tvbox-detail">
-    <div className="tvbox-actions"><button type="button" className="ghost" onClick={onBack}>‹ 返回目录</button>
-      <button type="button" className="ghost" aria-pressed={favorite} onClick={onFavorite}>
-        {favorite ? "取消收藏" : "收藏"}</button></div>
-    <header><h1>{detail.data?.title || card.title}</h1>
-      <p className="muted">{[card.year, card.remarks].filter(Boolean).join(" · ")}</p></header>
-    <div className="tvbox-watch-layout">
-      <div className="tvbox-watch-main">
-        {playing ? <div className="tvbox-screen">
-          <InAppPlayer title={`${card.title} · ${playing.episode.title}`}
-            playbackKey={`tvbox:${tvboxCardKey(card)}`} sources={[playing.source]}
-            onClose={() => { controller.current?.abort(); setPending(undefined); setPlaying(undefined); }}
-            onRefreshSource={(_, signal) => resolve(playing.episode, signal)}
-            onPlaybackStarted={() => onPlay(playing.episode)}
-            onEnded={() => { if (autoNext && queue[index + 1]) void play(queue[index + 1]); }} />
-        </div> : <div className="tvbox-feature">
-          <Poster card={card} />
-          <div><h2>{card.title}</h2>
-            {detail.isPending && <p role="status">正在读取分集…</p>}
-            {selected.length > 0 && <button onClick={() => void play(saved?.line === chosenLine ? saved : selected[0])}
-              disabled={Boolean(pending)}>{saved?.line === chosenLine ? "继续播放" : "立即播放"}</button>}
-            {detail.data && episodes.length === 0 && <p>暂无可用线路</p>}</div>
-        </div>}
-        {detail.error && <p role="alert" className="tvbox-error">{detail.error.message} <button className="ghost"
-          disabled={detail.isFetching} onClick={() => void detail.refetch()}>重试分集</button></p>}
-        {error && <p role="alert" className="tvbox-error">{error}</p>}
-        {detail.data?.overview && <p className="tvbox-overview">{detail.data.overview}</p>}
-      </div>
-      {lines.length > 0 && <aside className="tvbox-surface tvbox-episodes">
-        <h2>线路与分集</h2>
-        <label>播放线路<select value={chosenLine} onChange={(event) => {
-          const next = event.target.value;
-          setLine(next);
-          if (playing) {
-            const matches = episodes.filter((ep) => ep.line === next && ep.title === playing.episode.title);
-            if (matches.length === 1) void play(matches[0]);
-          }
-        }}>{lines.map((name) => <option key={name} value={name}>{name || "默认线路"}</option>)}</select></label>
-        <div className="tvbox-episode-list">{selected.map((episode) => <button key={episode.id}
-          type="button" className="ghost" aria-current={episode.id === playing?.episode.id ? "true" : undefined}
-          onClick={() => void play(episode)}>{episode.id === pending ? "加载中…" : episode.title}</button>)}</div>
-        {playing && <div className="tvbox-actions">
-          <button className="ghost" disabled={index < 1} onClick={() => void play(queue[index - 1])}>上一集</button>
-          <button className="ghost" disabled={!queue[index + 1]} onClick={() => void play(queue[index + 1])}>下一集</button>
-          <label><input type="checkbox" checked={autoNext} onChange={(event) => setAutoNext(event.target.checked)} /> 连播</label>
-        </div>}
-      </aside>}
-    </div>
-  </section>;
+  return <TvBoxPlayer title={detail.data?.title || card.title}
+    subtitle={[card.year, card.remarks].filter(Boolean).join(" · ")} poster={<Poster card={card} />}
+    playbackKey={`tvbox:${tvboxCardKey(card)}`} episodes={detail.data?.episodes ?? []}
+    savedId={history?.episode.id} loading={detail.isFetching} problem={detail.error}
+    retry={() => void detail.refetch()} resolve={async (episode, signal) => [await resolve(episode, signal)]}
+    favorite={favorite} onFavorite={onFavorite} onBack={onBack} onPlay={onPlay}>
+    {([["演员", detail.data?.actors], ["导演", detail.data?.director], ["标签", detail.data?.tags]] as const)
+      .map(([label, value]) => value && <div className="tvbox-categories station-terms" key={label}>
+        <strong>{label}</strong>
+        {[...new Set(value.split(/[,，、/|;；]/).map(word => word.trim()).filter(Boolean))].slice(0, 32)
+          .map(term => <button className="ghost" key={term} onClick={() => onTerm(term)}>{term}</button>)}
+      </div>)}
+    {detail.data?.overview && <p className="tvbox-overview">{detail.data.overview}</p>}
+  </TvBoxPlayer>;
 }
 
-export function TvBoxView() {
+export function TvBoxView({ start }: { start?: StationStart } = {}) {
+  const [channels, setChannels] = useState(Boolean(start));
+  const [swipe, setSwipe] = useState<SwipeFilter>();
   const cache = useQueryClient();
   const [url, setUrl] = useState("");
   const [file, setFile] = useState<File>();
@@ -195,17 +133,17 @@ export function TvBoxView() {
   const groupRow = groups.data?.find((row) => row.id === group);
   const available = groupRow ? groupRow.site_ids.flatMap((id) => active.filter((site) => site.id === id)) : active;
   const effectiveSite = available.some((site) => site.id === siteId) ? siteId : available[0]?.id ?? "";
-  const showManagement = management || (sites.isSuccess && !active.length);
+  const showManagement = management || (!channels && sites.isSuccess && !active.length);
   const categories = useQuery({
     queryKey: ["tvbox", "categories", effectiveSite],
     queryFn: async ({ signal }) => (await tvboxRequest<{ items: { id: string; name: string }[] }>(
       `/sites/${effectiveSite}/categories`, "GET", undefined, signal,
     )).items,
-    enabled: Boolean(effectiveSite) && !query && shelf === "browse" && !card,
+    enabled: !channels && Boolean(effectiveSite) && !query && shelf === "browse" && !card,
   });
   const items = useQuery({
     queryKey: ["tvbox", "items", effectiveSite, category, query, group, page],
-    enabled: Boolean(effectiveSite) && shelf === "browse" && !card,
+    enabled: !channels && Boolean(effectiveSite) && shelf === "browse" && !card,
     queryFn: ({ signal }) => {
       const params = new URLSearchParams({ page: String(page) });
       if (query) {
@@ -257,14 +195,20 @@ export function TvBoxView() {
     <TvBoxWatch key={tvboxCardKey(card)} card={card}
       favorite={favorites.some((entry) => tvboxCardKey(entry) === tvboxCardKey(card))}
       history={history.find((entry) => tvboxCardKey(entry.card) === tvboxCardKey(card))}
+      onTerm={term => { setCard(undefined); setShelf("browse"); setInput(term); setQuery(term); setPage(1); }}
       onFavorite={() => toggleFavorite(card)} onPlay={(episode) => record(card, episode)} onBack={() => setCard(undefined)} />
   </div>;
 
   return <section className="tvbox-view">
     <header className="tvbox-header">
       <h1>影视仓</h1>
+      <div className="tvbox-actions">
+        <button className="ghost" aria-pressed={!channels && !management}
+          onClick={() => { setChannels(false); setManagement(false); }}>我的仓库</button>
+        <button className="ghost" aria-pressed={channels && !management}
+          onClick={() => { setChannels(true); setManagement(false); }}>全部站点</button>
       <button type="button" className="ghost" aria-expanded={management}
-        onClick={() => setManagement(!management)}>{management ? "返回观看" : "导入和管理片源"}</button>
+        onClick={() => setManagement(!management)}>{management ? "返回观看" : "导入和管理片源"}</button></div>
     </header>
     {showManagement && <div className="tvbox-surface">
       <h2>导入片源</h2>
@@ -298,7 +242,9 @@ export function TvBoxView() {
       .filter(Boolean).map((problem, index) => <p role="alert" className="tvbox-error" key={index}>{problem?.message}</p>)}
     {management && <TvBoxManage sites={sites.data ?? []} groups={groups.data ?? []} onImport={setJobId} allowHttp={allowHttp} />}
     {sites.isPending && <p role="status">正在读取影视站点…</p>}
-    {active.length > 0 && !management && <>
+    {swipe && <TvBoxSwipe filter={swipe} onExit={() => setSwipe(undefined)} />}
+    {channels && !management && <TvBoxChannels start={start} onSwipe={setSwipe} />}
+    {active.length > 0 && !management && !channels && <>
       <div className="tvbox-toolbar">
         <div className="tvbox-actions" aria-label="影视目录">
           {(["browse", "history", "favorites"] as const).map((value) => <button type="button" className="ghost"
@@ -321,6 +267,10 @@ export function TvBoxView() {
           {!query && available.length > 0 && <label>站点 <select value={effectiveSite} onChange={(event) => {
             setSiteId(event.target.value); setCategory(""); setPage(1);
           }}>{available.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}</select></label>}
+          {effectiveSite && <button type="button" className="ghost" onClick={() => setSwipe({
+            sites: query ? available.map(site => "tvbox:" + site.id) : ["tvbox:" + effectiveSite],
+            query, category: !query && category || undefined,
+          })}>刷这组</button>}
         </div>
         {!query && categories.data && <div className="tvbox-categories" aria-label="影视分类">
           {[{ id: "", name: "最近更新" }, ...categories.data].map((row) => <button className="ghost"

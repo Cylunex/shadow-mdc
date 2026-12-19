@@ -60,6 +60,12 @@ def test_browser_hls_and_range_are_scoped_to_a_resolved_episode(
                 {
                     "vod_id": "1",
                     "vod_name": "演示",
+                    "vod_actor": ["林雪", "刘文"],
+                    "vod_director": "陈平",
+                    "vod_class": "旅行,自然",
+                    "vod_tag": {"unexpected": 1},
+                    "vod_content": "<p>测试简介</p>",
+                    "vod_year": "2025",
                     "type_id": 1,
                     "vod_play_from": "线路一",
                     "vod_play_url": "第1集$https://example.com/media/main|Referer=https%3A%2F%2Fexample.com%2F",
@@ -108,6 +114,10 @@ def test_browser_hls_and_range_are_scoped_to_a_resolved_episode(
     request = {"sites": ["tvbox:example"], "category": "1"}
     card = mdc.post(swipe + "/feed", json=request).raise_for_status().json()["items"][0]
     play = {"site": card["site"], "ticket": card["ticket"]}
+    detail = mdc.post(swipe + "/detail", json=play).raise_for_status().json()
+    assert [p["name"] for p in detail["people"]] == ["林雪", "刘文", "陈平"]
+    assert detail["description"] == "测试简介" and detail["year"] == 2025
+    assert "旅行" in detail["tags"] and detail["episodes"][0]["title"] == "第1集"
     selected = mdc.post(swipe + "/resolve", json=play).raise_for_status().json()
     assert selected["chosen"]["title"] == "第1集"
     assert selected["qualities"][0]["url"].startswith(swipe + "/tvbox/stream/")

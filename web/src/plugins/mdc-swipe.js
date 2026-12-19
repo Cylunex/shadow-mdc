@@ -1,8 +1,8 @@
 // Standalone HPP client. Import this file into HGhub, not into the MDC server.
 export const meta = {
-  id: "shadow.mdc.swipe", name: "MDC 刷流", version: "1.0.0", protocol: 1,
+  id: "shadow.mdc.swipe", name: "MDC 刷流", version: "1.1.0", protocol: 1,
   kind: "source", mature: true, timeouts: { read: 25, playback: 35 },
-  description: "在插件登录页填写自己的 MDC HTTPS 地址和移动端令牌。支持混刷、按站浏览和搜索。",
+  description: "在插件登录页填写自己的 MDC HTTPS 地址和移动端令牌。支持首页、分类筛选、搜索、详情、图文和混刷。",
 };
 
 export default function (hg) {
@@ -25,7 +25,7 @@ export default function (hg) {
     const response = await hg.http.fetch({
       url: account.base + prefix + path, method, headers: headers(account),
       credentials: "omit", redirect: "manual", signal: ctx.signal, timeoutMs: 24000,
-      responseType: "text", ...(body ? { body: { json: body } } : {}),
+      responseType: "text", ...(body ? { body: { json: JSON.parse(JSON.stringify(body)) } } : {}),
     });
     if ([401, 403].includes(response.status)) {
       if (path === "session") fail("AUTH_INVALID", "连接失败，请检查移动端令牌");
@@ -79,79 +79,276 @@ export default function (hg) {
     return { url: account.base + path, headers: headers(account) };
   }
 
-  async function list({ categoryId, cursor, limit, query }, ctx) {
-    const account = await current();
-    const page = await request(account, "feed", ctx, {
-      sites: categoryId ? [categoryId] : [], query: query || "", cursor: cursor ?? null,
-      limit: Math.max(1, Math.min(limit || 12, 48)),
-    });
-    if (!Array.isArray(page?.items)) invalid();
-    const items = [];
-    for (const row of page.items) {
-      if (!row?.id || !row.title || !row.ticket || !row.site) continue;
-      const id = hash(account.base, row.site, row.id);
-      const title = row.title.slice(0, 200);
-      const card = { site: row.site, ticket: row.ticket, title };
-      await hg.storage.set(account.scope + ":" + id, card, { ttlSec: 3600 });
-      items.push({
-        id, title, entryEpisodeId: "start", tags: [row.siteName || row.site],
-        ...(row.cover ? { cover: resource(account, row.cover) } : {}),
-        ...(typeof row.duration === "number" ? { durationSec: row.duration } : {}),
-      });
-    }
-    if (page.items.length && !items.length) invalid();
-    return { items, next: page.nextCursor ?? null };
+  function info(account, row) {
+    const tags = Array.from(new Set([...(row.tags || []), row.siteName || row.site].filter(Boolean)));
+    return {
+      title: (row.title || row.id).slice(0, 200), tags: tags.slice(0, 20),
+      ...(row.cover ? { cover: resource(account, row.cover) } : {}),
+      ...(row.description ? { description: row.description } : {}),
+      ...(row.type ? { type: row.type } : {}),
+      ...(row.author ? { author: row.author } : {}),
+      ...(row.publishedAt ? { publishedAt: row.publishedAt } : {}),
+      ...(row.year ? { year: row.year } : {}),
+      ...(row.score != null ? { score: row.score } : {}),
+      ...(row.badge ? { badge: row.badge.slice(0, 8) } : {}),
+      ...(typeof row.duration === "number" ? { durationSec: row.duration } : {}),
+    };
   }
 
-  async function resolve(id, reason, episode, ctx) {
+  async function items(account, rows, article = false) {
+    if (!Array.isArray(rows)) invalid();
+    const result = [];
+    for (const row of rows) {
+      if (!row?.id || !row.title || !row.ticket || !row.site) continue;
+      const id = article ? hash(account.base, "article", row.site, row.id) : hash(account.base, row.site, row.id);
+      const item = info(account, row);
+      const card = { site: row.site, ticket: row.ticket, title: item.title };
+      await hg.storage.set(account.scope + ":" + id, card, { ttlSec: 3600 });
+      if (article) {
+        result.push({ id, title: item.title, tags: item.tags, summary: item.description || "",
+          ...(item.cover ? { cover: item.cover } : {}), ...(item.author ? { author: item.author } : {}),
+          ...(item.publishedAt ? { publishedAt: item.publishedAt } : {}) });
+      } else result.push({ id, ...item, entryEpisodeId: "start" });
+    }
+    if (rows.length && !result.length) invalid();
+    return result;
+  }
+
+  async function sites(account, ctx) {
+    const data = await request(account, "sites", ctx);
+    if (!Array.isArray(data?.sites)) invalid();
+    return data.sites;
+  }
+
+  async function route(account, params, key) {
+    const id = hash(account.base, key, params.site, params.category || params.section);
+    await hg.storage.set(account.scope + ":route:" + id, params, { ttlSec: 86400 });
+    return id;
+  }
+
+  async function target(account, id) {
+    if (/^(tube|tvbox|hpp):/.test(id)) return { site: id };
+    return await hg.storage.get(account.scope + ":route:" + id) || expired();
+  }
+
+  async function list({ categoryId, sectionId, cursor, limit, query, filters = {}, sort }, ctx) {
+    const account = await current();
+    const selected = categoryId || sectionId ? await target(account, categoryId || sectionId) : {};
+    let site = query ? filters.mdc_site?.[0] : selected.site;
+    let category = selected.category;
+    const active = {};
+    for (const [key, values] of Object.entries(filters)) {
+      if (!values?.length) continue;
+      if (key === "mdc_category" && !category) category = values[0];
+      else if (key === "mdc_site" && query) continue;
+      else if (query) {
+        const field = await target(account, key);
+        if (site && field.site !== site) fail("INVALID_ARGUMENT", "请使用同一站点的筛选项");
+        site = field.site;
+        active[field.filter] = values;
+      } else active[key] = values;
+    }
+    const page = await request(account, "feed", ctx, {
+      sites: site ? [site] : [], query: query || "", cursor: cursor ?? null,
+      category, section: selected.section, sort, filters: active,
+      limit: Math.max(1, Math.min(limit || 12, 48)),
+    });
+    return { items: await items(account, page?.items), next: page.nextCursor ?? null };
+  }
+
+  async function categories(account, site, ctx) {
+    const rows = await request(account, "categories?site=" + encodeURIComponent(site), ctx);
+    return rows.flatMap(root => root.children?.length
+      ? root.children.map(c => ({ ...c, label: root.label + " · " + c.label })) : [root]);
+  }
+
+  const catalog = {
+    async getCategories(_, ctx) {
+      const account = await current();
+      const directory = await sites(account, ctx);
+      const result = [];
+      // Only local HPP sources have a second level with per-category filters.
+      // Never probe each sidecar or TVBox site while opening the directory.
+      for (const site of directory) {
+        const caps = site.capabilities || [];
+        if (!caps.some(c => ["home", "feed", "catalog"].includes(c))) continue;
+        const group = { id: site.id, label: site.name };
+        if (site.kind === "hpp" && caps.includes("catalog")) {
+          const children = [];
+          const rows = await categories(account, site.id, ctx).catch(err => {
+            if (ctx.signal?.aborted || err.code === "AUTH_EXPIRED") throw err;
+            return [];
+          });
+          if (caps.includes("feed") || caps.includes("home")) {
+            children.push({ id: await route(account, { site: site.id }, "all"), label: "推荐" });
+          }
+          for (const row of rows) {
+            const id = await route(account, {
+              site: site.id, category: row.id, dynamic: caps.includes("filters"),
+            }, "category");
+            children.push({ id, label: row.label, filters: row.filters || [], sorts: row.sorts || [] });
+          }
+          if (children.length) group.children = children;
+        }
+        result.push(group);
+      }
+      return result;
+    },
+    async getFilters({ categoryId }, ctx) {
+      const account = await current();
+      const { site, category, dynamic } = await target(account, categoryId);
+      if (dynamic && category) return request(account, "filters", ctx, { site, category });
+      if (category) {
+        const row = (await categories(account, site, ctx)).find(c => c.id === category);
+        return { filters: row?.filters || [], sorts: row?.sorts || [] };
+      }
+      if (site.startsWith("hpp:")) return {};
+      const options = (await categories(account, site, ctx)).map(({ id, label }) => ({ id, label }));
+      return options.length ? { filters: [{ id: "mdc_category", label: "分类", options }] } : {};
+    },
+    list,
+  };
+
+  async function hints(query, ctx) {
+    const account = await current();
+    const found = (await sites(account, ctx)).filter(site =>
+      site.capabilities.includes(query ? "suggest" : "trending")).slice(0, 4);
+    const replies = await Promise.allSettled(found.map(({ id }) =>
+      request(account, "suggest", ctx, { site: id, query })));
+    return [...new Set(replies.flatMap(r => r.status === "fulfilled" ? r.value : []))].slice(0, 16);
+  }
+
+  const search = {
+    search: list,
+    trending: (_, ctx) => hints("", ctx),
+    suggest: ({ query }, ctx) => hints(query, ctx),
+    async getFilters(_, ctx) {
+      const account = await current();
+      const sources = (await sites(account, ctx)).filter(s => s.capabilities.includes("search"));
+      if (!sources.length) return [];
+      const filters = [{ id: "mdc_site", label: "站点", options: sources.map(s => ({ id: s.id, label: s.name })) }];
+      for (const source of sources.filter(s => s.capabilities.includes("searchFilters"))) {
+        const payload = await request(account, "filters", ctx, { site: source.id });
+        for (const field of payload.filters) {
+          const id = await route(account, { site: source.id, filter: field.id }, "filter:" + field.id);
+          filters.push({ ...field, id, label: source.name + " · " + field.label });
+        }
+      }
+      return filters;
+    },
+  };
+
+  // A host cursor carries both the source position and MDC's opaque page handle.
+  async function browse(kind, params, ctx) {
+    const account = await current();
+    const directory = await sites(account, ctx);
+    const sources = directory.filter(s => s.capabilities.includes(kind));
+    if (!sources.length && kind === "home") {
+      const station = directory.find(s => s.capabilities.includes("feed"));
+      if (!station) return { items: [], next: null };
+      const mix = directory.some(s => s.kind !== "tvbox" && s.capabilities.includes("feed"));
+      const id = await route(account, mix ? {} : { site: station.id }, "recommended");
+      const page = await list({ sectionId: id, limit: 12 }, ctx);
+      return { items: [{ id, title: mix ? "混刷推荐" : station.name, layout: "row", items: page.items,
+        more: Boolean(page.next) }], next: null };
+    }
+    const [site, cursor] = params.cursor ? JSON.parse(params.cursor) : [sources[0]?.id, null];
+    if (!site) return { items: [], next: null };
+    const index = sources.findIndex(s => s.id === site);
+    if (index < 0) expired();
+    const page = await request(account, kind, ctx, { site, cursor });
+    if (!Array.isArray(page?.items)) invalid();
+    const nextSite = sources[index + 1]?.id;
+    const next = page.nextCursor ? JSON.stringify([site, page.nextCursor])
+      : nextSite ? JSON.stringify([nextSite, null]) : null;
+    if (kind === "articles") return { items: await items(account, page.items, true), next };
+    const sections = [];
+    for (const row of page.items) {
+      const id = await route(account, { site, section: row.id }, "section");
+      sections.push({
+        id, title: [sources[index].name, row.title].filter(Boolean).join(" · "),
+        layout: row.layout, imageAspect: row.imageAspect, items: await items(account, row.items),
+        more: !!row.more && sources[index].capabilities.includes("sections"),
+      });
+    }
+    return { items: sections, next };
+  }
+
+  async function lookup(id, ctx) {
     const account = await current();
     const key = account.scope + ":" + id;
     const card = await hg.storage.get(key);
     if (!card) expired();
-    const body = { site: card.site, ticket: card.ticket, reason };
-    if (episode && episode !== "start") {
-      const choices = await hg.storage.get(key + ":episodes");
-      const choice = choices?.find(item => item.key === episode);
-      if (!choice) expired();
-      body.selection = choice.selection;
-    }
-    const data = await request(account, "resolve", ctx, body);
-    if (!data?.qualities?.length || !data.episodes?.length) invalid();
+    const data = await request(account, "detail", ctx, { site: card.site, ticket: card.ticket });
+    if (!Array.isArray(data?.episodes)) invalid();
     return { account, key, card, data };
   }
 
+  function playback(account, data) {
+    if (!data?.qualities?.length) invalid();
+    return {
+      streams: data.qualities.slice(0, 16).map(row => ({
+        ...resource(account, row.url), label: row.label,
+        format: /mpegurl/i.test(row.mime_type) ? "hls" : "progressive",
+      })),
+      ...(data.expiresAt ? { expiresAt: data.expiresAt } : {}),
+    };
+  }
+
   return {
-    auth, feed: { list }, search: { search: list },
-    catalog: {
-      async getCategories(_, ctx) {
-        const directory = await request(await current(), "sites", ctx);
-        if (!Array.isArray(directory?.sites)) invalid();
-        return directory.sites.filter(site => site.capabilities?.some(c => c === "feed" || c === "home"))
-          .map(site => ({ id: site.id, label: site.name }));
+    auth, feed: { list }, search, catalog,
+    home: { getSections: (params, ctx) => browse("home", params, ctx), listSection: list },
+    articles: {
+      list: (params, ctx) => browse("articles", params, ctx),
+      async getDetail({ id }, ctx) {
+        const { account, card, data } = await lookup(id, ctx);
+        const blocks = data.blocks || [];
+        const cover = blocks.find(b => b.image)?.image || data.cover;
+        const article = { id, title: data.title, summary: data.description, tags: data.tags,
+          contentText: blocks.filter(b => !b.image).map(b => b.text).join("\n\n"),
+          ...(data.author ? { author: data.author } : {}),
+          ...(data.publishedAt ? { publishedAt: data.publishedAt } : {}),
+          ...(cover ? { cover: resource(account, cover) } : {}),
+        };
+        if (data.linked) article.mediaId = (await items(account, [data.linked]))[0].id;
+        if (data.episodes.length) {
+          const result = await request(account, "resolve", ctx, { site: card.site, ticket: card.ticket });
+          article.streams = playback(account, result).streams;
+        }
+        return article;
       },
-      list,
     },
     media: {
       async getDetail({ id }, ctx) {
-        const { key, card, data } = await resolve(id, "play", "start", ctx);
+        const { account, key, card, data } = await lookup(id, ctx);
+        if (!data.episodes.length) expired();
         const choices = [];
-        const episodes = data.episodes.map((ep, index) => {
+        const lines = new Map();
+        for (const [index, ep] of data.episodes.entries()) {
+          const name = ep.playlistId || ep.line || "main";
+          if (!lines.has(name)) lines.set(name, { id: hash(name), label: ep.line || name, episodes: [] });
+          const line = lines.get(name);
           const code = index ? hash(ep.playlistId, ep.id) : "start";
-          if (index) choices.push({ key: code, selection: { playlistId: ep.playlistId ?? null, id: ep.id } });
-          return { id: code, index: index + 1, title: [ep.line, ep.title].filter(Boolean).join(" · ") };
-        });
+          choices.push({ key: code, selection: { playlistId: ep.playlistId ?? null, id: ep.id } });
+          line.episodes.push({ id: code, index: line.episodes.length + 1, title: ep.title });
+        }
         if (choices.length) await hg.storage.set(key + ":episodes", choices, { ttlSec: 3600 });
-        return { id, title: card.title, playlists: [{ id: "main", episodes }] };
+        return { id, ...info(account, { ...card, ...data }), people: data.people || [],
+          related: await items(account, data.related || []), playlists: Array.from(lines.values()) };
       },
-      async resolvePlayback({ mediaId, episodeId, reason }, ctx) {
-        const { account, data } = await resolve(mediaId, reason || "play", episodeId, ctx);
-        return {
-          streams: data.qualities.slice(0, 16).map(row => ({
-            ...resource(account, row.url), label: row.label,
-            format: /mpegurl/i.test(row.mime_type) ? "hls" : "progressive",
-          })),
-          ...(data.expiresAt ? { expiresAt: data.expiresAt } : {}),
-        };
+      async resolvePlayback({ mediaId, episodeId, playlistId, reason }, ctx) {
+        const account = await current();
+        const key = account.scope + ":" + mediaId;
+        const card = await hg.storage.get(key);
+        if (!card) expired();
+        const body = { site: card.site, ticket: card.ticket, reason: reason || "play" };
+        if (episodeId && (episodeId !== "start" || playlistId)) {
+          const choices = await hg.storage.get(key + ":episodes");
+          const choice = choices?.find(item => item.key === episodeId);
+          if (!choice) expired();
+          body.selection = choice.selection;
+        }
+        return playback(account, await request(account, "resolve", ctx, body));
       },
     },
   };

@@ -10,11 +10,25 @@
 
 「本库」保留原有的筛选、续播、详情和入库操作。本库作品与外站卡片使用独立身份。
 
+## 在影视仓浏览站点
+
+打开「影视仓 → 全部站点」，按名字或 ID 查找 HGhub 本地插件、刷流站点或已通过检测的影视仓来源。「我的仓库」保留原有仓库、分组、继续观看和收藏。站点浏览与刷流读取同一份目录，站点能力决定显示哪些入口。
+
+- **首页与推荐**　首页保留横幅、横排、网格、列表及榜单等分区，可以翻页。支持分区列表的站点可点「查看更多」。推荐使用独立的刷流列表。
+- **分类与筛选**　支持两级分类，按站点返回的条件单选、多选及排序。点「全部」清除一个条件，切换站点、分类或模式会清空旧条件。
+- **搜索**　站内搜索可使用搜索筛选项。支持联想的站点在输入停顿后给出建议，支持热搜的站点在输入为空时显示热门词。
+- **演员与标签**　「演员 · 标签」汇总当前已加载卡片的演职员和标签。详情中也可以点名字或标签。优先打开同名分类，否则按站点能力搜索或只筛选已加载的卡片。原影视仓的作品详情也支持从演员、导演和标签跳转到仓库搜索。
+- **详情与播放**　读取简介、年份、评分、演职员、标签、相关推荐和分集。打开详情不会自动解析视频。点击播放或选集才会建立播放会话，沿用影视仓的线路切换和连播控件。
+- **图文**　独立显示文章列表、作者、摘要、正文、图片、配套视频和关联影片。正文只呈现文本、标题、引用和经验证的图片，脚本、样式、嵌入内容和事件属性不会进入网页。文内图片沿用插件的主机白名单。
+- **刷这组**　将站点、分类、筛选、排序、搜索或分区条件带入全屏刷流。返回后继续看原来的列表。独立刷流入口的「影视仓详情」可以打开当前卡片的站点详情。
+
+已启用的原刷流站点以侧车返回的字段为准，缺少详情时保留卡片信息和正片入口。影视仓从站点可用的 CMS 元数据里读取演员、导演和标签。不会为缺失字段编造演员、图文或筛选条件。
+
 ## 在 HGhub 里刷 MDC
 
 1. 在 MDC 的「刷流 → 外站 → 选源」中点「下载 HGhub 客户端插件」，或取仓库中的 [mdc-swipe.js](../web/src/plugins/mdc-swipe.js)。将单个文件导入支持 HPP 1.0 的 HGhub。这个文件只在客户端使用，和下方放进 MDC 数据目录的站点模块用途不同。
 2. 启用「MDC 刷流」。考虑到现有站点的内容范围，插件声明了 `mature`，可能默认隐藏。打开插件登录页，填写自己的 MDC HTTPS 根地址（含反向代理子目录，例如 `https://example.com/mdc`）与现有移动端令牌。地址应直接到达 Media API，不能依赖网页登录或重定向。自建服务还要符合 [HGhub 的宿主网络规则](https://github.com/Minireel/HGhub/blob/main/docs/plugin-protocol/03-host-rules.md)。
-3. 信息流按 MDC 默认规则混刷。HGhub 分类页按站点列出具备推荐或首页能力的来源，包含已启用且可见的影视仓。搜索使用默认站点集合。详情页可换集，起播、预解析、刷新都使用相同的 MDC 卡片。影视仓或其他站点新增后，重新读取客户端分类即可。
+3. 客户端插件 1.1.0 保留信息流，并提供首页分区、分区更多、按站点的分类树、筛选与排序、搜索联想与热搜、详情、分线路选集和图文。没有独立首页时使用推荐列表。受保护的图片需要请求头，客户端图文用首张正文图或原封面作封面并显示纯文字正文，保留文内视频和关联影片。要按原顺序看所有配图，可使用 MDC 网页。更新已有安装时用新文件覆盖同 ID 插件。
 4. 插件只向填写的 MDC 服务发送移动端令牌，登录后仅保存有时限的刷流凭据。根据 [HPP 存储约定](https://github.com/Minireel/HGhub/blob/main/docs/plugin-protocol/04-host-api.md)，插件存储是明文，限在可信设备使用。退出时清空本地状态并请求服务端撤销，离线退出时服务端会话在到期后失效。媒体 ID 按服务地址、站点和影片 ID 生成。客户端只缓存一小时的卡片票据，过期、服务重启或来源变更后请从列表重新进入。
 
 ## 统一刷流接口
@@ -25,10 +39,23 @@ Web 前缀为 `/api/swipe/v1`，沿用 MDC 网页会话。Media 前缀为 `/api/
 |---|---|---|
 | GET | `/sites` | 返回 `sites` 和不可用来源或目录数量 `unavailable`。站点提供 `id`、`kind`、`name`、`version` 和 `capabilities` |
 | GET | `/categories?site=hpp%3Asample.cms` | 返回该站点的分类数组，每项含 `id` 和 `label` |
-| POST | `/feed` | 读取卡片。空对象为默认混刷。可传 `sites`、`query`、`category`、`limit` 和 `cursor` |
+| POST | `/home` | 传 `site` 和可选 `cursor`，返回站点首页分区、布局、卡片和 `nextCursor` |
+| POST | `/filters` | 动态分类筛选传 `site` 与 `category`，搜索筛选只传 `site`。静态筛选跟随分类返回 |
+| POST | `/suggest` | 传 `site` 和 `query` 获取搜索联想，省略搜索词获取热搜 |
+| POST | `/feed` | 读取卡片。空对象为默认混刷。支持 `sites`、`query`、`category`、`filters`、`sort`、`section`、`limit` 和 `cursor` |
+| POST | `/articles` | 传 `site` 和可选 `cursor` 获取独立图文列表 |
+| POST | `/detail` | 传卡片的 `site` 和 `ticket` 获取详情、`episodes` 和 `related`。图文还可返回 `blocks` 和 `linked` |
 | POST | `/resolve` | 传当前卡片的 `site`、`ticket`，可加 `selection` 和 `reason`。返回 `episodes`、`chosen`、`qualities` 和 `expiresAt` |
 
 仅 Media 提供 `POST /api/media/v1/swipe/session`。使用现有移动端 Bearer 令牌调用，响应含 `token` 和 `ttlSec`。把临时令牌放在 `Authorization: Bearer REPLACE_TOKEN` 中即可调用刷流接口。临时会话不能读写其他 Media 接口，也不能签发新会话。使用该临时令牌调用 `DELETE /api/media/v1/swipe/session` 可撤销当前会话。最多保留 64 个会话，期限 24 小时，服务重启或轮换移动端令牌后需重新登录。会话、游标、票据和代理资源保存在当前服务进程，多进程部署需要将同一客户端请求分配给同一进程。
+
+新增的首页、动态筛选、联想和图文接口仅用于具备对应能力的 `hpp:` 站点。普通分类与详情可供三类站点使用。图文含可播放分集时可直接用原卡片票据调用 `/resolve`。分页时将 `nextCursor` 原样传回同一入口和站点。
+
+例如，单选一个插件站点，使用它提供的分类、筛选选项和排序标识。`filters` 的值一律是数组。搜索筛选改传 `query` 并去掉 `category` 和 `sort`。浏览首页分区的完整列表只传 `sites` 和 `section`。
+
+```json
+{"sites":["hpp:example"],"category":"movie","filters":{"region":["east","west"]},"sort":"latest"}
+```
 
 先从目录选取真实 ID。下例中的站点均为示意值。
 
@@ -56,7 +83,8 @@ Web 前缀为 `/api/swipe/v1`，沿用 MDC 网页会话。Media 前缀为 `/api/
 1. 参考[自写的 JSON CMS 示例](dev/swipe-source.example.js)，将模块放入 MDC 数据目录下的 `swipe-plugins/<id>.js`。文件名须与 `meta.id` 一致。示例为 `sample.cms.js`。按站点实际情况设置允许的分类 ID。
 2. 在现有 `playback-sites.local.json` 中合并 [swipe_plugins 示例](dev/playback-sites.example.json) 里的字段。配置 `id`、`enabled`、`hosts`，需要时填 `endpoint`。在允许列表中分别列出接口、图片和播放 CDN 的准确主机名。示例默认停用，确认使用的站点后再开启。声明 `meta.mature` 的来源还需要明确打开该项的 `allow_mature`。真实配置与模块均留在本地。
 3. 打开「选源」并刷新站点。目录按文件与配置版本重新识别，替换模块或停用后旧播放票据失效。新站点应附脱敏的离线数据，覆盖正常列表、非法输入、上游结构变化、分页和播放。
-4. 客户端按能力展示入口。推荐优先调用 `feed.list`，缺少时平铺 `home.getSections` 的分区。支持 `catalog.getCategories/list` 和 `search.search`。卡片提供 `entryEpisodeId` 时直接调用 `media.resolvePlayback`，其余通过 `media.getDetail` 的播放列表选集，跳过锁定集与花絮。只接受 HLS 或普通视频媒体流。
+4. [离线测试插件](../tests/fixtures/swipe/sections.js) 示范两级分类、演员和标签分组、分区、搜索、图文及详情字段，媒体仅用于模拟测试。客户端按方法识别 `home.getSections/listSection`、`catalog.getCategories/list/getFilters`、`search.search/getFilters/suggest/trending`、`articles.list/getDetail` 和 `media.getDetail/resolvePlayback`。
+5. 推荐优先调用 `feed.list`，缺少时平铺 `home.getSections` 的分区。支持 `catalog.getCategories/list` 和 `search.search`。卡片提供 `entryEpisodeId` 时直接调用 `media.resolvePlayback`，其余通过 `media.getDetail` 的播放列表选集，跳过锁定集与花絮。只接受 HLS 或普通视频媒体流。
 
 实现对照 [HGhub 的 HPP 1.0 草案](https://github.com/Minireel/HGhub/tree/main/docs/plugin-protocol) 和 [Stremio 的资源声明](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/api/README.md)。MDC 自行实现宿主、调用协议和适配层，没有内置第三方站点脚本或自动下载订阅。当前子集提供 `hg.endpoint.current`、`hg.PluginError` 和 `hg.http.fetch` 的匿名 HTTPS GET、查询参数、文本与 JSON 响应。不支持登录、持久化、HTML 宿主 API、独立解析器、资源变换、直播或完整 HPP 运行时。
 
