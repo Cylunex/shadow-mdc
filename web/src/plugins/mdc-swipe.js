@@ -1,6 +1,6 @@
 // Standalone HPP client. Import this file into HGhub, not into the MDC server.
 export const meta = {
-  id: "shadow.mdc.swipe", name: "MDC 刷流", version: "1.2.0", protocol: 1,
+  id: "shadow.mdc.swipe", name: "MDC 刷流", version: "1.2.1", protocol: 1,
   kind: "source", mature: true, timeouts: { read: 25, playback: 35 },
   description: "在插件登录页填写自己的 MDC HTTPS 地址和移动端令牌。支持首页、分类筛选、搜索、详情、图文和混刷。",
 };
@@ -24,7 +24,7 @@ export default function (hg) {
   async function request(account, path, ctx, body, method = body ? "POST" : "GET") {
     const response = await hg.http.fetch({
       url: account.base + prefix + path, method, headers: headers(account),
-      credentials: "omit", redirect: "manual", signal: ctx.signal, timeoutMs: 24000,
+      credentials: "omit", redirect: "manual", signal: ctx.signal, timeoutMs: path === "resolve" || path === "queue/resolve" ? 34000 : 24000,
       responseType: "text", ...(body ? { body: { json: JSON.parse(JSON.stringify(body)) } } : {}),
     });
     if ([401, 403].includes(response.status)) {

@@ -46,8 +46,28 @@ function browserArgs() {
   return [];
 }
 
+// Chromium refuses to start as root. Keep its sandbox and isolate the
+// browser from the service environment, supplementary groups and home.
+const dropRoot = process.platform === 'linux' && process.getuid() === 0;
+
 function tempProfile() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'swipefeed-browser-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swipefeed-browser-'));
+  if (dropRoot) {
+    try {
+      fs.chownSync(dir, 65534, 65534);
+    } catch (err) {
+      removeProfile(dir);
+      throw err;
+    }
+  }
+  return dir;
+}
+
+function launch(bin, args, profile, stdio) {
+  if (!dropRoot) return spawn(bin, args, { stdio });
+  return spawn('/usr/bin/setpriv', [
+    '--clear-groups', '--reuid=65534', '--regid=65534', '--no-new-privs', bin, ...args,
+  ], { stdio, cwd: profile, env: { HOME: profile, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' } });
 }
 
 function removeProfile(folder) {
@@ -118,9 +138,11 @@ export async function renderHtml(url, { timeoutMs = TIMEOUT_MS, selector } = {})
       ];
       let child;
       let done = false;
+      let timer;
       const finish = (html) => {
         if (done) return;
         done = true;
+        clearTimeout(timer);
         try { child?.kill(); } catch { /* ignore */ }
         if (html) {
           cache.set(url, { html, at: Date.now() });
@@ -129,7 +151,7 @@ export async function renderHtml(url, { timeoutMs = TIMEOUT_MS, selector } = {})
         resolve(html);
       };
       try {
-        child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'ignore'] });
+        child = launch(bin, args, profile, ['ignore', 'pipe', 'ignore']);
         child.once('close', () => removeProfile(profile));
       } catch {
         removeProfile(profile);
@@ -139,7 +161,7 @@ export async function renderHtml(url, { timeoutMs = TIMEOUT_MS, selector } = {})
     child.stdout.on('data', (d) => { out += d.toString(); });
     child.on('error', () => finish(null));
     child.on('close', () => finish(out && out.length > 500 ? out : null));
-    setTimeout(() => finish(out && out.length > 500 ? out : null), timeoutMs);
+    timer = setTimeout(() => finish(out && out.length > 500 ? out : null), timeoutMs);
     });
   } finally {
     releaseSlot();
@@ -148,6 +170,7 @@ export async function renderHtml(url, { timeoutMs = TIMEOUT_MS, selector } = {})
 
 export function clearBrowserCache() {
   cache.clear();
+  captureCache.clear();
 }
 
 // ——— CDP 抓媒体：渲染 + 记录页面实际请求到的视频地址 ———
@@ -187,12 +210,22 @@ export function browserQueueInfo() {
 async function waitJsonList(profile, deadline) {
   while (Date.now() < deadline) {
     try {
-      const info = await fs.promises.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8');
-      const port = parseInt(info, 10);
-      const r = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) });
+      const file = await fs.promises.open(path.join(profile, 'DevToolsActivePort'),
+        fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      let port;
+      try {
+        if (!(await file.stat()).isFile()) return null;
+        const { buffer } = await file.read(Buffer.alloc(16));
+        port = Number(buffer.toString().split('\n')[0]);
+      } finally {
+        await file.close();
+      }
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('DevTools not ready');
+      const address = `127.0.0.1:${port}`;
+      const r = await fetch(`http://${address}/json/list`, { signal: AbortSignal.timeout(1000), redirect: 'error' });
       const list = await r.json();
       const page = list.find((t) => t.type === 'page');
-      if (page?.webSocketDebuggerUrl) return page;
+      if (page?.webSocketDebuggerUrl?.startsWith(`ws://${address}/devtools/page/`)) return page;
     } catch { /* not up yet */ }
     await new Promise((r) => setTimeout(r, 200));
   }
@@ -222,11 +255,11 @@ async function capturePageInner(url, { timeoutMs, waitMs, selector }) {
   const profile = tempProfile();
   let child;
   try {
-    child = spawn(bin, [
+    child = launch(bin, [
       ...browserArgs(), '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
       '--disable-extensions', '--mute-audio', '--autoplay-policy=no-user-gesture-required',
       '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
-    ], { stdio: 'ignore' });
+    ], profile, 'ignore');
     child.once('close', () => removeProfile(profile));
     child.on('error', () => {});
   } catch {

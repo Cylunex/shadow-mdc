@@ -33,7 +33,7 @@ it("uses only a swipe session after login and maintains stable media identities 
   const { plugin, login, fetch, storage } = host();
   await login(base + "/");
   expect(fetch).toHaveBeenCalledWith(expect.objectContaining({
-    url: base + routes + "session", method: "POST", redirect: "manual",
+    url: base + routes + "session", method: "POST", redirect: "manual", timeoutMs: 24000,
     credentials: "omit", headers: { Authorization: "Bearer " + token },
   }));
   expect(JSON.stringify([...storage])).not.toContain(token);
@@ -52,6 +52,7 @@ it("uses only a swipe session after login and maintains stable media identities 
   expect(detail.playlists).toHaveLength(2);
   const episodeId = detail.playlists[1].episodes[0].id;
   const play = await plugin.media.resolvePlayback({ mediaId: a.id, episodeId, reason: "refresh" }, ctx);
+  expect(fetch.mock.calls.at(-1)[0].timeoutMs).toBe(34000);
   expect(fetch.mock.calls.at(-1)[0].body.json).toEqual({
     site: row.site, ticket: "b", selection: { playlistId: "m", id: "2" }, reason: "refresh",
   });
