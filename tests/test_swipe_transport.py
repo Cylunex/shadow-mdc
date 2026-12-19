@@ -99,7 +99,7 @@ async def test_refuse_unregistered_requests(request_data: dict[str, object]) -> 
 async def test_post_does_not_replay_content(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
     seen = []
 
-    async def address(url: httpx.URL) -> str:
+    async def address(url: httpx.URL, proxy: httpx.URL | None) -> str:
         return "192.0.2.1"
 
     async def send(client: httpx.AsyncClient, req: httpx.Request, *, stream: bool) -> httpx.Response:
@@ -209,3 +209,72 @@ def test_media_authority_is_explicit_and_limited_to_playback() -> None:
     for value in ("example.com:8443", "example.com/name", "a@example.com", "example.com:abc"):
         with pytest.raises(ValueError):
             host.Registration(id="probe", hosts=frozenset({value}))
+
+
+async def test_scoped_get_cache_and_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+
+    async def read(config: host.Registration, request: host.Fetch) -> host.ResourceResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1 or request.method == "POST":
+            raise httpx.ReadTimeout("test")
+        return host.ResourceResponse(httpx.URL(QUERY), 200, {}, b"data")
+
+    monkeypatch.setattr(host, "read_resource", read)
+    module = host.Module(CONFIG, "", "v1")
+    req = host.Fetch(url=QUERY, cache=host.CacheHint(ttlSec=30))
+    assert not json.loads(await host._request(module, req, False))["fromCache"]
+    assert calls == 2
+    assert json.loads(await host._request(module, req, False))["fromCache"]
+    assert calls == 2
+    assert not json.loads(await host._request(module, req, True))["fromCache"]
+    assert calls == 3
+    await host._request(host.Module(CONFIG, "", "v2"), req, False)
+    await host._request(module, req.model_copy(update={"query": {"page": "2"}}), False)
+    assert calls == 5
+    post = host.Fetch(url=QUERY, method="POST", body="q=x", cache=req.cache)
+    assert json.loads(await host._request(module, post, False)) == {"error": True}
+    assert calls == 6
+
+
+async def test_stream_rechecks_dns_after_timeout_and_never_replays_an_http_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    addresses = ["93.184.216.34", "93.184.216.35"]
+    origin = "video.example.com"
+    attempts: list[str] = []
+    now = 100.0
+    monkeypatch.setattr(tvbox_http, "monotonic", lambda: now)
+    tvbox_http._routes.cache_clear()
+
+    async def resolve(hostname: str, port: int, **kwargs: object) -> list[tuple[object, ...]]:
+        assert hostname == origin
+        return [(0, 0, 0, "", (ip, port)) for ip in addresses]
+
+    async def send(client: httpx.AsyncClient, req: httpx.Request, *, stream: bool) -> httpx.Response:
+        assert req.extensions["sni_hostname"] == req.headers["Host"] == origin
+        attempts.append(req.url.host)
+        if len(attempts) == 1:
+            raise httpx.ReadTimeout("timeout")
+        return httpx.Response(403, request=req)
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    streams = BrowserStreams()
+    url = streams.issue(
+        "probe", MEDIA, HLS, {}, allow_http=False, prefix="/p", allowed_hosts=CONFIG.media_hosts,
+    )
+    key, item = url.split("/")[-2:]
+    session = streams.lookup(key, "/p")
+    with pytest.raises(httpx.HTTPStatusError):
+        await streams.response(session, item, None)
+    assert attempts == addresses
+    assert await tvbox_http._public_address(httpx.URL(MEDIA), None) == addresses[1]
+    now += 61
+    assert await tvbox_http._public_address(httpx.URL(MEDIA), None) == addresses[0]
+    addresses.append("127.0.0.1")
+    with pytest.raises(TvBoxError, match="非公网"):
+        await streams.response(session, item, None)
+    assert len(attempts) == 2
+    tvbox_http._routes.cache_clear()

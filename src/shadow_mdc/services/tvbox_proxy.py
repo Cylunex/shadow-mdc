@@ -98,9 +98,9 @@ async def open_proxy(proxy: httpx.URL, request: httpx.Request) -> AsyncIterator[
             )
         finally:
             await result.aclose()
-    except (
-        httpcore.ProxyError, httpcore.NetworkError, httpcore.TimeoutException, httpcore.ProtocolError,
-    ) as exc:
+    except httpcore.TimeoutException as exc:
+        raise httpx.TimeoutException("TVBox proxy timed out", request=request) from exc
+    except (httpcore.ProxyError, httpcore.NetworkError, httpcore.ProtocolError) as exc:
         raise httpx.RequestError("TVBox proxy connection failed", request=request) from exc
     finally:
         await connection.aclose()

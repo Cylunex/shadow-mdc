@@ -7,8 +7,9 @@ import json
 import re
 import sys
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
-from time import time
+from time import monotonic, time
 from typing import Annotated, Literal
 from urllib.parse import urlencode
 
@@ -98,6 +99,7 @@ class Module:
     source: str
     revision: str
     cache: dict[str, tuple[float, object]] = field(default_factory=dict, compare=False, repr=False)
+    responses: dict[bytes, tuple[float, bytes]] = field(default_factory=dict, compare=False, repr=False)
 
 
 class Selection(BaseModel):
@@ -156,12 +158,17 @@ class JsonBody(BaseModel):
     json_value: dict[str, object] = Field(alias="json", max_length=128)
 
 
+class CacheHint(BaseModel):
+    ttlSec: float = 0
+
+
 class Fetch(Resource):
     method: Literal["GET", "HEAD", "POST"] = "GET"
     body: str | FormBody | JsonBody | None = None
     responseType: Literal["json", "text", "bytes"] = "text"
     query: dict[str, str | int | bool | float] = Field(default_factory=dict, max_length=64)
     maxBytes: int = Field(default=2**21, gt=0)
+    cache: CacheHint | bool | None = None
 
 
 class CacheWrite(BaseModel):
@@ -235,6 +242,7 @@ async def read_resource(config: Registration, request: Fetch) -> ResourceRespons
         method=request.method,
         content=content,
         proxy=config.proxy,
+        timeout=5 if request.method == "GET" and not probe else 4,
         headers=headers,
         allowed_hosts=config.playback_hosts if probe else config.hosts,
     ) as (final, response):
@@ -250,7 +258,14 @@ async def read_resource(config: Registration, request: Fetch) -> ResourceRespons
 
 async def _fetch(config: Registration, request: Fetch) -> bytes:
     try:
-        response = await read_resource(config, request)
+        try:
+            response = await read_resource(config, request)
+        except (TimeoutError, httpx.TimeoutException):
+            # CONNECT wraps transport failures. Never replay a POST, an HTTP
+            # refusal, or a failed validation. Both attempts share invoke's budget.
+            if request.method != "GET":
+                raise
+            response = await read_resource(config, request)
         text = (
             base64.b64encode(response.body).decode("ascii")
             if request.responseType == "bytes"
@@ -271,6 +286,33 @@ async def _fetch(config: Registration, request: Fetch) -> bytes:
         ).encode()
     except (ValueError, RecursionError, TimeoutError, OSError, httpx.HTTPError, httpx.InvalidURL):
         return b'{"error":true}'
+
+
+async def _request(module: Module, request: Fetch, refresh: bool) -> bytes:
+    """Reuse opt-in, bounded GET responses across detail and playback of this revision."""
+    if (
+        request.method != "GET" or request.responseType == "bytes"
+        or any(k.lower() == "range" for k in request.headers)
+        or not isinstance(request.cache, CacheHint) or not request.cache.ttlSec > 0
+    ):
+        return await _fetch(module.config, request)
+    key = sha256(request.model_dump_json().encode()).digest()
+    cache = module.responses
+    hit = cache.get(key)
+    if hit and not refresh and hit[0] > monotonic():
+        return hit[1]
+    cache.pop(key, None)
+    reply = await _fetch(module.config, request)
+    if len(reply) <= 512 * 1024:
+        envelope = json.loads(reply)
+        if envelope.get("status") == 200:
+            envelope["fromCache"] = True
+            cached = json.dumps(envelope, ensure_ascii=False, allow_nan=False).encode()
+            size = sum(len(value) for _, value in cache.values())
+            while cache and (len(cache) >= 32 or size + len(cached) > 2 * 1024 * 1024):
+                size -= len(cache.pop(next(iter(cache)))[1])
+            cache[key] = (monotonic() + min(request.cache.ttlSec, 60), cached)
+    return reply
 
 
 def _store(module: Module, writes: list[CacheWrite]) -> None:
@@ -348,7 +390,8 @@ async def invoke(
                 # successful siblings or prevent the module returning partial sections.
                 batch = packet.requests[:remaining] if budget > 0 else []
                 remaining -= len(batch)
-                replies = await asyncio.gather(*(_fetch(config, req) for req in batch))
+                refresh = isinstance(params, ResolveParams) and params.reason == "refresh"
+                replies = await asyncio.gather(*(_request(module, req, refresh) for req in batch))
                 chunks: list[bytes] = []
                 for reply in replies:
                     budget -= len(reply)

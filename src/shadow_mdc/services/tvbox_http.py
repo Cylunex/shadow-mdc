@@ -6,6 +6,8 @@ import socket
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
+from functools import lru_cache
+from time import monotonic
 from urllib.parse import urljoin
 
 import httpx
@@ -42,7 +44,13 @@ def http_url(value: str, *, allow_http: bool) -> httpx.URL:
     return url.copy_with(fragment=None)
 
 
-async def _public_address(url: httpx.URL) -> str:
+@lru_cache(maxsize=256)
+def _routes(authority: bytes, proxy: httpx.URL | None) -> dict[str, tuple[float, bool]]:
+    # Short-lived ranking only. No address from here can substitute for DNS.
+    return {}
+
+
+async def _public_address(url: httpx.URL, proxy: httpx.URL | None) -> str:
     rows = await asyncio.get_running_loop().getaddrinfo(
         url.raw_host.decode(),
         url.port or (443 if url.scheme == "https" else 80),
@@ -51,7 +59,25 @@ async def _public_address(url: httpx.URL) -> str:
     addresses = [ipaddress.ip_address(row[4][0]) for row in rows]
     if not addresses or any(not ip.is_global or ip.is_multicast for ip in addresses):
         raise TvBoxError("地址解析到了非公网目标")
-    return str(addresses[0])
+    routes = _routes(url.netloc, proxy)
+    now = monotonic()
+
+    def rank(ip: str) -> tuple[int, float]:
+        expiry, success = routes.get(ip, (0.0, False))
+        if expiry <= now:
+            return 0, 0.0
+        # Prefer a recent success, then a fresh address, then the oldest timeout.
+        return (1, expiry) if success else (-1, -expiry)
+
+    return max(map(str, addresses), key=rank)
+
+
+def _record_route(url: httpx.URL, proxy: httpx.URL | None, ip: str, *, success: bool) -> None:
+    routes = _routes(url.netloc, proxy)
+    routes.pop(ip, None)
+    if len(routes) >= 16:
+        del routes[next(iter(routes))]
+    routes[ip] = monotonic() + 60, success
 
 
 @asynccontextmanager
@@ -78,24 +104,32 @@ async def open_remote(
             if allowed_hosts is not None and url.netloc.decode() not in allowed_hosts:
                 raise TvBoxError("请求超出来源允许的范围")
             async with AsyncExitStack() as stack:
-                async with asyncio.timeout(7):
-                    ip = await _public_address(url)
-                    request_headers = {
-                        "Accept-Encoding": "identity", **(headers or {}), "Host": url.netloc.decode(),
-                    }
-                    request = client.build_request(
-                        method,
-                        url.copy_with(host=ip),
-                        headers=request_headers,
-                        content=content,
-                        extensions={"sni_hostname": url.raw_host.decode()},
-                    )
-                    request.headers.pop("cookie", None)
-                    if proxy is None:
-                        response = await client.send(request, stream=True)
-                        stack.push_async_callback(response.aclose)
-                    else:
-                        response = await stack.enter_async_context(open_proxy(proxy, request))
+                ip = ""
+                try:
+                    async with asyncio.timeout(7):
+                        ip = await _public_address(url, proxy)
+                        request_headers = {
+                            "Accept-Encoding": "identity", **(headers or {}), "Host": url.netloc.decode(),
+                        }
+                        request = client.build_request(
+                            method,
+                            url.copy_with(host=ip),
+                            headers=request_headers,
+                            content=content,
+                            extensions={"sni_hostname": url.raw_host.decode()},
+                        )
+                        request.headers.pop("cookie", None)
+                        if proxy is None:
+                            response = await client.send(request, stream=True)
+                            stack.push_async_callback(response.aclose)
+                        else:
+                            response = await stack.enter_async_context(open_proxy(proxy, request))
+                except (httpx.TimeoutException, TimeoutError):
+                    if ip and allowed_hosts is not None:
+                        _record_route(url, proxy, ip, success=False)
+                    raise
+                if allowed_hosts is not None and response.is_success:
+                    _record_route(url, proxy, ip, success=True)
                 if response.is_redirect:
                     if method == "POST":
                         if response.status_code not in (301, 302, 303):

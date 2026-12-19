@@ -163,3 +163,43 @@ it("opts into the work queue explicitly and resolves a selected cloud version", 
   const result = await plugin.media.resolvePlayback({ mediaId: card.id, episodeId }, ctx);
   expect(result.streams[0]).toMatchObject({ url: base + routes + "queue/file/t/cloud", headers: scope });
 });
+
+it("keeps distinct sources when a mixed search result returns with a new queue ticket", async () => {
+  const { plugin, fetch } = host();
+  const episodes = [
+    { id: "asset", title: "File", line: "本库" },
+    { id: "cloud", title: "File", line: "网盘" },
+    { id: "site-a", title: "A", line: "在线" },
+    { id: "site-b", title: "B", line: "在线" },
+  ];
+  const selected = [];
+  fetch.mockReset().mockImplementation(async req => {
+    const path = req.url.slice((base + routes).length);
+    if (path === "session?library=true") return response({ token: limited, ttlSec: 86400, library: true });
+    expect(req.headers).toEqual(scope);
+    const args = req.body.json;
+    if (path === "queue/page") {
+      expect(args.mode).toBe("mixed");
+      return response({ items: [{ ...row, site: "queue", ticket: args.query ? "old" : "new" }] });
+    }
+    if (path === "queue/detail") return response({ episodes });
+    expect(path).toBe("queue/resolve");
+    expect(args.ticket).toBe("new");
+    const id = args.selection.id;
+    selected.push(id);
+    return response({ qualities: [{ url: routes + (id.startsWith("site-")
+      ? "plugins/stream/r/k/" : "queue/file/new/") + id, mime_type: "video/mp4" }] });
+  });
+  await plugin.auth.submit({ values: { base, token, library: "MIX" } }, ctx);
+  const [card] = (await plugin.search.search({ query: "ABC-123" }, ctx)).items;
+  const details = await plugin.media.getDetail({ id: card.id }, ctx);
+  expect(details.playlists.map(line => line.episodes.length)).toEqual([1, 1, 2]);
+  expect((await plugin.feed.list({}, ctx)).items[0].id).toBe(card.id);
+  const picks = details.playlists.flatMap(line =>
+    line.episodes.map(ep => ({ episodeId: ep.id, playlistId: line.id, mediaId: card.id })));
+  for (const pick of [...picks, picks[0]]) {
+    const play = await plugin.media.resolvePlayback(pick, ctx);
+    expect(play.streams[0].headers).toEqual(scope);
+  }
+  expect(selected).toEqual(["asset", "cloud", "site-a", "site-b", "asset"]);
+});

@@ -8,7 +8,7 @@ import random
 import re
 import secrets
 import unicodedata
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
@@ -80,9 +80,14 @@ class Group:
 
     def streams(self) -> list[tuple[Episode, Card, Episode | None]]:
         streams: list[tuple[Episode, Card, Episode | None]] = []
+        totals = Counter(card.site for card in self.online)
+        positions: Counter[str] = Counter()
         for card in self.online:
             key = link_key(card.site + "\0" + card.id)[:32]
             name = card.siteName or card.site
+            if totals[card.site] > 1:
+                positions[card.site] += 1
+                name = f"{name} · 来源 {positions[card.site]}"
             choices = self.episodes.get((card.site, card.id), [])
             if not choices:
                 streams.append((Episode(id="site-" + key, line="在线", title=name[:200]), card, None))
@@ -249,23 +254,41 @@ def link_key(item_id: str) -> str:
     return hashlib.sha256(item_id.encode()).hexdigest()
 
 
+_NUMBER = r"(?:[0-9]{0,4}[A-Za-z]{2,12}|FC2)[-_]\d{2,10}[A-Za-z]?"
+_LEADING = re.compile(rf"^({_NUMBER})(?=$|\s|[【\[(:])", re.I)
+_BRACKETED = re.compile(rf"[\[【(]({_NUMBER})[\]】)]", re.I)
+_LABEL = re.compile(r"^(?:【[^【】]{1,20}】|\[[^\[\]]{1,20}\])\s*")
+_MENTION = re.compile(rf"(?<![A-Za-z0-9])({_NUMBER})(?![A-Za-z0-9])", re.I)
+
+
+def _card_codes(card: Card) -> set[str]:
+    """Only a full, bracketed or leading catalogue number can establish a match."""
+    title = unicodedata.normalize("NFKC", card.title).strip()
+    hints = [title, *_BRACKETED.findall(title)]
+    if leading := _LEADING.match(_LABEL.sub("", title, count=1)):
+        hints.append(leading[1])
+    if "-" in card.id or "_" in card.id:
+        hints.append(card.id)
+    codes = {key for hint in hints if (key := catalog_code_key(hint))}
+    # A second number in the description can veto a match, never create one.
+    if codes:
+        codes.update(key for hint in _MENTION.findall(title) if (key := catalog_code_key(hint)))
+    return codes
+
+
 def _associate(
-    rt: Runtime, local: dict[str, list[Location]], cards: list[Card], focus: str | None = None
+    rt: Runtime, local: dict[str, list[Location]], cards: list[Card], focus: str | None = None,
+    recent: list[Card] | None = None,
 ) -> tuple[list[Group], dict[tuple[str, str], str]]:
-    keys = [(card.site, card.id) for card in cards]
-    numbers: dict[tuple[str, str], set[str]] = {}
-    for key, card in zip(keys, cards, strict=True):
-        hints = [card.title]
-        # Accept explicit bracketed catalogue numbers, never free-text keywords.
-        hints.extend(
-            re.findall(
-                r"[\[【(]([A-Za-z0-9]{2,12}[-_]\d{2,10}[A-Za-z]?)[\]】)]",
-                unicodedata.normalize("NFKC", card.title),
-            )
-        )
-        if "-" in card.id or "_" in card.id:
-            hints.append(card.id)
-        numbers[key] = {code for hint in hints if (code := catalog_code_key(hint))}
+    unique = {(c.site, c.id): c for c in cards}
+    requested = list(unique)
+    if recent:
+        valid = rt.swipe.plugins.current_tickets(recent)
+        for card in recent:
+            if not card.site.startswith("hpp:") or card.ticket in valid:
+                unique.setdefault((card.site, card.id), card)
+    keys = list(unique)
+    numbers = {k: _card_codes(c) for k, c in unique.items()}
     hashes = {(site, link_key(item)): (site, item) for site, item in keys}
     codes = sorted({code for values in numbers.values() for code in values})
     with rt.database.session() as db:
@@ -307,14 +330,14 @@ def _associate(
             possible = identities.get(key, set()) | {matches[code] for code in values if code in matches}
             if len(possible) == 1:
                 links[key] = next(iter(possible))
-        ids = list(dict.fromkeys([*local, *links.values()]))
+        ids = list(dict.fromkeys([*local, *(links[k] for k in requested if k in links)]))
         if focus:
             ids = [focus]
         titles = dict(db.execute(select(Work.id, Work.title).where(Work.id.in_(ids))).tuples().all())
     groups = {
         w: Group(w, titles[w], local[w] if w in local else locations(rt, w)) for w in ids if w in titles
     }
-    for card in cards:
+    for card in unique.values():
         group = groups.get(links.get((card.site, card.id), ""))
         if group:
             group.online.append(card)
@@ -440,12 +463,6 @@ class PlaybackQueue:
         local = list(files)
         remote: list[Card] = []
         cursor = state.online if not params.workId else None
-        if params.workId and params.mode == "mixed":
-            remote = [
-                c
-                for (p, site, _), (expiry, c) in self.recent.items()
-                if p == prefix and expiry > monotonic() and (not sites or site in sites)
-            ]
         if state.online is not None and not params.workId and len(local) < params.limit:
             cursor = None
             try:
@@ -478,12 +495,22 @@ class PlaybackQueue:
         if not local and not remote and after and params.limit == 1 and state.prefer_online:
             files, after = await asyncio.to_thread(_library, rt, params, after, 1)
             local = list(files)
-        groups, links = await asyncio.to_thread(_associate, rt, files, remote, params.workId)
+        # A local card can arrive on a later mixed page than its online sources.
+        # Recheck current identity and unlink rules before reusing those tickets.
+        recent = []
+        if files and params.mode == "mixed":
+            included = set(sites)
+            current = {(c.site, c.id) for c in remote}
+            now = monotonic()
+            recent = [
+                card for (scope_prefix, site, item), (expiry, card) in self.recent.items()
+                if scope_prefix == prefix and expiry > now and (not included or site in included)
+                and (site, item) not in current
+            ]
+        groups, links = await asyncio.to_thread(_associate, rt, files, remote, params.workId, recent)
         by_id = {g.work_id: g for g in groups}
         if params.mode == "mixed":
             await _restore(rt, client, prefix, by_id, params.sites)
-        if params.workId:
-            remote = []
         items: list[Card] = []
         for i in range(max(len(local), len(remote))):
             entries = [local[i]] if i < len(local) else []

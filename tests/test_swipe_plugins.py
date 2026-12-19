@@ -555,6 +555,51 @@ def test_link_unlink_and_reassociation(tmp_path: Path, mdc: TestClient) -> None:
     assert len(mdc.post(BASE + "/queue/page", json={}).json()["items"]) == 2
 
 
+@pytest.mark.parametrize(
+    "title",
+    ["ABC-123 Film", "【高清】\uff21\uff22\uff23\uff0d\uff11\uff12\uff13 正片", "[HD] abc_123: Movie"],
+)
+def test_queue_remembers_a_verified_number_across_mixes(
+    tmp_path: Path, mdc: TestClient, title: str,
+) -> None:
+    sample_files(tmp_path)
+    source = PLUGIN.replace(
+        "  home:",
+        '  search: {search: () => ({items:[{id:"search",title:' + json.dumps(title)
+        + ',entryEpisodeId:"start"}]})}, home:',
+    )
+    install(tmp_path, fixture=source, other=source.replace('id:"fixture"', 'id:"other"'))
+    path = BASE + "/queue"
+    sites = ["hpp:fixture", "hpp:other"]
+    found = mdc.post(path + "/page", json={"sites": sites, "query": "ABC-123"}).raise_for_status().json()
+    assert [row["id"] for row in found["items"]] == ["work"]
+    # The subsequent home page doesn't contain the search result.
+    result = mdc.post(path + "/page", json={"sites": sites[:1]}).raise_for_status().json()
+    assert {row["id"] for row in result["items"]} == {"work", "x"}
+    ticket = next(row["ticket"] for row in result["items"] if row["id"] == "work")
+    detail = mdc.post(path + "/detail", json={"ticket": ticket}).raise_for_status().json()
+    assert [(row["site"], row["id"]) for row in detail["related"]] == [("hpp:fixture", "search")]
+    library = mdc.post(path + "/page", json={"mode": "library"}).json()["items"]
+    assert library[0]["siteName"] == "本库"
+    # A single-card page may be full before the queue requests any online feed.
+    first = mdc.post(path + "/page", json={"limit": 1}).raise_for_status().json()["items"][0]
+    assert first["siteName"] == "本库 · 在线"
+    # Neither a removed module nor a changed revision may reappear from the recent cache.
+    install(tmp_path, fixture=source + "\n// new revision")
+    focused = mdc.post(path + "/page", json={"workId": "work"}).raise_for_status().json()["items"]
+    assert focused[0]["siteName"] == "本库"
+
+
+@pytest.mark.parametrize("title", ["Text ABC-123", "ABC-1234", "ABC-123-A", "ABC-123 Movie XYZ-999"])
+def test_queue_does_not_merge_partial_or_conflicting_numbers(
+    tmp_path: Path, mdc: TestClient, title: str,
+) -> None:
+    sample_files(tmp_path)
+    install(tmp_path, fixture=PLUGIN.replace('title:"A"', f'title:"{title}"'))
+    page = mdc.post(BASE + "/queue/page", json={}).raise_for_status().json()
+    assert {row["site"] for row in page["items"]} == {"queue", "hpp:fixture"}
+
+
 def test_queue_token_boundary_and_cursor(tmp_path: Path, mdc: TestClient) -> None:
     sample_files(tmp_path)
     install(tmp_path, fixture=PLUGIN)

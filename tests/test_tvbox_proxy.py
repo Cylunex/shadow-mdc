@@ -14,7 +14,7 @@ from shadow_mdc.services.tvbox_http import TvBoxError
 async def test_https_proxy_forwards_query_body_once(monkeypatch: pytest.MonkeyPatch) -> None:
     traffic: list[tuple[bytes, bytes]] = []
 
-    async def address(url: httpx.URL) -> str:
+    async def address(url: httpx.URL, proxy: httpx.URL | None) -> str:
         return "93.184.216.34"
 
     async def send(connection: httpcore.AsyncHTTPConnection, req: httpcore.Request) -> httpcore.Response:
@@ -57,7 +57,7 @@ async def test_proxy_connects_to_pinned_ip_and_preserves_origin_headers(
             writer.close()
             await writer.wait_closed()
 
-    async def validated_ip(url: httpx.URL) -> str:
+    async def validated_ip(url: httpx.URL, proxy: httpx.URL | None) -> str:
         return "93.184.216.34" if url.host == "example.com" else "10.0.0.1"
 
     monkeypatch.setattr(tvbox_http, "_public_address", validated_ip)

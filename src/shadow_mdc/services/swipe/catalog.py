@@ -251,6 +251,22 @@ class PluginCatalog:
             raise LookupError("站点未启用")
         return _module(self.settings, config)
 
+    def current_tickets(self, cards: list[Card]) -> set[str]:
+        """Check a recent batch against enabled modules, reading the registrations once."""
+        ids = {c.site[4:] for c in cards if c.site.startswith("hpp:")}
+        if not ids:
+            return set()
+        configs, _ = _registrations(self.settings)
+        revisions: dict[str, str] = {}
+        for config in configs:
+            if config.id in ids:
+                with suppress(OSError, LookupError, ValueError):
+                    revisions["hpp:" + config.id] = _module(self.settings, config).revision
+        return {
+            card.ticket for card in cards
+            if (ticket := self._tickets.get(card.ticket)) and ticket.revision == revisions.get(card.site)
+        }
+
     async def categories(self, site_id: str) -> list[Category]:
         module = await asyncio.to_thread(self._get, site_id)
         async with self._slots:

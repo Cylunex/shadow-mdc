@@ -332,7 +332,9 @@ class SwipeHub:
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if any((page := task.result()) and page.items for task in ready):
-                    deadline = min(deadline, monotonic() + 1)
+                    # Targeted searches can merge several stations into one work.
+                    # Give slower matches a chance to arrive before issuing its ticket.
+                    deadline = min(deadline, monotonic() + (4 if query.query else 1))
             return [(task.result(), False) if task.done() else (None, True) for task in tasks]
         finally:
             for task in tasks:

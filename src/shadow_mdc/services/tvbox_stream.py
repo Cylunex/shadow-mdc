@@ -128,13 +128,23 @@ class BrowserStreams:
         try:
             async with asyncio.timeout(12):
                 await stack.enter_async_context(self.connections)
-                url, upstream = await stack.enter_async_context(
-                    open_remote(
-                        target.url, allow_http=session.allow_http, headers=headers, proxy=session.proxy,
-                        method=method, timeout=timeout,
-                        allowed_hosts=session.allowed_hosts,
-                    ),
-                )
+
+                async def connect() -> tuple[httpx.URL, httpx.Response]:
+                    return await stack.enter_async_context(
+                        open_remote(
+                            target.url, allow_http=session.allow_http, headers=headers, proxy=session.proxy,
+                            method=method, timeout=timeout, allowed_hosts=session.allowed_hosts,
+                        ),
+                    )
+
+                try:
+                    url, upstream = await connect()
+                except (TimeoutError, httpx.TimeoutException):
+                    # Only retry a scoped GET before receiving upstream headers.
+                    # Never restart a partially delivered segment or retry an HTTP refusal.
+                    if session.allowed_hosts is None or method != "GET":
+                        raise
+                    url, upstream = await connect()
                 if upstream.status_code == 416:
                     response_headers = _SAFE_RESPONSE_HEADERS.copy()
                     if content_range := upstream.headers.get("content-range"):
