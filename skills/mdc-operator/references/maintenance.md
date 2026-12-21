@@ -89,9 +89,13 @@
 
 先用 `intake.job`、`intake.status` 和 `intake.pipeline` 读取原任务和作品：
 
-- OpenList/115 的 10008“任务已存在”按离线成功接管，不重交、不自动换磁。
-  `status=done`、`stage=organizing` 表示仍在查找既有文件和补 STRM，不能当作可播放。
-  查找超时保留成功状态并记录缺少结果的原因；已有本地任务用
+- 批次优先用 `intake.receipts` 传入 `info_hashes`，每次最多 200 个完整的十六进制哈希。
+  只计 `stage=in_library` 且 `exported=true`，歧义、未查到、导出缺失和失败分别列出。
+  有 STRM 仍不能证明 Emby 已索引或可播放。等待后台整理时交还任务，避免循环调用。
+- OpenList/115 的 10008 表示已受理。核验中为 `verifying`，超时转为 `result_missing`。
+  已核实 115 原任务状态为 -1 时，可用 `intake.failed_result` 传原 task_id、info_hash、
+  provider_status 和实际 progress 纠正旧的未匹配记录。不要将未完成文件导出。
+  已有本地任务用
   `intake.recover {"task_id":"REPLACE_OFFLINE_TASK_ID"}` 重新交给轮询器核对结果并补导出。
   它不提交第二次下载，返回 `rechecking` 仍是等待核对。源文件找不到或权限/配置有误时按实际错误收口。
 - 已完成却缺导出、或导出失败，也用 `intake.recover`，保留原下载身份和远端任务 ID。
@@ -110,6 +114,13 @@
 
 执行后持续读原 `intake.job`，报告 `status/stage/error/strm_path`；必要时用播放解析核对媒体服务器状态。
 不能以 HTTP 200、重新进入 running 或发送了通知来认定收口完成。
+
+## 重复档案与离线媒体归属
+
+`works.merge` 传入原始占位 work_id、task_id、完整 info_hash 与已有同哈希磁力的 target_id。
+先预演。用户明确要求合并且返回 planned 后，沿用原参数和 dry_run=false。回读原任务、
+目标作品和导出回执。只合并同哈希的原始占位档案，保留原离线编号、媒体路径与目标元数据。
+不动源文件。活动任务、已有其他归属或独立资料会返回冲突，停止重复尝试并报告具体原因。
 
 ## ed2k 和其它链接
 

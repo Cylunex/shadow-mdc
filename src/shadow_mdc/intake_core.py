@@ -610,23 +610,36 @@ def _has_subtitle(strm_path: str | None) -> bool:
 
 
 def _stage(task: PanOfflineTask) -> str:
+    if task.status in {"running", "done"} and (task.recovery_json or {}).get("existing_result_pending"):
+        return "verifying"
     if task.status == "running":
         return "downloading"
+    if task.error and not task.strm_path and "no matching result" in task.error:
+        return "result_missing"
+    if task.error and task.status in {"done", "completed"}:
+        return "export_failed"
     if task.status in {"done", "completed"}:
-        return "in_library" if task.strm_path else "organizing"
+        if not task.strm_path:
+            return "organizing"
+        try:
+            path = Path(task.strm_path)
+            return "in_library" if path.is_file() and path.stat().st_size > 0 else "export_missing"
+        except OSError:
+            return "export_missing"
     return task.status
 
 
 def job_out(task: PanOfflineTask, work: Work | None) -> JobOut:
     projection = project_offline(task)
+    stage = _stage(task)
     return JobOut(
         job_id=task.id,
         work_id=task.work_id,
         code=work.primary_code if work is not None else None,
-        status=task.status,
-        stage=_stage(task),
+        status="failed" if stage == "result_missing" else task.status,
+        stage=stage,
         progress=float(task.progress or 0.0),
-        download_state=projection.download_state or None,
+        download_state="result_missing" if stage == "result_missing" else projection.download_state or None,
         info_hash=task.info_hash or None,
         directory_id=task.directory_id,
         backend=task.backend or "115_open",

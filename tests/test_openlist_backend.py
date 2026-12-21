@@ -517,8 +517,8 @@ def test_exists_error_accepts_before_result_is_visible(
     async def scenario() -> None:
         with database.session() as session:
             result = await enqueue_work_offline(Repository(session), pan, work_id, url=MAGNET)
-            assert result.task.status == "done"
-            assert result.task.progress == 100.0
+            assert result.task.status == "running"
+            assert result.task.progress == 0.0
             assert result.task.recovery_json is not None
             assert result.task.recovery_json["existing_result_pending"] is True
         async with httpx.AsyncClient() as http:
@@ -526,7 +526,7 @@ def test_exists_error_accepts_before_result_is_visible(
             assert await poller.poll_once() is True
             with database.session() as session:
                 row = Repository(session).list_pan_offline_tasks()[0]
-                assert row.status == "done" and row.strm_path is None
+                assert row.status == "running" and row.strm_path is None
         fake.add_result("ABC-123", [("ABC-123.mp4", 5_000)])
         # Pending result discovery survives a poller restart without another submit.
         async with httpx.AsyncClient() as http:
@@ -623,17 +623,17 @@ def test_finished_task_result_lookup_is_bounded(
             assert await poller.poll_once() is True
             with database.session() as session:
                 row = Repository(session).list_pan_offline_tasks()[0]
-                assert row.status == ("done" if duplicate else "running")
+                assert row.status == "running"
             assert await poller.poll_once() is True
             assert await poller.poll_once() is False
             with database.session() as session:
                 row = Repository(session).list_pan_offline_tasks()[0]
-                assert row.status == ("done" if duplicate else "failed")
+                assert row.status == "failed"
                 assert "no matching result" in (row.error or "")
                 assert row.recovery_json is not None
                 assert not row.recovery_json.get("existing_result_pending")
                 assert not row.recovery_json.get("action")
-                assert not row.recovery_json.get("exhausted")
+                assert bool(row.recovery_json.get("exhausted")) == duplicate
         assert len([call for call in fake.calls if call[1] == "/api/fs/add_offline_download"]) == 1
         await pan.aclose()
 
@@ -728,7 +728,7 @@ def test_failover_stops_after_replacement_already_exists(
             await poller.poll_once()
             with database.session() as session:
                 row = Repository(session).list_pan_offline_tasks()[0]
-                assert row.status == "done" and row.info_hash == "B" * 40
+                assert row.status == "running" and row.info_hash == "B" * 40
                 assert row.recovery_json is not None
                 assert row.recovery_json["existing_result_pending"] is True
                 assert row.recovery_json["action"] == ""

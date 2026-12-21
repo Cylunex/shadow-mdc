@@ -593,7 +593,7 @@ class PanOfflinePoller:
                     state.stalled = False
                     state.reason = None
                     repo.update_pan_offline_task(
-                        row, status="done", progress=100.0, remote_task_id=task.id or None,
+                        row, status="running", progress=0.0, remote_task_id=task.id or None,
                         error=None, recovery_json=state.to_dict(),
                     )
                     finished.append((task_id, target, url, None))
@@ -721,6 +721,8 @@ class PanOfflinePoller:
                         accepted_existing = state.existing_result_pending
                         state.existing_result_pending = False
                         if accepted_existing:
+                            # Never automatically resubmit this digest or switch the source.
+                            state.exhausted = True
                             missing_error = (
                                 "OpenList offline task already exists (accepted); "
                                 f"no matching result was found under {target}"
@@ -733,7 +735,8 @@ class PanOfflinePoller:
                             missing_error = f"OpenList task not found and no matching result under {target}"
                         repo.update_pan_offline_task(
                             row,
-                            status="done" if accepted_existing else "failed",
+                            status="failed",
+                            progress=0.0 if accepted_existing else row.progress,
                             recovery_json=state.to_dict(),
                             error=missing_error,
                         )
@@ -796,6 +799,7 @@ class PanOfflinePoller:
                 if state.action or state.verified_result_name != verified_name:
                     return
                 state.existing_result_pending = False
+                state.exhausted = False
                 repo.update_pan_offline_task(
                     row,
                     status="done",

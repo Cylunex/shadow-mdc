@@ -53,9 +53,12 @@ from .skill_operations import (
     CatalogHealthInput,
     ClassificationFill,
     DiscardPlaceholderInput,
+    FailedResult,
     FillInput,
     IntakeItem,
     LinkInput,
+    MergePlaceholder,
+    ReceiptsInput,
     RecoverResultInput,
     TagsEdit,
 )
@@ -641,6 +644,18 @@ CAPABILITIES: tuple[Capability, ...] = (
         MagnetSubmitInput,
         "POST",
         "/api/intake/v1/offline/magnet",
+    ),
+    Capability(
+        "intake.receipts", "按完整哈希批量回查入库结果,核实 STRM 文件,不提交下载。",
+        "read", ReceiptsInput, "POST", "/api/operator/v1/receipts",
+    ),
+    Capability(
+        "intake.failed_result", "按原任务及哈希纠正已核实为115失败的历史待查记录,不删除文件或重交。",
+        "write", FailedResult, "POST", "/api/operator/v1/failed-result",
+    ),
+    Capability(
+        "works.merge", "将原始磁力占位档案及离线媒体归入相同哈希的目标作品,默认预演,不搬动文件。",
+        "write", MergePlaceholder, "POST", "/api/operator/v1/merge",
     ),
     Capability(
         "intake.jobs",

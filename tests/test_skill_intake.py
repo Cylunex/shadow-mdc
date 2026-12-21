@@ -152,7 +152,9 @@ def test_preview_is_read_only_and_cannot_be_switched_to_submit(client: TestClien
     assert app.state.runtime.library_prefs_store.load().want_list == []
 
 
-def test_number_intake_is_deduplicated_and_completion_is_reported_separately(client: TestClient) -> None:
+def test_number_intake_is_deduplicated_and_completion_is_reported_separately(
+    client: TestClient, tmp_path: Path,
+) -> None:
     first = call(client, "intake.code.submit", {"code": "SSIS-123"})
     assert first["action"] == "submitted" and first["dry_run"] is False
     second = call(client, "intake.code.submit", {"code": "ssis123"})
@@ -168,7 +170,10 @@ def test_number_intake_is_deduplicated_and_completion_is_reported_separately(cli
         repo = Repository(session)
         task = repo.get_pan_offline_task(str(first["job_id"]))
         assert task is not None
-        repo.update_pan_offline_task(task, status="done", strm_path="/REPLACE_EXPORT/SSIS-123.strm")
+        path = tmp_path / "test.strm"
+        repo.update_pan_offline_task(task, status="done", strm_path=str(path))
+    assert call(client, "intake.job", {"job_id": first["job_id"]})["stage"] == "export_missing"
+    path.write_text("https://example.com/clip")
     done = call(client, "intake.job", {"job_id": first["job_id"]})
     assert done["stage"] == "in_library" and done["strm_path"]
     assert call(client, "intake.status", {"code": "SSIS-123"})["in_library"] is True
@@ -220,6 +225,58 @@ def test_custom_directory_without_magnet_does_not_queue_default_watch(
     assert result["action"] == "error" and result["job_id"] is None
     assert result["work_id"] not in runtime.library_prefs_store.load().want_list
     runtime.pan_service.submit_offline_url.assert_not_called()
+
+
+def test_batch_receipts_and_verified_remote_failure(client: TestClient) -> None:
+    item = call(client, "intake.magnet.submit", {"magnet": MAGNET})
+    args = {"task_id": item["job_id"], "info_hash": HASH, "provider_status": -1, "progress": 99}
+    req = {"name": "intake.failed_result", "arguments": args}
+    assert client.post("/api/skill/v1/call", json=req).json()["status"] == 409
+    with app.state.runtime.database.session() as session:
+        task = Repository(session).get_pan_offline_task(str(item["job_id"]))
+        assert task is not None
+        task.status = "done"
+        task.error = "OpenList offline task already exists (accepted); no matching result was found"
+    query = {"name": "intake.receipts", "arguments": {"info_hashes": [HASH.lower(), HASH, "D" * 40]}}
+    rows = client.post("/api/skill/v1/call", json=query).json()["result"]
+    assert [r["stage"] for r in rows] == ["result_missing", "not_found"]
+    assert not any(r["exported"] for r in rows)
+    assert call(client, "intake.failed_result", args)["outcome"] == "corrected"
+    assert call(client, "intake.failed_result", args)["outcome"] == "unchanged"
+    job = call(client, "intake.job", {"job_id": item["job_id"]})
+    assert job["status"] == "failed" and job["progress"] == 99
+
+
+def test_merge_requires_exact_duplicate_and_preserves_export(client: TestClient, tmp_path: Path) -> None:
+    digest = "C" * 40
+    uri = f"magnet:?xt=urn:btih:{digest}"
+    item = call(client, "intake.magnet.submit", {"magnet": uri})
+    path = tmp_path / "clip.strm"
+    path.write_text("https://example.com/test")
+    with app.state.runtime.database.session() as session:
+        repo = Repository(session)
+        target = repo.upsert_provider_record(record(), overwrite=False)
+        target_id = target.id
+        task = repo.get_pan_offline_task(str(item["job_id"]))
+        assert task is not None
+        task.status = "done"
+        task.strm_path = str(path)
+    args = {"work_id": item["work_id"], "task_id": item["job_id"], "target_id": target_id,
+            "info_hash": digest}
+    req = {"name": "works.merge", "arguments": args}
+    assert client.post("/api/skill/v1/call", json=req).json()["status"] == 409
+    with app.state.runtime.database.session() as session:
+        repo = Repository(session)
+        target = repo.get_work(target_id)
+        assert target
+        repo.save_work_magnets(target, [{"uri": uri, "info_hash": digest}], provider="fixture")
+    assert call(client, "works.merge", args)["outcome"] == "planned"
+    assert call(client, "works.merge", {**args, "dry_run": False})["outcome"] == "merged"
+    assert call(client, "works.merge", {**args, "dry_run": False})["outcome"] == "already_merged"
+    job = call(client, "intake.job", {"job_id": item["job_id"]})
+    assert job["work_id"] == target_id and job["strm_path"] == str(path)
+    assert path.read_text() == "https://example.com/test"
+    app.state.runtime.pan_service.submit_offline_url.assert_awaited_once()
 
 
 def test_discard_only_unbound_magnet_placeholder(client: TestClient) -> None:

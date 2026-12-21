@@ -427,6 +427,11 @@ def project_offline(task: PanOfflineTask, *, now: datetime | None = None) -> Off
     elif state.action == "submit":
         download_state = "submitting"
         can_switch = False
+    elif state.existing_result_pending and task.status in {"running", "done"}:
+        download_state = "verifying"
+        can_switch = can_cancel = False
+    elif task.status == "failed" and "no matching result" in (task.error or ""):
+        download_state = "result_missing"
     elif state.exhausted:
         download_state = "exhausted"
         can_switch = False

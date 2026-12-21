@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Set
 from itertools import batched
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -18,6 +18,7 @@ from .classifications import DURATION_FORM_IDS, ClassificationSelection
 from .db.models import (
     CatalogClassificationTerm,
     CatalogPersonCredit,
+    CatalogPlaylist,
     CatalogWorkOrganization,
     CatalogWorkSeries,
     ExternalIdentity,
@@ -25,6 +26,7 @@ from .db.models import (
     MediaEmbyBinding,
     PanOfflineTask,
     SourceSnapshot,
+    SwipeWorkLink,
     Work,
     WorkActor,
     WorkClassification,
@@ -116,6 +118,32 @@ class RecoverResultInput(RecoverInput):
 
 class DiscardPlaceholderInput(WorkTarget, RecoverInput):
     dry_run: bool = True
+
+
+Digest = Annotated[str, Field(pattern=r"^[0-9A-Fa-f]{40}$")]
+
+
+class ReceiptsInput(OperationInput):
+    info_hashes: list[Digest] = Field(min_length=1, max_length=200)
+
+
+class Receipt(BaseModel):
+    info_hash: str
+    stage: str
+    job_id: str | None = None
+    work_id: str | None = None
+    exported: bool = False
+
+
+class FailedResult(RecoverInput):
+    info_hash: Digest
+    progress: float = Field(ge=0, lt=100)
+    provider_status: Literal[-1]
+
+
+class MergePlaceholder(DiscardPlaceholderInput):
+    info_hash: Digest
+    target_id: str = Field(min_length=1, max_length=240)
 
 
 class LinkInput(WorkTarget):
@@ -261,6 +289,128 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             "providers": app_runtime.providers.health_snapshot(),
             "next": page[-1][0] if len(matches) > payload.limit else None,
         }
+
+    @router.post("/receipts")
+    def receipts(payload: ReceiptsInput, request: Request) -> list[Receipt]:
+        """Bounded, exact lookups. Never return paths, URLs or titles to the watcher."""
+        with runtime(request).database.session() as session:
+            digests = list(dict.fromkeys(h.upper() for h in payload.info_hashes))
+            buckets: dict[str, list[PanOfflineTask]] = {}
+            for row in session.scalars(select(PanOfflineTask).where(
+                func.upper(PanOfflineTask.info_hash).in_(digests)
+            )):
+                buckets.setdefault(row.info_hash.upper(), []).append(row)
+            result: list[Receipt] = []
+            for digest in digests:
+                rows = buckets.get(digest, [])
+                if len(rows) != 1:
+                    result.append(Receipt(info_hash=digest, stage="ambiguous" if rows else "not_found"))
+                    continue
+                job = job_out(rows[0], None)
+                result.append(Receipt(info_hash=digest, job_id=job.job_id, work_id=job.work_id,
+                                      stage=job.stage, exported=job.stage == "in_library"))
+            return result
+
+    @router.post("/failed-result")
+    def failed_result(payload: FailedResult, request: Request) -> dict[str, str]:
+        # Only correct legacy duplicates after a provider failure has been verified.
+        with runtime(request).database.session() as session:
+            if session.bind is not None and session.bind.dialect.name == "sqlite":
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            task = session.scalar(select(PanOfflineTask).where(
+                PanOfflineTask.id == payload.task_id
+            ).with_for_update())
+            if not task or task.backend != "openlist" or task.info_hash.upper() != payload.info_hash.upper():
+                raise HTTPException(409, "original task mismatch")
+            state = load_recovery(task)
+            if state.action or state.verified_result_name or state.existing_result_pending or any((
+                task.strm_path, task.file_id, task.remote_name, task.remote_path,
+            )):
+                raise HTTPException(409, "task has a result or operation in progress")
+            reason = "115 offline failed, no complete result verified"
+            if task.status == "failed" and task.error == reason:
+                return {"outcome": "unchanged"}
+            if task.status != "done" or not (task.error or "").startswith(
+                "OpenList offline task already exists (accepted); no matching result"
+            ):
+                raise HTTPException(409, "only a legacy unmatched duplicate can be corrected")
+            state.exhausted = True
+            Repository(session).update_pan_offline_task(
+                task, status="failed", progress=payload.progress, error=reason, recovery_json=state.to_dict()
+            )
+            return {"outcome": "corrected"}
+
+    @router.post("/merge")
+    def merge(payload: MergePlaceholder, request: Request) -> dict[str, str]:
+        """Consolidate one exact duplicate without touching media or changing its export path."""
+        rt = runtime(request)
+        digest = payload.info_hash.upper()
+        with rt.database.session() as session:
+            if session.bind is not None and session.bind.dialect.name == "sqlite" and not payload.dry_run:
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            repo = Repository(session)
+            source = repo.get_work(payload.work_id)
+            target = repo.get_work(payload.target_id)
+            task = repo.get_pan_offline_task(payload.task_id)
+            result = {"source_id": payload.work_id, "target_id": payload.target_id,
+                      "task_id": payload.task_id}
+            if not target or not task or task.info_hash.upper() != digest or (
+                payload.work_id == payload.target_id
+            ):
+                raise HTTPException(409, "task, digest or target mismatch")
+            if not source and task.work_id == target.id:
+                return {**result, "outcome": "already_merged"}
+            if not source or task.work_id != source.id or task.status not in {"done", "failed"}:
+                raise HTTPException(409, "source mismatch or task still active")
+            state = load_recovery(task)
+            if state.action or state.existing_result_pending or len(repo.list_pan_offline_tasks(
+                work_id=source.id, limit=2
+            )) != 1:
+                raise HTTPException(409, "source has other operations")
+            magnets = repo.list_work_magnets(source.id)
+            keep = [m for m in repo.list_work_magnets(target.id) if m.info_hash.upper() == digest]
+            if len(keep) != 1 or len(magnets) != 1 or magnets[0].info_hash.upper() != digest or (
+                magnets[0].provider != MAGNET_INGEST_PROVIDER
+                or repo.find_pan_offline_by_hash(target.id, digest)
+            ):
+                raise HTTPException(409, "requires one identical target magnet without competing tasks")
+            identities = {(r.provider, r.value.upper()) for r in repo.identities_for_work(source.id)}
+            if identities != {(MAGNET_INGEST_PROVIDER, digest), ("btih", digest)} or source.primary_code or (
+                source.family != "unknown" or source.field_locks or source.actors or source.directors or
+                set(source.tags or []) != set(MAGNET_INGEST_TAGS) or
+                set((source.field_sources or {}).values()) != {MAGNET_INGEST_PROVIDER} or
+                any((source.original_title, source.original_plot, source.plot, source.artwork,
+                     source.nfo_details,
+                     source.studio, source.label, source.series, source.release_date, source.runtime_seconds,
+                     source.rating_value, source.reviews))
+            ):
+                raise HTTPException(409, "source has independent metadata")
+            if (source.id in rt.library_prefs_store.load().want_list or repo.collections_for_work(source.id)
+                or any(source.id in ids for ids in session.scalars(select(CatalogPlaylist.work_ids)))
+                or any(session.scalar(select(exists().where(model.work_id == source.id))) for model in (
+                    MediaAsset, WorkActor, SwipeWorkLink, MediaEmbyBinding, WorkClassification, WorkTaxonomy,
+                    CatalogPersonCredit, CatalogWorkOrganization, CatalogWorkSeries,
+                ))):
+                raise HTTPException(409, "source has independent references")
+            snapshots = list(session.scalars(
+                select(SourceSnapshot).where(SourceSnapshot.work_id == source.id)
+            ))
+            if any(s.provider != MAGNET_INGEST_PROVIDER for s in snapshots):
+                raise HTTPException(409, "additional source metadata")
+            if session.scalar(select(exists().where(SourceSnapshot.work_id == target.id,
+                                                     SourceSnapshot.provider == MAGNET_INGEST_PROVIDER))):
+                raise HTTPException(409, "target already has magnet metadata")
+            if payload.dry_run:
+                return {**result, "outcome": "planned"}
+            task.work_id = target.id
+            task.magnet_id = keep[0].id
+            for identity in repo.identities_for_work(source.id):
+                identity.work_id = target.id
+            for snapshot in snapshots:
+                snapshot.work_id = target.id
+            session.flush()
+            repo.delete_work(source.id)
+            return {**result, "outcome": "merged"}
 
     @router.post("/discard-placeholder")
     def discard_placeholder(payload: DiscardPlaceholderInput, request: Request) -> dict[str, str]:

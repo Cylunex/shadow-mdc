@@ -367,8 +367,8 @@ class OfflineRecoveryController:
                 task.remote_path = None
                 task.strm_path = None
                 updates: dict[str, object] = {
-                    "status": "done" if state.existing_result_pending else "running",
-                    "progress": 100.0 if state.existing_result_pending else 0.0,
+                    "status": "running",
+                    "progress": 0.0,
                     "error": None,
                     "info_hash": info_hash,
                     "url": next_url,

@@ -211,8 +211,8 @@ async def _submit_and_track(
         info_hash=info_hash, magnet_id=magnet_id, url=url
     )
     recovery.existing_result_pending = bool(submit_result.get("already_exists"))
-    task_status = "done" if recovery.existing_result_pending else "running"
-    task_progress = 100.0 if recovery.existing_result_pending else 0.0
+    task_status = "running"
+    task_progress = 0.0
 
     existing = repo.find_pan_offline_by_hash(work_id, info_hash)
     if existing is not None:
