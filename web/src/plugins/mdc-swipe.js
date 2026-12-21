@@ -178,16 +178,22 @@ export default function (hg) {
       }
       // Only local HPP sources have a second level with per-category filters.
       // Never probe each sidecar or TVBox site while opening the directory.
-      for (const site of directory) {
+      const visible = directory.filter(site =>
+        (site.capabilities || []).some(c => ["home", "feed", "catalog"].includes(c)));
+      const fetched = await Promise.all(visible.map(site => {
         const caps = site.capabilities || [];
-        if (!caps.some(c => ["home", "feed", "catalog"].includes(c))) continue;
+        if (site.kind !== "hpp" || !caps.includes("catalog")) return Promise.resolve([]);
+        return categories(account, site.id, ctx).catch(err => {
+          if (ctx.signal?.aborted || err.code === "AUTH_EXPIRED") throw err;
+          return [];
+        });
+      }));
+      for (const [index, site] of visible.entries()) {
+        const caps = site.capabilities || [];
         const group = { id: site.id, label: site.name };
         if (site.kind === "hpp" && caps.includes("catalog")) {
           const children = [];
-          const rows = await categories(account, site.id, ctx).catch(err => {
-            if (ctx.signal?.aborted || err.code === "AUTH_EXPIRED") throw err;
-            return [];
-          });
+          const rows = fetched[index];
           if (caps.includes("feed") || caps.includes("home")) {
             children.push({ id: await route(account, { site: site.id }, "all"), label: "推荐" });
           }
@@ -237,9 +243,14 @@ export default function (hg) {
       const sources = (await sites(account, ctx)).filter(s => s.capabilities.includes("search"));
       if (!sources.length) return [];
       const filters = [{ id: "mdc_site", label: "站点", options: sources.map(s => ({ id: s.id, label: s.name })) }];
-      for (const source of sources.filter(s => s.capabilities.includes("searchFilters"))) {
-        const payload = await request(account, "filters", ctx, { site: source.id });
-        for (const field of payload.filters) {
+      const filterSources = sources.filter(s => s.capabilities.includes("searchFilters"));
+      const payloads = await Promise.all(filterSources.map(source =>
+        request(account, "filters", ctx, { site: source.id }).catch(err => {
+          if (ctx.signal?.aborted || err.code === "AUTH_EXPIRED") throw err;
+          return { filters: [] };
+        })));
+      for (const [index, source] of filterSources.entries()) {
+        for (const field of payloads[index]?.filters || []) {
           const id = await route(account, { site: source.id, filter: field.id }, "filter:" + field.id);
           filters.push({ ...field, id, label: source.name + " · " + field.label });
         }
@@ -268,7 +279,12 @@ export default function (hg) {
       return { items: [{ id, title: mix ? "混刷推荐" : station.name, layout: "row", items: page.items,
         more: Boolean(page.next) }], next: null };
     }
-    const [site, cursor] = params.cursor ? JSON.parse(params.cursor) : [sources[0]?.id, null];
+    let parsedCursor;
+    if (params.cursor) {
+      try { parsedCursor = JSON.parse(params.cursor); } catch { expired(); }
+      if (!Array.isArray(parsedCursor)) expired();
+    }
+    const [site, cursor] = parsedCursor ?? [sources[0]?.id, null];
     if (!site) return { items: [], next: null };
     const index = sources.findIndex(s => s.id === site);
     if (index < 0) expired();

@@ -11,6 +11,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -135,9 +136,12 @@ class SubscriptionWatchStateStore:
 
     def save(self, status: SubscriptionWatchStatus) -> SubscriptionWatchStatus:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self._path.with_suffix(f"{self._path.suffix}.tmp")
-        temporary.write_text(status.model_dump_json(indent=2) + "\n", encoding="utf-8")
-        temporary.replace(self._path)
+        temporary = self._path.with_suffix(f"{self._path.suffix}.{uuid4().hex}.tmp")
+        try:
+            temporary.write_text(status.model_dump_json(indent=2) + "\n", encoding="utf-8")
+            temporary.replace(self._path)
+        finally:
+            temporary.unlink(missing_ok=True)
         return status
 
 

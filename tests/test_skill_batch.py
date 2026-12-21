@@ -219,3 +219,43 @@ def test_receipt_streaming_and_symlinks(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(Path, "read_bytes", lambda *_: pytest.fail("loaded full history"))
     result = run_batch(manifest, receipt, lambda *_: pytest.fail("unexpected replay"), pace_seconds=0)
     assert result["ok"] and receipt.read_text().endswith("\n")
+
+
+def test_batch_check_recovers_magnet_evidence_via_receipts(tmp_path: Path) -> None:
+    digest = "A" * 40
+    manifest = tmp_path / "batch.json"
+    receipt = tmp_path / "receipt.jsonl"
+    manifest.write_text(
+        json.dumps({
+            "calls": [
+                {"name": "intake.magnet.submit", "arguments": {"magnet": f"magnet:?xt=urn:btih:{digest}"}}
+            ]
+        })
+    )
+    run_batch(manifest, receipt, lambda *_: {"status": 503, "ok": False}, pace_seconds=0)
+
+    def read(name: str, arguments: dict[str, JsonValue]) -> JsonValue:
+        assert name == "intake.receipts" and arguments == {"info_hashes": [digest]}
+        return {
+            "ok": True,
+            "result": [
+                {
+                    "info_hash": digest,
+                    "job_id": "job-1",
+                    "work_id": "work-1",
+                    "stage": "in_library",
+                    "exported": True,
+                }
+            ],
+        }
+
+    rows = check_batch(manifest, receipt, read)["unknown"]
+    assert isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+    assert rows[0]["lookup"] == "intake.receipts"
+    assert rows[0]["evidence"] == {
+        "info_hash": digest,
+        "job_id": "job-1",
+        "work_id": "work-1",
+        "stage": "in_library",
+        "exported": True,
+    }

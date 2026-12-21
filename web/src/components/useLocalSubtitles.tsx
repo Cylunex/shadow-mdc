@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { appUrl } from "../api";
 import type { PlaySource, Subtitle } from "../lib/playbackSources";
@@ -18,6 +18,11 @@ export function useLocalSubtitles(source: PlaySource | null, embedded: boolean, 
   const [shown, setShown] = useState(true);
   const [selected, setSelected] = useState<string>();
   const [failed, setFailed] = useState<Set<string>>(() => new Set());
+  const sourceUrl = source?.url;
+  useEffect(() => {
+    setSelected(undefined);
+    setFailed(new Set());
+  }, [sourceUrl]);
   if (source?.kind !== "local") return {};
   const tracks: Subtitle[] = source.subtitles?.length ? source.subtitles
     : source.subtitle_url ? [{ url: source.subtitle_url, label: "外挂字幕" }] : [];

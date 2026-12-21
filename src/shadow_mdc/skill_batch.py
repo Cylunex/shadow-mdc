@@ -14,6 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from .media.magnets import info_hash_from_uri
 from .normalize_code import catalog_code_key, normalize_code
 
 
@@ -136,6 +137,15 @@ def check_batch(
         task_id = body.get("task_id") if isinstance(body, dict) else None
         code = operation.arguments.get("code")
         work_id = operation.arguments.get("work_id")
+        raw_hash = operation.arguments.get("info_hash")
+        raw_magnet = operation.arguments.get("magnet")
+        info_hash = (
+            raw_hash.strip().upper()
+            if isinstance(raw_hash, str) and len(raw_hash.strip()) == 40
+            else info_hash_from_uri(raw_magnet)
+            if isinstance(raw_magnet, str) and raw_magnet
+            else None
+        )
         target: dict[str, JsonValue]
         if isinstance(job_id, str) and job_id:
             lookup, target = "intake.job", {"job_id": job_id}
@@ -151,6 +161,8 @@ def check_batch(
             target = {"work_id": work_id}
         elif isinstance(code, str) and code:
             lookup, target = "intake.status", {"code": code}
+        elif info_hash:
+            lookup, target = "intake.receipts", {"info_hashes": [info_hash]}
         else:
             lookup, target = "", {}
         row: dict[str, JsonValue] = {
@@ -160,10 +172,12 @@ def check_batch(
         if lookup:
             result = call(lookup, target)
             value = result.get("result") if isinstance(result, dict) and result.get("ok") is True else None
+            if lookup == "intake.receipts" and isinstance(value, list) and len(value) == 1:
+                value = value[0]
             if isinstance(value, dict):
                 public_fields: tuple[str, ...] = (
                     "id", "job_id", "code", "status", "state", "stage",
-                    "work_id", "in_catalog", "in_library", "subtitle",
+                    "work_id", "in_catalog", "in_library", "subtitle", "info_hash", "exported",
                 )
                 if lookup == "classifications.work":
                     public_fields += ("contents", "types", "forms", "languages", "regions", "release_year")

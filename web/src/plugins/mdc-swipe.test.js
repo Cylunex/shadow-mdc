@@ -203,3 +203,23 @@ it("keeps distinct sources when a mixed search result returns with a new queue t
   }
   expect(selected).toEqual(["asset", "cloud", "site-a", "site-b", "asset"]);
 });
+
+it("isolates failing search filter sources and rejects corrupt browse cursors", async () => {
+  const { login, plugin, fetch } = host();
+  await login();
+  fetch.mockImplementation(async ({ url, body }) => {
+    const path = new URL(url).pathname.split("/").at(-1);
+    if (path === "sites") return response({ sites: [
+      { id: "hpp:bad", kind: "hpp", name: "故障站", capabilities: ["search", "searchFilters", "home"] },
+      { id: "hpp:ok", kind: "hpp", name: "正常站", capabilities: ["search", "searchFilters", "home"] },
+    ] });
+    if (path === "filters" && body?.json?.site === "hpp:bad") return response({ detail: "down" }, 502);
+    if (path === "filters" && body?.json?.site === "hpp:ok") {
+      return response({ filters: [{ id: "year", label: "年份", options: [{ id: "2026", label: "2026" }] }] });
+    }
+    throw new Error(path);
+  });
+  const filters = await plugin.search.getFilters({}, ctx);
+  expect(filters.map(f => f.label)).toEqual(["站点", "正常站 · 年份"]);
+  await expect(plugin.home.getSections({ cursor: "{not-json" }, ctx)).rejects.toMatchObject({ code: "NOT_FOUND" });
+});
