@@ -84,6 +84,9 @@ def create_swipe_proxy_router(settings: Settings) -> APIRouter:
         # Map /api/swipe/<rest> → sidecar /api/<rest>
         # Also accept /api/swipe/api/<rest> (legacy SWIPEFEED_BASE style) → /api/<rest>
         rest = path.lstrip("/")
+        if any(segment in (".", "..") for segment in rest.replace("\\", "/").split("/")):
+            # urljoin would resolve dot segments and escape the sidecar /api namespace.
+            return JSONResponse({"error": "invalid swipe path"}, status_code=400)
         target_path = f"/{rest}" if rest.startswith("api/") else f"/api/{rest or 'sites'}"
         query = request.url.query
         url = urljoin(upstream + "/", target_path.lstrip("/"))

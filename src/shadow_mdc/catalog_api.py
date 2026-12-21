@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -1214,12 +1215,17 @@ def build_catalog_router(
                 **legacy_facets,
             }
 
+    def _person_image_url(runtime_state: Runtime, person_id: str) -> str | None:
+        with runtime_state.database.session() as session:
+            _sync_people(runtime_state, session)
+            return stored_person(session, person_id).image_url
+
     @router.get("/people/{person_id}/image")
     async def person_image(person_id: str, request: Request) -> FileResponse:
-        with runtime(request).database.session() as session:
-            _sync_people(runtime(request), session)
-            profile = stored_person(session, person_id)
-        url = actor_images().display_url(profile.image_url) or ""
+        # A portrait grid issues many of these at once. Keep the index sync and
+        # SQLite reads off the event loop so streams and other requests stay responsive.
+        image_url = await asyncio.to_thread(_person_image_url, runtime(request), person_id)
+        url = actor_images().display_url(image_url) or ""
         lazy_prefix = "/api/actor-images/remote/"
         if url.startswith(lazy_prefix) and valid_key(url[len(lazy_prefix):]):
             path = await actor_images().localize(url[len(lazy_prefix):])
@@ -1352,6 +1358,13 @@ def build_catalog_router(
                 content.extend(chunk)
                 if len(content) > 5 * 1024 * 1024:
                     raise HTTPException(413, "portrait must be at most 5 MiB")
+            return await asyncio.to_thread(
+                _store_person_image, runtime(request), person_id, revision, bytes(content),
+            )
+
+        def _store_person_image(
+            runtime_state: Runtime, person_id: str, revision: int, content: bytes,
+        ) -> CatalogPerson:
             extension = (".png" if content.startswith(b"\x89PNG\r\n\x1a\n") else ".jpg"
                          if content.startswith(b"\xff\xd8\xff") else ".webp"
                          if content.startswith(b"RIFF") and content[8:12] == b"WEBP" else None)
@@ -1364,13 +1377,13 @@ def build_catalog_router(
                     image.verify()
             except (UnidentifiedImageError, OSError, ValueError) as exc:
                 raise HTTPException(415, "invalid image") from exc
-            with runtime(request).database.session() as session:
-                _sync_people(runtime(request), session)
+            with runtime_state.database.session() as session:
+                _sync_people(runtime_state, session)
                 current = stored_person(session, person_id, private=True)
                 if current.revision != revision:
                     raise HTTPException(409, "person changed; reload")
                 filename = "person-" + hashlib.sha256(content).hexdigest() + extension
-                directory = runtime(request).settings.data_dir / "actor-images"
+                directory = runtime_state.settings.data_dir / "actor-images"
                 directory.mkdir(parents=True, exist_ok=True)
                 path = directory / filename
                 if not path.exists():

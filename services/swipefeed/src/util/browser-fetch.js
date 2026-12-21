@@ -160,11 +160,23 @@ export async function renderHtml(url, { timeoutMs = TIMEOUT_MS, selector } = {})
         removeProfile(profile);
         return resolve(null);
       }
-    let out = '';
-    child.stdout.on('data', (d) => { out += d.toString(); });
+    // Decode once at the end: a per-chunk toString() splits multi-byte (CJK) characters
+    // that straddle pipe chunks. Cap the DOM so a runaway page cannot exhaust memory.
+    const chunks = [];
+    let size = 0;
+    const output = () => {
+      const html = Buffer.concat(chunks).toString('utf8');
+      return html.length > 500 ? html : null;
+    };
+    child.stdout.on('data', (d) => {
+      if (done) return;
+      size += d.length;
+      if (size > MAX_DOM_BYTES) { finish(null); return; }
+      chunks.push(d);
+    });
     child.on('error', () => finish(null));
-    child.on('close', () => finish(out && out.length > 500 ? out : null));
-    timer = setTimeout(() => finish(out && out.length > 500 ? out : null), timeoutMs);
+    child.on('close', () => finish(output()));
+    timer = setTimeout(() => finish(output()), timeoutMs);
     });
   } finally {
     releaseSlot();
@@ -183,6 +195,7 @@ export function clearBrowserCache() {
 // 把页面真正请求的 .mp4/.m3u8 记下来 —— 拿到的就是播放器自己认可的地址。
 
 const MEDIA_RE = /\.(?:mp4|m3u8|m4v)(?:\?|$)/i;
+const MAX_DOM_BYTES = 16 * 1024 * 1024;
 
 // ——— 全局并发闸：每跑一次都是独立 Chrome 进程，同时开太多会把机器拖死 ———
 const MAX_CHROME_JOBS = 2;

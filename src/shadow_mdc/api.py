@@ -1864,6 +1864,12 @@ async def task_events_stream(request: Request) -> StreamingResponse:
     hub = app_runtime.task_events
     event = await hub.subscribe()
 
+    def snapshot() -> str:
+        with app_runtime.database.session() as session:
+            rows = Repository(session).list_task_runs(limit=100)
+            payload = [TaskRunOut.model_validate(item).model_dump(mode="json") for item in rows]
+        return json.dumps(payload, ensure_ascii=False)
+
     async def event_generator() -> AsyncIterator[str]:
         try:
             async for kind in hub.changes(event, heartbeat_seconds=15.0):
@@ -1872,10 +1878,8 @@ async def task_events_stream(request: Request) -> StreamingResponse:
                 if kind == "ping":
                     yield "event: ping\ndata: {}\n\n"
                     continue
-                with app_runtime.database.session() as session:
-                    rows = Repository(session).list_task_runs(limit=100)
-                    payload = [TaskRunOut.model_validate(item).model_dump(mode="json") for item in rows]
-                yield f"event: tasks\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                # Scans publish frequent progress; never serialize 100 rows on the event loop.
+                yield f"event: tasks\ndata: {await asyncio.to_thread(snapshot)}\n\n"
         finally:
             await hub.unsubscribe(event)
 

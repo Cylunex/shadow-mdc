@@ -353,6 +353,8 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
     if (!el || picker || station) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "j" && event.key !== "k") return;
+      // Leave browser and OS shortcuts such as Ctrl/Cmd+K alone.
+      if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "SELECT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
       event.preventDefault();

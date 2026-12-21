@@ -110,6 +110,8 @@ class BrowserStreams:
         session = self.sessions.get(key)
         if session is None or session.prefix != prefix or session.deadline < monotonic():
             raise LookupError("播放地址已过期")
+        # Keep sessions in use; new probes and preloads must evict idle ones first.
+        self.sessions.move_to_end(key)
         return session
 
     async def response(

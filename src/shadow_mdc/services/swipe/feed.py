@@ -1,6 +1,7 @@
 """One feed for tube sources, HPP modules and verified TVBox catalogs."""
 
 import asyncio
+import logging
 import random
 import secrets
 from collections import OrderedDict
@@ -23,6 +24,7 @@ from .tube import Tube
 
 SourceId = Annotated[str, Field(pattern=r"^(tube|hpp|tvbox):[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")]
 _UPSTREAM_ERRORS = (OSError, TimeoutError, ValueError, LookupError, httpx.HTTPError, httpx.InvalidURL)
+logger = logging.getLogger(__name__)
 
 
 class Source(Site):
@@ -317,7 +319,12 @@ class SwipeHub:
         async def read(lane: Lane) -> Page | None:
             if lane.pending:
                 return Page(items=list(lane.pending), nextCursor=lane.cursor)
-            return await self._read(lane, query, client, tvbox, prefix)
+            try:
+                return await self._read(lane, query, client, tvbox, prefix)
+            except Exception:
+                # One misbehaving source must not discard the cards of every other lane.
+                logger.warning("swipe source %s failed", lane.source.id, exc_info=True)
+                return None
 
         tasks = [asyncio.create_task(read(lane)) for lane in lanes]
         try:

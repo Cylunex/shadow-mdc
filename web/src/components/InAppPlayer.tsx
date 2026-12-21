@@ -35,6 +35,7 @@ type HlsCtor = new (config?: Record<string, unknown>) => {
   destroy: () => void;
   on: (event: string, cb: (...args: unknown[]) => void) => void;
   startLoad: (startPosition?: number) => void;
+  recoverMediaError?: () => void;
 };
 
 declare global {
@@ -293,9 +294,17 @@ function PlayerSession({
               });
               else setStatus("idle");
             });
+            let mediaRecovered = false;
             hls.on(Hls.Events.ERROR || "hlsError", (_evt, data) => {
               const d = data as { fatal?: boolean; type?: string; details?: string };
               if (signal.aborted || !d?.fatal) return;
+              // A fatal decode/append error is often transient: let hls.js rebuild the
+              // media buffer once before abandoning a source that otherwise works.
+              if (d.type === "mediaError" && !mediaRecovered && hls.recoverMediaError) {
+                mediaRecovered = true;
+                hls.recoverMediaError();
+                return;
+              }
               destroyHls();
               tryFailover(d.details || d.type || "HLS 错误");
             });

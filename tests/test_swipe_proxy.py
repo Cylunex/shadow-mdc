@@ -90,6 +90,46 @@ def test_swipe_proxy_maps_paths(monkeypatch: pytest.MonkeyPatch) -> None:
         assert len(clients) == 1
         assert "authorization" not in requests[-1].headers and "cookie" not in requests[-1].headers
 
+        seen.clear()
+        for escaped in ("/api/swipe/api/%2e%2e/admin", "/api/swipe/%2E%2E/%2e%2e/index.html"):
+            assert client.get(escaped).status_code == 400
+        assert seen == []
+
+
+def test_stream_lookup_keeps_active_session_ahead_of_new_probes() -> None:
+    from shadow_mdc.services.tvbox_stream import BrowserStreams
+
+    streams = BrowserStreams()
+    first = streams.issue("a", "https://example.com/a.mp4", "", {}, allow_http=False, prefix="/p")
+    active = first.split("/")[-2]
+    for index in range(31):
+        streams.issue("probe", f"https://example.com/{index}.mp4", "", {}, allow_http=False, prefix="/p")
+        streams.lookup(active, "/p")
+    streams.issue("probe", "https://example.com/late.mp4", "", {}, allow_http=False, prefix="/p")
+    assert streams.lookup(active, "/p").site_id == "a"
+
+
+async def test_feed_batch_isolates_an_unexpected_source_failure() -> None:
+    from shadow_mdc.services.swipe.content import Card, Page
+    from shadow_mdc.services.swipe.feed import FeedRequest, Lane, Source, SwipeHub
+
+    hub = SwipeHub.__new__(SwipeHub)
+    good = Source(id="hpp:good", name="good", version="1", capabilities=["feed"], kind="hpp")
+    bad = Source(id="hpp:bad", name="bad", version="1", capabilities=["feed"], kind="hpp")
+
+    async def read(lane: Lane, *args: object) -> Page:
+        if lane.source is bad:
+            raise RuntimeError("plugin bug")
+        card = Card(id="1", title="ok", site="hpp:good", ticket="t", cover=None)
+        return Page(items=[card], nextCursor=None)
+
+    hub._read = read  # type: ignore[method-assign,assignment]
+    query = FeedRequest()
+    pages = await hub._batch([Lane(bad), Lane(good)], query, None, None, "")  # type: ignore[arg-type]
+    assert pages[0] == (None, False)
+    first, _ = pages[1]
+    assert first is not None and [card.id for card in first.items] == ["1"]
+
 
 def test_swipe_entry_mentions_tube(
     tmp_path: Path,
