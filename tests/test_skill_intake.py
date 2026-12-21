@@ -246,6 +246,50 @@ def test_batch_receipts_and_verified_remote_failure(client: TestClient) -> None:
     job = call(client, "intake.job", {"job_id": item["job_id"]})
     assert job["status"] == "failed" and job["progress"] == 99
 
+    # Also allow correcting a newly timed-out duplicate that is already stored as status=failed.
+    with app.state.runtime.database.session() as session:
+        task = Repository(session).get_pan_offline_task(str(item["job_id"]))
+        assert task is not None
+        task.status = "failed"
+        task.progress = 0.0
+        task.error = "OpenList offline task already exists (accepted); no matching result was found"
+    assert call(client, "intake.failed_result", args)["outcome"] == "corrected"
+    job = call(client, "intake.job", {"job_id": item["job_id"]})
+    assert job["status"] == "failed" and job["progress"] == 99
+
+
+def test_recover_rechecks_empty_strm_and_reports_verifying_download_state(
+    client: TestClient, tmp_path: Path,
+) -> None:
+    item = call(client, "intake.magnet.submit", {"magnet": MAGNET})
+    empty_strm = tmp_path / "empty.strm"
+    empty_strm.write_text("")
+    with app.state.runtime.database.session() as session:
+        repo = Repository(session)
+        task = repo.get_pan_offline_task(str(item["job_id"]))
+        assert task is not None
+        task.status = "running"
+        task.recovery_json = {**(task.recovery_json or {}), "existing_result_pending": True}
+    verifying = call(client, "intake.job", {"job_id": item["job_id"]})
+    assert verifying["stage"] == "verifying"
+    assert verifying["download_state"] == "verifying"
+
+    with app.state.runtime.database.session() as session:
+        task = Repository(session).get_pan_offline_task(str(item["job_id"]))
+        assert task is not None
+        task.status = "done"
+        task.recovery_json = {**(task.recovery_json or {}), "existing_result_pending": False}
+        task.strm_path = str(empty_strm)
+    health = call(client, "catalog.health", {"work_id": item["work_id"]})
+    missing_exports = health["offline_without_export"]
+    assert isinstance(missing_exports, list)
+    assert [row["task_id"] for row in missing_exports] == [item["job_id"]]
+    recovered = call(client, "intake.recover", {"task_id": item["job_id"]})
+    assert recovered["outcome"] == "rechecking"
+    recovered_job = recovered["job"]
+    assert isinstance(recovered_job, dict)
+    assert recovered_job["strm_path"] is None
+
 
 def test_merge_requires_exact_duplicate_and_preserves_export(client: TestClient, tmp_path: Path) -> None:
     digest = "C" * 40
@@ -267,9 +311,9 @@ def test_merge_requires_exact_duplicate_and_preserves_export(client: TestClient,
     assert client.post("/api/skill/v1/call", json=req).json()["status"] == 409
     with app.state.runtime.database.session() as session:
         repo = Repository(session)
-        target = repo.get_work(target_id)
-        assert target
-        repo.save_work_magnets(target, [{"uri": uri, "info_hash": digest}], provider="fixture")
+        saved_target = repo.get_work(target_id)
+        assert saved_target is not None
+        repo.save_work_magnets(saved_target, [{"uri": uri, "info_hash": digest}], provider="fixture")
     assert call(client, "works.merge", args)["outcome"] == "planned"
     assert call(client, "works.merge", {**args, "dry_run": False})["outcome"] == "merged"
     assert call(client, "works.merge", {**args, "dry_run": False})["outcome"] == "already_merged"

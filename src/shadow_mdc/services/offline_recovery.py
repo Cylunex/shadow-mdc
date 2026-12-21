@@ -448,10 +448,10 @@ def project_offline(task: PanOfflineTask, *, now: datetime | None = None) -> Off
     elif task.status == "failed":
         download_state = "failed"
     elif task.status == "done":
-        download_state = "verifying" if state.existing_result_pending else "done"
+        download_state = "done"
         can_cancel = False
         can_switch = False
-    if not can_cancel and download_state in {"cancelling", "switching", "submitting"}:
+    if not can_cancel and download_state in {"cancelling", "switching", "submitting", "verifying"}:
         pass
     elif not can_cancel and task.status not in {"cancelled", "done", "failed"}:
         download_state = ""

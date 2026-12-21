@@ -296,10 +296,18 @@ async def _request(module: Module, request: Fetch, refresh: bool) -> bytes:
         or not isinstance(request.cache, CacheHint) or not request.cache.ttlSec > 0
     ):
         return await _fetch(module.config, request)
-    key = sha256(request.model_dump_json().encode()).digest()
+    canonical = json.dumps(
+        request.model_dump(exclude={"cache"}),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    key = sha256(canonical).digest()
     cache = module.responses
+    now = monotonic()
     hit = cache.get(key)
-    if hit and not refresh and hit[0] > monotonic():
+    if hit and not refresh and hit[0] > now:
+        cache[key] = cache.pop(key)
         return hit[1]
     cache.pop(key, None)
     reply = await _fetch(module.config, request)
@@ -308,10 +316,13 @@ async def _request(module: Module, request: Fetch, refresh: bool) -> bytes:
         if envelope.get("status") == 200:
             envelope["fromCache"] = True
             cached = json.dumps(envelope, ensure_ascii=False, allow_nan=False).encode()
+            now = monotonic()
+            for expired in [k for k, (deadline, _) in cache.items() if deadline <= now]:
+                cache.pop(expired, None)
             size = sum(len(value) for _, value in cache.values())
             while cache and (len(cache) >= 32 or size + len(cached) > 2 * 1024 * 1024):
                 size -= len(cache.pop(next(iter(cache)))[1])
-            cache[key] = (monotonic() + min(request.cache.ttlSec, 60), cached)
+            cache[key] = (now + min(request.cache.ttlSec, 60), cached)
     return reply
 
 

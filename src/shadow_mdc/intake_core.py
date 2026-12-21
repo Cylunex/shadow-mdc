@@ -609,7 +609,17 @@ def _has_subtitle(strm_path: str | None) -> bool:
     return bool(find_subtitles(Path(strm_path), code=None))
 
 
-def _stage(task: PanOfflineTask) -> str:
+def has_valid_strm(strm_path: str | None) -> bool:
+    if not strm_path:
+        return False
+    try:
+        path = Path(strm_path)
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def offline_stage(task: PanOfflineTask) -> str:
     if task.status in {"running", "done"} and (task.recovery_json or {}).get("existing_result_pending"):
         return "verifying"
     if task.status == "running":
@@ -621,12 +631,12 @@ def _stage(task: PanOfflineTask) -> str:
     if task.status in {"done", "completed"}:
         if not task.strm_path:
             return "organizing"
-        try:
-            path = Path(task.strm_path)
-            return "in_library" if path.is_file() and path.stat().st_size > 0 else "export_missing"
-        except OSError:
-            return "export_missing"
+        return "in_library" if has_valid_strm(task.strm_path) else "export_missing"
     return task.status
+
+
+def _stage(task: PanOfflineTask) -> str:
+    return offline_stage(task)
 
 
 def job_out(task: PanOfflineTask, work: Work | None) -> JobOut:

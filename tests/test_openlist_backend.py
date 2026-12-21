@@ -521,6 +521,9 @@ def test_exists_error_accepts_before_result_is_visible(
             assert result.task.progress == 0.0
             assert result.task.recovery_json is not None
             assert result.task.recovery_json["existing_result_pending"] is True
+            projected = project_offline(result.task)
+            assert projected.download_state == "verifying"
+            assert projected.can_cancel is False and projected.can_switch is False
         async with httpx.AsyncClient() as http:
             poller = _poller(database, pan, tmp_path / "data", http)
             assert await poller.poll_once() is True

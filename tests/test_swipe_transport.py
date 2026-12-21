@@ -228,6 +228,10 @@ async def test_scoped_get_cache_and_retry(monkeypatch: pytest.MonkeyPatch) -> No
     assert calls == 2
     assert json.loads(await host._request(module, req, False))["fromCache"]
     assert calls == 2
+    # Different ttlSec on the same request should still reuse the cached response.
+    same_with_longer_ttl = req.model_copy(update={"cache": host.CacheHint(ttlSec=60)})
+    assert json.loads(await host._request(module, same_with_longer_ttl, False))["fromCache"]
+    assert calls == 2
     assert not json.loads(await host._request(module, req, True))["fromCache"]
     assert calls == 3
     await host._request(host.Module(CONFIG, "", "v2"), req, False)

@@ -42,10 +42,12 @@ from .intake_core import (
     MAGNET_INGEST_TAGS,
     OfflineAddRequest,
     OfflineMagnetAddRequest,
+    has_valid_strm,
     intake_offline_add,
     intake_offline_add_magnet,
     job_out,
     normalize_code_or_422,
+    offline_stage,
     require_service_token,
     select_metadata_providers,
 )
@@ -259,13 +261,18 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             ).all()
             tasks = [
                 {"task_id": task_id, "work_id": work_id, "status": status}
-                for task_id, work_id, status in session.execute(
-                    select(PanOfflineTask.id, PanOfflineTask.work_id, PanOfflineTask.status).where(
+                for task_id, work_id, status, strm_path in session.execute(
+                    select(
+                        PanOfflineTask.id,
+                        PanOfflineTask.work_id,
+                        PanOfflineTask.status,
+                        PanOfflineTask.strm_path,
+                    ).where(
                         PanOfflineTask.work_id.in_(ids),
-                        PanOfflineTask.status == "done",
-                        PanOfflineTask.strm_path.is_(None),
+                        PanOfflineTask.status.in_(("done", "completed")),
                     )
                 )
+                if not has_valid_strm(strm_path)
             ]
         malformed = []
         for asset_id, work_id, location in assets:
@@ -306,9 +313,10 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 if len(rows) != 1:
                     result.append(Receipt(info_hash=digest, stage="ambiguous" if rows else "not_found"))
                     continue
-                job = job_out(rows[0], None)
-                result.append(Receipt(info_hash=digest, job_id=job.job_id, work_id=job.work_id,
-                                      stage=job.stage, exported=job.stage == "in_library"))
+                row = rows[0]
+                stage = offline_stage(row)
+                result.append(Receipt(info_hash=digest, job_id=row.id, work_id=row.work_id,
+                                      stage=stage, exported=stage == "in_library"))
             return result
 
     @router.post("/failed-result")
@@ -330,10 +338,10 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             reason = "115 offline failed, no complete result verified"
             if task.status == "failed" and task.error == reason:
                 return {"outcome": "unchanged"}
-            if task.status != "done" or not (task.error or "").startswith(
+            if task.status not in {"done", "failed"} or not (task.error or "").startswith(
                 "OpenList offline task already exists (accepted); no matching result"
             ):
-                raise HTTPException(409, "only a legacy unmatched duplicate can be corrected")
+                raise HTTPException(409, "only an unmatched duplicate can be corrected")
             state.exhausted = True
             Repository(session).update_pan_offline_task(
                 task, status="failed", progress=payload.progress, error=reason, recovery_json=state.to_dict()
@@ -668,8 +676,9 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 if other is not None:
                     raise HTTPException(409, "result already belongs to another offline task")
                 state.verified_result_name = payload.result_name
-            if task.strm_path and Path(task.strm_path).is_file():
+            if has_valid_strm(task.strm_path):
                 return {"outcome": "skipped", "job": job_out(task, repo.get_work(task.work_id)).model_dump()}
+            task.strm_path = None
             if payload.result_name is None:
                 repo.update_pan_offline_task(task, status="running", error=None)
             else:
