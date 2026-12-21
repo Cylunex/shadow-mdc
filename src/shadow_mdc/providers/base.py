@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from math import isfinite
 from typing import Annotated, Protocol
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -130,9 +131,16 @@ class HttpProvider:
         headers: dict[str, str] | None,
         cookies: dict[str, str] | None,
     ) -> str:
-        merged_cookies = {
-            **{c.name: c.value for c in self._client.cookies.jar if c.value is not None}, **(cookies or {})
-        }
+        target_host = (urlsplit(url).hostname or "").casefold()
+        now_wall = time.time()
+        jar_cookies: dict[str, str] = {}
+        for cookie in self._client.cookies.jar:
+            if cookie.value is None or cookie.is_expired(int(now_wall)):
+                continue
+            domain = (cookie.domain or "").lstrip(".").casefold()
+            if domain and (target_host == domain or target_host.endswith("." + domain)):
+                jar_cookies[cookie.name] = cookie.value
+        merged_cookies = {**jar_cookies, **(cookies or {})}
         merged_headers = {k: v for k, v in self._client.headers.items() if k.casefold() not in _HOP_HEADERS}
         merged_headers.update(headers or {})
         try:

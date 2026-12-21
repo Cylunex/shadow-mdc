@@ -6,11 +6,14 @@ import hashlib
 import json
 import re
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Protocol
 
 import httpx
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.exc import InvalidRequestError
+from sqlalchemy.orm.exc import ObjectDeletedError
 
 from ..db.models import Work
 from ..db.repository import Repository
@@ -38,9 +41,13 @@ class TranslationCache:
         self._path = path
         self._initialize()
 
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self._path, timeout=30.0)
+
     def _initialize(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self._path) as connection:
+        with closing(self._connect()) as connection, connection:
+            connection.execute("PRAGMA journal_mode=WAL")
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS translations (
@@ -55,7 +62,7 @@ class TranslationCache:
 
     def get(self, source: str, target_language: str, field_name: str) -> str | None:
         key = _cache_key(source, target_language, field_name)
-        with sqlite3.connect(self._path) as connection:
+        with closing(self._connect()) as connection:
             row = connection.execute(
                 "SELECT translated_text FROM translations WHERE cache_key = ?",
                 (key,),
@@ -64,7 +71,7 @@ class TranslationCache:
 
     def put(self, source: str, target_language: str, field_name: str, translated: str) -> None:
         key = _cache_key(source, target_language, field_name)
-        with sqlite3.connect(self._path) as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute(
                 """
                 INSERT INTO translations (
@@ -316,7 +323,14 @@ class WorkTranslator:
                 errors.append(f"{backend.name}:empty")
                 continue
             self._cache.put(source, self._target_language, field_name, translated)
-            repository._session.refresh(work)
+            work_id = work.id
+            try:
+                repository._session.refresh(work)
+            except (ObjectDeletedError, InvalidRequestError):
+                return TranslationResult(
+                    work_id=work_id, status="skipped", source=source, field_name=field_name,
+                    detail="work deleted during translation",
+                )
             if (
                 field_name in (work.field_locks or [])
                 or (work.field_sources or {}).get(field_name) in {"local-manual", "local-path"}

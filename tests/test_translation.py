@@ -200,3 +200,43 @@ async def test_plot_translation_preserves_original_plot(tmp_path: Path) -> None:
             assert work.plot == "这是中文剧情译文"
             assert work.field_sources["plot"].startswith("translation:")
             assert work.field_sources.get("original_plot")
+
+
+@pytest.mark.asyncio
+async def test_translation_skips_when_work_deleted_mid_request(tmp_path: Path) -> None:
+    database = Database(f"sqlite:///{tmp_path / 'deleted.db'}")
+    database.initialize()
+    work_id = ""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        with database.session() as other_session:
+            Repository(other_session).delete_work(work_id)
+        return httpx.Response(200, json=[[["译文", "テストタイトル", None, None]], None, "ja"])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        translator = GoogleTitleTranslator(
+            client,
+            TranslationCache(tmp_path / "translations.db"),
+            enabled=True,
+            endpoint="https://translate.example/translate_a/single",
+            target_language="zh-CN",
+            translate_plot=False,
+        )
+        with database.session() as session:
+            repo = Repository(session)
+            work = repo.upsert_provider_record(
+                ProviderRecord(
+                    provider="fixture",
+                    external_id="fixture-del-1",
+                    code="TEST-DEL-001",
+                    title="テストタイトル",
+                    original_title="テストタイトル",
+                    family=ContentFamily.JAV,
+                    language="ja",
+                ),
+                overwrite=True,
+            )
+            work_id = work.id
+            result = await translator.translate_work(repo, work)
+    assert result.status == "skipped"
+    assert result.detail == "work deleted during translation"

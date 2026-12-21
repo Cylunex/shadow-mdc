@@ -72,7 +72,7 @@ class ActorImageCache:
         self._failure_ttl = failure_ttl
         self._index: dict[str, str] = {}
         self._failures: dict[str, float] = {}
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._locks: dict[str, tuple[asyncio.Lock, int]] = {}
 
     # ----------------------------------------------------------------- lookup
 
@@ -112,6 +112,22 @@ class ActorImageCache:
 
     # --------------------------------------------------------------- localize
 
+    def _is_recent_failure(self, key: str, now: float) -> bool:
+        failed_at = self._failures.get(key)
+        if failed_at is None:
+            return False
+        if now - failed_at < self._failure_ttl:
+            return True
+        self._failures.pop(key, None)
+        return False
+
+    def _prune_failures(self, now: float) -> None:
+        if len(self._failures) < 256:
+            return
+        for key, failed_at in list(self._failures.items()):
+            if now - failed_at >= self._failure_ttl:
+                self._failures.pop(key, None)
+
     async def localize(self, key: str) -> Path | None:
         """Return the local copy for ``key``, downloading it on first use."""
 
@@ -120,29 +136,43 @@ class ActorImageCache:
         local = self.local_file(key)
         if local is not None:
             return local
-        failed_at = self._failures.get(key)
-        if failed_at is not None and time.monotonic() - failed_at < self._failure_ttl:
+        now = time.monotonic()
+        if self._is_recent_failure(key, now):
             return None
-        url = self._resolve_url(key)
+        url = await asyncio.to_thread(self._resolve_url, key)
         if url is None:
             return None
-        lock = self._locks.setdefault(key, asyncio.Lock())
-        async with lock:
-            local = self.local_file(key)
-            if local is not None:
-                return local
-            try:
-                content = await self._download(url)
-                extension = _detect_image_ext(content)
-                if extension is None:
-                    raise ValueError("not an image")
-                path = self._write(key, extension, content)
-            except (httpx.HTTPError, ValueError, OSError) as exc:
-                logger.info("actor image localize failed key=%s: %s", key, type(exc).__name__)
-                self._failures[key] = time.monotonic()
-                return None
-            self._failures.pop(key, None)
-            return path
+        lock, waiters = self._locks.get(key, (None, 0))
+        if lock is None:
+            lock = asyncio.Lock()
+        self._locks[key] = (lock, waiters + 1)
+        try:
+            async with lock:
+                local = self.local_file(key)
+                if local is not None:
+                    return local
+                if self._is_recent_failure(key, time.monotonic()):
+                    return None
+                try:
+                    content = await self._download(url)
+                    extension = _detect_image_ext(content)
+                    if extension is None:
+                        raise ValueError("not an image")
+                    path = await asyncio.to_thread(self._write, key, extension, content)
+                except (httpx.HTTPError, ValueError, OSError) as exc:
+                    logger.info("actor image localize failed key=%s: %s", key, type(exc).__name__)
+                    now = time.monotonic()
+                    self._prune_failures(now)
+                    self._failures[key] = now
+                    return None
+                self._failures.pop(key, None)
+                return path
+        finally:
+            current_lock, remaining = self._locks[key]
+            if remaining <= 1:
+                self._locks.pop(key, None)
+            else:
+                self._locks[key] = (current_lock, remaining - 1)
 
     async def _download(self, url: str) -> bytes:
         owns = self._http is None

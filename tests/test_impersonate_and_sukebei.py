@@ -179,3 +179,74 @@ async def test_impersonated_get_uses_default_proxy(monkeypatch: pytest.MonkeyPat
     finally:
         impersonate.set_default_proxy(None)
     assert result.ok and captured["proxy"] == "http://proxy.test:1"
+
+
+@pytest.mark.asyncio
+async def test_impersonated_fallback_scopes_cookies_by_domain(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen_cookies: dict[str, str] = {}
+
+    async def fake_get(url: str, **kwargs: object) -> ImpersonatedResponse:
+        cookies = kwargs.get("cookies")
+        if isinstance(cookies, dict):
+            seen_cookies.update({str(k): str(v) for k, v in cookies.items()})
+        return ImpersonatedResponse(200, url, "ok")
+
+    monkeypatch.setattr(base_module, "impersonated_get", fake_get)
+    async with _client(403) as client:
+        client.cookies.set("allowed", "1", domain="example.test")
+        client.cookies.set("other_site", "secret", domain="other.test")
+        probe = _Probe(client, retries=0)
+        probe.impersonate_fallback = True
+        assert await probe.get("https://sub.example.test/page") == "ok"
+    assert seen_cookies == {"allowed": "1"}
+
+
+@pytest.mark.asyncio
+async def test_actor_image_cache_releases_locks_and_dedups_concurrent_failures(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    from shadow_mdc.services.actor_images import ActorImageCache, remote_key
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(500)
+
+    url = "https://img.example.test/actor.jpg"
+    key = remote_key(url)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        cache = ActorImageCache(tmp_path / "actors", http=client)
+        assert cache.display_url(url) == f"/api/actor-images/remote/{key}"
+        first, second = await asyncio.gather(cache.localize(key), cache.localize(key))
+    assert first is None and second is None
+    assert calls == 1
+    assert cache._locks == {}
+
+
+def test_capture_sample_frames_uses_jpg_temp_extension(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import shutil
+
+    from shadow_mdc.media import screenshots
+
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"0" * 16)
+    seen_outputs: list[Path] = []
+
+    def fake_run(
+        executable: str, source_path: Path, temporary: Path, timestamp: float,
+    ) -> None:
+        seen_outputs.append(temporary)
+        temporary.write_bytes(b"\xff\xd8\xff\xd9")
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(screenshots, "_run_ffmpeg_frame", fake_run)
+    frames = screenshots.capture_sample_frames(video, tmp_path / "out", duration_seconds=60.0, limit=2)
+    assert len(frames) == 2
+    assert all(path.suffix == ".jpg" for path in seen_outputs)
+    assert all(frame.path.is_file() for frame in frames)

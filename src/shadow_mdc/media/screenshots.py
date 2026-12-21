@@ -4,6 +4,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 
 DEFAULT_SAMPLE_RATIOS: tuple[float, ...] = (0.10, 0.35, 0.55, 0.75, 0.90)
 
@@ -48,7 +49,7 @@ def capture_screenshot(
     destination.mkdir(parents=True, exist_ok=True)
     fanart = destination / "fanart.jpg"
     poster = destination / "poster.jpg"
-    temporary = destination / "fanart.capture.jpg"
+    temporary = destination / f".fanart.{uuid4().hex}.tmp.jpg"
     timestamp = _capture_timestamp(duration_seconds)
     try:
         _run_ffmpeg_frame(executable, source_path, temporary, timestamp)
@@ -86,7 +87,7 @@ def capture_sample_frames(
         timestamp = _ratio_timestamp(duration_seconds, ratio)
         filename = f"sample_{index:02d}.jpg"
         target = destination / filename
-        temporary = destination / f"{filename}.tmp"
+        temporary = destination / f".{target.stem}.{uuid4().hex}.tmp.jpg"
         try:
             _run_ffmpeg_frame(executable, source_path, temporary, timestamp)
             temporary.replace(target)
