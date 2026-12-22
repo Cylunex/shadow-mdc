@@ -575,6 +575,35 @@ def catalog_text_match(
     ))
 
 
+def _year_facets(session: Session, statement: Select[tuple[Work]]) -> tuple[list[Facet], list[Facet]]:
+    rows = statement.subquery()
+    year = func.coalesce(cast(
+        select(WorkTaxonomy.release_year).where(WorkTaxonomy.work_id == rows.c.id).scalar_subquery(),
+        String,
+    ), func.strftime("%Y", rows.c.release_date), "unknown")
+    year_counts = list(session.execute(
+        select(year, func.count()).select_from(rows).group_by(year),
+    ))
+    decades: Counter[str] = Counter()
+    for value, count in year_counts:
+        decades[str(int(value) // 10 * 10) if value != "unknown" else value] += count
+    return (
+        [Facet(id=k, name=k, count=v) for k, v in year_counts],
+        [Facet(id=k, name=k, count=v) for k, v in sorted(decades.items(), reverse=True)],
+    )
+
+
+def _dimension_counts(
+    session: Session, dimension: str, statement: Select[tuple[Work]] | None = None,
+) -> dict[str, int]:
+    values = classification_rows(dimension)
+    query = select(values.c.term_id, func.count(func.distinct(values.c.work_id)))
+    if statement is not None:
+        rows = statement.subquery()
+        query = query.join(rows, rows.c.id == values.c.work_id)
+    return {key: count for key, count in session.execute(query.group_by(values.c.term_id))}
+
+
 def build_catalog_router(
     runtime: Callable[[Request], Runtime], *, prefix: str = "/api/catalog",
     dependencies: list[Depends] | None = None,
@@ -629,7 +658,7 @@ def build_catalog_router(
                 memberships.c.series_id.in_(filters.series),
             )))
         if filters.tags or filters.exclude_tags or filters.genres:
-            spellings = select(work_tags.c.raw).distinct().cte().prefix_with("MATERIALIZED")
+            spellings = select(work_tags.c.raw).distinct().cte("filter_tags").prefix_with("MATERIALIZED")
 
             def tagged(tag: str) -> ColumnElement[bool]:
                 matches = select(spellings.c.raw).where(func.mdc_tag_matches(spellings.c.raw, tag))
@@ -1080,24 +1109,14 @@ def build_catalog_router(
             year_filters = filters.model_copy(update={
                 "year_from": None, "year_to": None, "unknown_year": False,
             })
-            rows = matching(year_filters).subquery()
-            year = func.coalesce(cast(
-                select(WorkTaxonomy.release_year).where(WorkTaxonomy.work_id == rows.c.id).scalar_subquery(),
-                String,
-            ), func.strftime("%Y", rows.c.release_date), "unknown")
-            year_counts = list(session.execute(
-                select(year, func.count()).select_from(rows).group_by(year),
-            ))
-            decades: Counter[str] = Counter()
-            for value, count in year_counts:
-                decades[str(int(value) // 10 * 10) if value != "unknown" else value] += count
+            years, decades = _year_facets(session, matching(year_filters))
             tag_filters = filters if filters.tags_all else filters.model_copy(update={"tags": []})
             tag_base = matching(tag_filters).subquery()
-            spellings = select(work_tags.c.raw).distinct().cte().prefix_with("MATERIALIZED")
+            spellings = select(work_tags.c.raw).distinct().cte("facet_tags").prefix_with("MATERIALIZED")
             ancestors = func.json_each(func.mdc_tag_tree_ids(spellings.c.raw)).table_valued("value")
             paths = select(spellings.c.raw, ancestors.c.value.label("identity")).select_from(
                 spellings.join(ancestors, true()),
-            ).cte().prefix_with("MATERIALIZED")
+            ).cte("facet_tag_paths").prefix_with("MATERIALIZED")
             tags = list(session.execute(
                 select(paths.c.identity, func.min(paths.c.raw),
                        func.count(func.distinct(work_tags.c.work_id)))
@@ -1160,11 +1179,8 @@ def build_catalog_router(
             taxonomy: dict[str, list[Facet | TagFacet]] = {}
             terms = {term.id: term for term in session.scalars(select(CatalogClassificationTerm))}
             for dimension in classification_dimensions():
-                values = classification_rows(dimension.id)
-                dimension_rows = matching(filters.model_copy(update={dimension.id: []})).subquery()
-                counts: dict[str, int] = {identity: count for identity, count in session.execute(select(
-                    values.c.term_id, func.count(func.distinct(values.c.work_id)),
-                ).join(dimension_rows, dimension_rows.c.id == values.c.work_id).group_by(values.c.term_id))}
+                base = matching(filters.model_copy(update={dimension.id: []}))
+                counts = _dimension_counts(session, dimension.id, base)
                 for selected in filters.selections()[dimension.id]:
                     if selected not in DURATION_FORM_IDS:
                         counts.setdefault(selected, 0)
@@ -1204,8 +1220,8 @@ def build_catalog_router(
                 "collections": [Facet(id=f"{kind}:{name}", name=name, count=count)
                                 for kind, name, count in collections],
                 **taxonomy,
-                "years": [Facet(id=k, name=k, count=v) for k, v in year_counts],
-                "decades": [Facet(id=k, name=k, count=v) for k, v in sorted(decades.items(), reverse=True)],
+                "years": years,
+                "decades": decades,
                 "tags": sorted(tag_facets.values(), key=lambda tag: (-tag.count, tag.name.casefold())),
                 "organizations": [Facet(id=k, name=n, role=r, count=v) for k, n, r, v in organizations
                                   if r in ("organization", "studio")],
@@ -1455,8 +1471,11 @@ def build_catalog_router(
 
     @router.get("/classifications")
     def classifications(request: Request) -> ClassificationsOut:
-        counts = facets(CatalogFilter(), request)
+        # Keep the picker independent of unrelated tag, organization and series aggregations.
         with runtime(request).database.session() as session:
+            definitions = classification_dimensions()
+            counts = {dim.id: _dimension_counts(session, dim.id) for dim in definitions}
+            _, decades = _year_facets(session, select(Work))
             terms = list(session.scalars(select(CatalogClassificationTerm).order_by(
                 CatalogClassificationTerm.name, CatalogClassificationTerm.id,
             )))
@@ -1464,16 +1483,16 @@ def build_catalog_router(
                 id=dimension.id, name=dimension.name, description=dimension.description,
                 values=[ClassificationTermOut(
                     id=term.id, name=term.name, aliases=term.aliases, revision=term.revision,
-                    count=next((facet.count for facet in counts[dimension.id] if facet.id == term.id), 0),
+                    count=counts[dimension.id].get(term.id, 0),
                 ) for term in terms if term.dimension == dimension.id and term.id not in DURATION_FORM_IDS],
-            ) for dimension in classification_dimensions()]
+            ) for dimension in definitions]
             dimensions.append(ClassificationDimensionOut(
                 id="decades", name="年代", description="按发行年归类、支持年代与其它维度组合筛选。",
                 values=[ClassificationTermOut(
                     id=f"decades:{facet.id}",
                     name="年代待补" if facet.id == "unknown" else f"{facet.id} 年代",
                     count=facet.count,
-                ) for facet in counts["decades"]],
+                ) for facet in decades],
             ))
             legacy_terms = {dimension: [ClassificationTermOut(
                 id=term.id, name=term.name, aliases=term.aliases, revision=term.revision,

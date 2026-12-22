@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from shadow_mdc.api import app
 from shadow_mdc.db.models import CatalogClassificationTerm, Work, WorkClassification, WorkTaxonomy
@@ -133,7 +133,25 @@ def test_dimensions_filters_editing_unknowns_and_mobile(
         assert client.post("/api/catalog/works/query", json={"regions": ["regions:jp"]}).json()["total"] == 0
         facets = client.post("/api/catalog/facets", json=query).json()
         assert next(value["count"] for value in facets["forms"] if value["id"] == "forms:vr") == 1
-        schema = client.get("/api/catalog/classifications").json()
+        # The classification picker needs dimension/decade counts only. In particular,
+        # a failed tag hierarchy expansion must not break this endpoint.
+        engine = app.state.runtime.database.engine
+        statements: list[str] = []
+
+        def record(_conn: object, _cursor: object, sql: str, *_args: object) -> None:
+            statements.append(sql)
+
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            schema = client.get("/api/catalog/classifications").json()
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        assert not any("mdc_tag_tree_ids" in sql for sql in statements)
+        unfiltered = client.post("/api/catalog/facets", json={}).json()
+        for dimension in schema["dimensions"]:
+            expected = {value["id"]: value["count"] for value in unfiltered[dimension["id"]]}
+            for value in dimension["values"]:
+                assert value["count"] == expected.get(value["id"].removeprefix("decades:"), 0)
         assert {dimension["id"] for dimension in schema["dimensions"]} == {
             "contents",
             "types",
