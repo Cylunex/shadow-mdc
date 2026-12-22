@@ -8,14 +8,13 @@ import tempfile
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
-from uuid import uuid4
 
 from ..db.models import ExternalIdentity, Library, MediaAsset, Work
 from ..db.repository import Repository
 from ..domain import FileOperation, OperationPlan
 from ..enums import NfoPolicy, OperationKind, OutputMode
 from ..services.path_filter import MediaPathFilter
-from .atomicfile import resolve_write_target
+from .atomicfile import publish_new, resolve_write_target
 from .nfo import build_nfo, write_nfo
 from .nfo_import import resolve_sidecar_nfo, sibling_artwork_paths
 from .organize_journal import OrganizeJournal, prepare_nfo_write
@@ -221,15 +220,21 @@ class Organizer:
             if operation.kind is OperationKind.WRITE_NFO:
                 if operation.conflict and nfo_policy is NfoPolicy.SKIP:
                     continue
+                names = {
+                    (item.detail or "").removeprefix("artwork:"): Path(item.destination).name
+                    for item in plan.operations
+                    if (item.detail or "").startswith("artwork:") and Path(item.destination).is_file()
+                }
                 if mode is OutputMode.SIDECAR:
                     images = sibling_artwork_paths(Path(asset.path))
-                    names = {
-                        (item.detail or "").removeprefix("artwork:"): Path(item.destination).name
-                        for item in plan.operations if (item.detail or "").startswith("artwork:")
-                    }
                     names.update({kind: image.name for kind, image in images.items()})
-                else:
-                    names = _nfo_artwork_names_for_dir(destination.parent, work) or {}
+                elif len(names) < 2:
+                    # A pre-existing sibling may have needed no copy at all.
+                    layout = SidecarDirectory.inspect(destination.parent)
+                    for kind in ("poster", "fanart"):
+                        candidates = (f"{kind}.{ext}" for ext in ("jpg", "jpeg", "png", "webp", "gif"))
+                        if image := layout.first_file(destination.parent, candidates):
+                            names.setdefault(kind, image.name)
                 content = build_nfo(
                     work,
                     identities,
@@ -253,12 +258,6 @@ class Organizer:
                 raise ValueError("media operation has no source")
             source = Path(operation.source)
             destination.parent.mkdir(parents=True, exist_ok=True)
-            if (operation.detail or "").startswith("artwork:"):
-                existed = destination.exists()
-                _write_artwork(source, destination, operation.detail or "artwork:fanart")
-                if journal is not None and not existed and destination.exists():
-                    journal.created(destination, detail=operation.detail)
-                continue
             if operation.kind is OperationKind.MOVE:
                 shutil.move(str(source), str(destination))
                 if journal is not None:
@@ -267,12 +266,7 @@ class Organizer:
                     self._repository.update_asset_path(asset, str(destination))
                 continue
             if operation.kind is OperationKind.COPY:
-                temporary = destination.with_name(f".{destination.name}.{uuid4().hex}.part")
-                try:
-                    shutil.copy2(source, temporary)
-                    os.replace(temporary, destination)
-                finally:
-                    temporary.unlink(missing_ok=True)
+                _copy_new(source, destination, artwork=(operation.detail or "").startswith("artwork:"))
             elif operation.kind is OperationKind.HARDLINK:
                 os.link(source, destination)
             elif operation.kind is OperationKind.SYMLINK:
@@ -506,37 +500,19 @@ def _target_root(value: str | None) -> Path:
     return root
 
 
-
-def _nfo_artwork_names_for_dir(destination_dir: Path, work: Work) -> dict[str, str] | None:
-    """Basenames Emby expects beside movie.nfo (poster.*/fanart.*) when local cache exists."""
-
-    names: dict[str, str] = {}
-    sources: dict[str, Path] = {}
-    for item in work.artwork or []:
-        raw_path = item.get("local_path") if isinstance(item, dict) else None
-        if not isinstance(raw_path, str):
-            continue
-        source = Path(raw_path)
-        if not source.is_file():
-            continue
-        raw_kind = str(item.get("kind", "thumb")).casefold()
-        if raw_kind == "sample":
-            continue
-        kind = "fanart" if raw_kind in {"fanart", "background", "backdrop"} else "poster"
-        sources.setdefault(kind, source)
-    if not sources:
-        # Still prefer already-copied siblings if present.
-        for kind in ("poster", "fanart"):
-            match = next(destination_dir.glob(f"{kind}.*"), None)
-            if match is not None and match.is_file():
-                names[kind] = match.name
-        return names or None
-    sources.setdefault("fanart", sources.get("poster", next(iter(sources.values()))))
-    sources.setdefault("poster", sources.get("fanart", next(iter(sources.values()))))
-    for kind, source in sources.items():
-        extension = ".jpg" if source.suffix.casefold() in {".jpg", ".jpeg"} else source.suffix.casefold()
-        names[kind] = f"{kind}{extension}"
-    return names
+def _copy_new(source: Path, destination: Path, *, artwork: bool) -> None:
+    """Publish a complete copy only if the planned destination is still free."""
+    descriptor, name = tempfile.mkstemp(prefix=".mdc-", suffix=".part", dir=destination.parent)
+    os.close(descriptor)
+    temporary = Path(name)
+    try:
+        if artwork:
+            shutil.copyfile(source, temporary)
+        else:
+            shutil.copy2(source, temporary)
+        publish_new(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _artwork_operations(
@@ -544,14 +520,18 @@ def _artwork_operations(
 ) -> list[FileOperation]:
     operations: list[FileOperation] = []
     sources: dict[str, Path] = {}
-    for item in work.artwork:
+    for item in work.artwork or []:
+        if not isinstance(item, dict):
+            continue
+        raw_kind = str(item.get("kind", "thumb")).casefold()
+        if raw_kind == "sample":
+            continue
         raw_path = item.get("local_path")
         if not isinstance(raw_path, str):
             continue
         source = Path(raw_path).resolve()
         if not source.is_file():
             continue
-        raw_kind = str(item.get("kind", "thumb")).casefold()
         kind = "fanart" if raw_kind in {"fanart", "background", "backdrop"} else "poster"
         sources.setdefault(kind, source)
     if not sources:
@@ -574,22 +554,6 @@ def _artwork_operations(
             )
         )
     return operations
-
-
-def _write_artwork(source: Path, destination: Path, detail: str) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(
-        prefix=destination.name,
-        suffix=".tmp",
-        dir=destination.parent,
-    )
-    os.close(descriptor)
-    try:
-        shutil.copyfile(source, temporary)
-        os.replace(temporary, destination)
-    except Exception:
-        Path(temporary).unlink(missing_ok=True)
-        raise
 
 
 def _title_without_code(title: str, code: str | None) -> str:

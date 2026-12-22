@@ -1,7 +1,9 @@
 """Offline regression coverage for planned writes and guarded organize undo."""
 
+import errno
 import os
 import shutil
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest.mock import patch
@@ -10,6 +12,7 @@ import pytest
 
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.enums import NfoPolicy, OutputMode
+from shadow_mdc.media.atomicfile import publish_new
 from shadow_mdc.media.organize_journal import JournalEntry, OrganizeJournal, undo_entries
 from shadow_mdc.media.organizer import Organizer
 from shadow_mdc.services.scanner import Scanner
@@ -222,3 +225,57 @@ def test_large_media_undo_detects_replacement_without_reading_contents(tmp_path:
         replacement.replace(media)
         assert undo_entries(_saved_entries(journal), dry_run=False).skipped == 1
     assert media.exists()
+
+
+def test_copy_never_replaces_file_created_during_transfer(
+    tmp_path: Path, organize: Callable[[OrganizeJournal, OutputMode], None],
+) -> None:
+    destination = tmp_path / "target" / "ABC-123.strm"
+    journal = OrganizeJournal()
+    copy = shutil.copy2
+
+    def concurrent_copy(source: Path, temporary: Path) -> None:
+        copy(source, temporary)
+        destination.write_bytes(b"other transfer")
+
+    with (
+        patch("shadow_mdc.media.organizer.shutil.copy2", side_effect=concurrent_copy),
+        pytest.raises(FileExistsError),
+    ):
+        organize(journal, OutputMode.COPY)
+    assert destination.read_bytes() == b"other transfer"
+    assert list(destination.parent.iterdir()) == [destination]
+    assert not journal.entries
+
+
+def test_partial_copy_leaves_no_target_or_undo_entry(
+    tmp_path: Path, organize: Callable[[OrganizeJournal, OutputMode], None],
+) -> None:
+    journal = OrganizeJournal()
+
+    def fail_copy(source: Path, temporary: Path) -> None:
+        temporary.write_bytes(source.read_bytes()[:5])
+        raise OSError("disk full")
+
+    with (
+        patch("shadow_mdc.media.organizer.shutil.copy2", side_effect=fail_copy),
+        pytest.raises(OSError, match="disk full"),
+    ):
+        organize(journal, OutputMode.COPY)
+    assert not list((tmp_path / "target").iterdir())
+    assert not journal.entries
+
+
+@pytest.mark.skipif(sys.platform not in {"linux", "darwin"}, reason="POSIX exclusive rename fallback")
+def test_publish_new_without_hardlink_support(tmp_path: Path) -> None:
+    temporary = tmp_path / "copy.part"
+    destination = tmp_path / "video.mp4"
+    temporary.write_bytes(b"complete")
+    with patch("shadow_mdc.media.atomicfile.os.link", side_effect=OSError(errno.EOPNOTSUPP, "no links")):
+        publish_new(temporary, destination)
+        assert not temporary.exists()
+        temporary.write_bytes(b"late")
+        with pytest.raises(FileExistsError):
+            publish_new(temporary, destination)
+    assert temporary.read_bytes() == b"late"
+    assert destination.read_bytes() == b"complete"

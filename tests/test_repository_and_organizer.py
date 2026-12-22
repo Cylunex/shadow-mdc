@@ -807,3 +807,34 @@ def test_subtitle_target_collision_blocks_before_any_media_move(
     assert Path(asset.path).is_file()
     assert all(subtitle.read_text() == subtitle.name for subtitle in subtitles)
     assert list(target.iterdir()) == []
+
+
+@pytest.mark.parametrize("mode", [OutputMode.COPY, OutputMode.SIDECAR])
+@pytest.mark.parametrize("with_poster", [True, False])
+def test_organize_never_exports_samples_as_covers(
+    repository: Repository, tmp_path: Path, mode: OutputMode, with_poster: bool,
+) -> None:
+    library, asset = _asset(repository, tmp_path, name="Film.mp4")
+    work = repository.upsert_provider_record(
+        ProviderRecord(provider="fixture", external_id="film", title="Film"), overwrite=False,
+    )
+    sample = tmp_path / "frame.jpg"
+    sample.write_bytes(b"sample")
+    work.artwork = [{"kind": "sample", "local_path": str(sample)}]
+    if with_poster:
+        poster = tmp_path / "cover.png"
+        poster.write_bytes(b"cover")
+        work.artwork.append({"kind": "poster", "local_path": str(poster)})
+    target = tmp_path / "target"
+    target.mkdir()
+    organizer = Organizer(repository)
+    plan = organizer.plan(asset=asset, work=work, library=library, mode=mode, target_root=str(target))
+    assert all(op.source != str(sample) for op in plan.operations)
+    organizer.execute(asset=asset, work=work, library=library, identities=[], mode=mode,
+                      target_root=str(target), token=plan.token)
+    nfo_path = Path(plan.operations[-1].destination)
+    nfo = ElementTree.parse(nfo_path)
+    for kind, field in (("poster", "thumb"), ("fanart", "fanart/thumb")):
+        assert nfo.findtext(field) == (f"{kind}.png" if with_poster else None)
+        if with_poster:
+            assert nfo_path.with_name(f"{kind}.png").read_bytes() == b"cover"

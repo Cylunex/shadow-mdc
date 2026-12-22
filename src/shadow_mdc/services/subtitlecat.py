@@ -28,6 +28,7 @@ import httpx
 
 from ..http_clients import ExternalClient
 from ..identity import extract_code
+from ..media.atomicfile import publish_new
 from ..media.nfo_import import parse_movie_nfo, resolve_sidecar_nfo
 from ..media.parts import (
     SUBTITLE_EXTENSIONS,
@@ -360,7 +361,7 @@ class SubtitleCatFetcher:
                 logger.warning("subtitlecat %s: %s", code, warning)
             directory.mkdir(parents=True, exist_ok=True)
             # Publish a complete file without replacing a concurrent/user subtitle.
-            temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.part")
+            temporary = target.with_name(f".mdc-{uuid.uuid4().hex}.part")
             descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
             try:
                 with os.fdopen(descriptor, "wb") as stream:
@@ -368,7 +369,7 @@ class SubtitleCatFetcher:
                     stream.flush()
                     os.fsync(stream.fileno())
                 try:
-                    os.link(temporary, target)
+                    publish_new(temporary, target)
                 except FileExistsError:
                     return SubtitleFetchResult(code=code, status="exists", path=target, pick=pick)
             finally:

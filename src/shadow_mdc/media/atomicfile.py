@@ -8,11 +8,48 @@ existing permission bits when replacing.
 
 from __future__ import annotations
 
+import ctypes
+import errno
 import os
 import stat
+import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
+
+
+def publish_new(temporary: Path, destination: Path) -> None:
+    """Publish a finished sibling without replacing a concurrent writer.
+
+    The caller removes any remaining temporary name, including on failure.
+    """
+    if os.name == "nt":
+        temporary.rename(destination)  # Windows rename is exclusive.
+        return
+    try:
+        os.link(temporary, destination)
+        return
+    except OSError as exc:
+        if exc.errno not in {errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV}:
+            raise
+        # Some mounted volumes support exclusive renames but not hard links.
+        # Never fall back to a check followed by an overwriting POSIX rename.
+        libc = ctypes.CDLL(None, use_errno=True)
+        src, dst = os.fsencode(temporary), os.fsencode(destination)
+        try:
+            if sys.platform == "linux":
+                at_fdcwd, rename_noreplace = -100, 1
+                result = libc.renameat2(at_fdcwd, src, at_fdcwd, dst, rename_noreplace)
+            elif sys.platform == "darwin":
+                rename_excl = 4
+                result = libc.renamex_np(src, dst, rename_excl)
+            else:
+                raise
+        except AttributeError:
+            raise exc from None
+        if result != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), destination) from exc
 
 
 def resolve_write_target(destination: Path) -> Path:

@@ -650,7 +650,7 @@ def _write_details(
     baseline = _digests(payload, "nfo_fields")
     if nfo_path.is_symlink() or (nfo_path.exists() and not nfo_path.is_file()):
         return baseline
-    content = build_nfo(work, identities, local_artwork=local_artwork or None, series_names=series_names)
+    content = build_nfo(work, identities, local_artwork=local_artwork, series_names=series_names)
     existed = nfo_path.is_file()
     previous = nfo_path.read_bytes() if existed else None
     # An untracked or malformed document remains untouched.

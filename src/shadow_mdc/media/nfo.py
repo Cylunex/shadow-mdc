@@ -224,7 +224,8 @@ def _nfo_local_artwork_refs(
     ``local_path`` entries that exist on disk. Remote ``url`` values are ignored.
     """
 
-    if local_artwork:
+    # An explicit empty mapping means no artwork was published.
+    if local_artwork is not None:
         return (
             _nonempty(local_artwork.get("poster") or local_artwork.get("fanart")),
             _nonempty(local_artwork.get("fanart") or local_artwork.get("poster")),

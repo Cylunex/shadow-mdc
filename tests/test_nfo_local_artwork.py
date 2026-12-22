@@ -111,3 +111,10 @@ def test_build_nfo_strips_xml10_invalid_control_chars(tmp_path: Path) -> None:
     assert root.findtext("plot") == "Line1Line2End"
     assert root.findtext("studio") == "StudioX"
     assert "title" in nfo_export_fields(xml_text)
+
+
+def test_build_nfo_does_not_invent_siblings_when_no_images_were_published(tmp_path: Path) -> None:
+    work = _work(tmp_path, with_local=True)
+    nfo = build_nfo(work, [], local_artwork={})  # type: ignore[arg-type]
+    assert "<thumb" not in nfo
+    assert "<fanart" not in nfo

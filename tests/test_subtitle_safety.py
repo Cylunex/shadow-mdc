@@ -126,7 +126,7 @@ def test_publish_failure_is_visible_and_cleans_temporary(
     def unsupported(source: Path, target: Path) -> None:
         raise OSError("hard links unsupported")
 
-    monkeypatch.setattr("shadow_mdc.services.subtitlecat.os.link", unsupported)
+    monkeypatch.setattr("shadow_mdc.services.subtitlecat.publish_new", unsupported)
     fetcher = _fetcher(lambda request: httpx.Response(200, content=SRT.encode()), monkeypatch)
     result = fetcher.fetch("ABC-123", tmp_path, "ABC-123")
     assert result.status == "error" and "unsupported" in (result.detail or "")
