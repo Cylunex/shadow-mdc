@@ -54,7 +54,8 @@ export function TvBoxPlayer({
       <div className="tvbox-watch-main">
         {playing ? <div className="tvbox-screen">
           <InAppPlayer title={`${title} · ${playing.episode.title}`}
-            playbackKey={playbackKey} sources={playing.sources}
+            playbackKey={playbackKey ? (episodes.length > 1 ? `${playbackKey}:ep:${playing.episode.id}` : playbackKey) : undefined}
+            sources={playing.sources}
             onClose={() => { controller.current?.abort(); setPending(undefined); setPlaying(undefined); }}
             onRefreshSource={async (source, signal) => {
               const fresh = await resolve(playing.episode, signal, true);

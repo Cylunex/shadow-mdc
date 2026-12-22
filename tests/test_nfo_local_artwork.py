@@ -94,3 +94,20 @@ def test_strm_export_nfo_references_copied_siblings(tmp_path: Path) -> None:
     assert "https://cdn.example" not in nfo_text
     assert "poster.jpg" in nfo_text
     assert (result.directory / "poster.jpg").is_file()
+
+
+def test_build_nfo_strips_xml10_invalid_control_chars(tmp_path: Path) -> None:
+    from xml.etree.ElementTree import fromstring
+
+    from shadow_mdc.media.nfo import nfo_export_fields
+
+    work = _work(tmp_path, with_local=False)
+    work.title = "Dirty\x0bTitle\x00Name"
+    work.plot = "Line1\x0cLine2\x1bEnd"
+    work.studio = "Studio\x08X"
+    xml_text = build_nfo(work, [])  # type: ignore[arg-type]
+    root = fromstring(xml_text)
+    assert root.findtext("title") == "ABC-123 DirtyTitleName"
+    assert root.findtext("plot") == "Line1Line2End"
+    assert root.findtext("studio") == "StudioX"
+    assert "title" in nfo_export_fields(xml_text)

@@ -1,4 +1,5 @@
 import hashlib
+import re
 import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
@@ -16,6 +17,21 @@ from xml.etree.ElementTree import (
 from ..db.models import ExternalIdentity, MediaAsset, Work
 from ..domain import MediaTechnicalInfo, NfoActorCredit, NfoDetails
 from .nfo_import import NFO_COUNTRIES, WORK_TO_EMBY_LOCK, read_movie_element, safe_actor_thumb
+
+_XML10_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def _sanitize_xml_tree(root: Element) -> None:
+    """Strip characters forbidden by XML 1.0 so Emby/Kodi and round-trip merges never fail."""
+    for elem in root.iter():
+        if elem.text:
+            elem.text = _XML10_INVALID.sub("", elem.text)
+        if elem.tail:
+            elem.tail = _XML10_INVALID.sub("", elem.tail)
+        if elem.attrib:
+            for key, value in list(elem.attrib.items()):
+                if value:
+                    elem.attrib[key] = _XML10_INVALID.sub("", value)
 
 
 def build_nfo(
@@ -93,6 +109,7 @@ def build_nfo(
         fanart = SubElement(movie, "fanart")
         SubElement(fanart, "thumb").text = fanart_ref
     _append_file_info(movie, media_info)
+    _sanitize_xml_tree(movie)
     indent(movie, space="  ")
     body = tostring(movie, encoding="unicode")
     return '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>\n' + body + "\n"

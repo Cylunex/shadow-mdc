@@ -5,6 +5,8 @@ from xml.etree import ElementTree
 
 from .tvbox_http import TvBoxError
 
+_XML_CTRL = re.compile(r"[\x01-\x08\x0b\x0c\x0e-\x1f]")
+
 _VIDEO_FIELDS = {
     "id": "vod_id",
     "name": "vod_name",
@@ -25,6 +27,7 @@ def normalize_xml(body: bytes) -> dict[str, object]:
         text = body.decode("gb18030", errors="replace")
     if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", text, re.IGNORECASE) or "\x00" in text:
         raise TvBoxError("XML 目录包含不支持的声明")
+    text = _XML_CTRL.sub("", text)
     try:
         root = ElementTree.fromstring(text)
     except ElementTree.ParseError as exc:

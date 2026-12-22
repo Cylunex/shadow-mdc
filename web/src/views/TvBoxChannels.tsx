@@ -79,7 +79,7 @@ export function StationDetail({ card, back, open, explore, name }: {
   return <TvBoxPlayer onBack={back} title={item.title || String(item.id)} poster={<Poster card={item} />}
     subtitle={[name, item.year, item.badge, item.score ? `${item.score} 分` : "", item.author?.name,
       item.publishedAt ? new Date(item.publishedAt).toLocaleDateString() : ""].filter(Boolean).join(" · ")}
-    playbackKey={card.site === "queue" ? "work:" + card.id : card.site.startsWith("tvbox:") ? card.site + ":" + card.id : undefined}
+    playbackKey={card.site === "queue" ? "work:" + card.id : `${card.site}:${card.id}`}
     loading={detail.isFetching} problem={detail.error} retry={() => void detail.refetch()}
     episodes={episodes} article={article} resolve={async (episode, signal, refresh) => {
       const selection = episodes.find(e => e.id === episode.id)?.selection;

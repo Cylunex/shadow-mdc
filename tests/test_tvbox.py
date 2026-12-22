@@ -163,3 +163,30 @@ def test_jsonc_keeps_quoted_content() -> None:
     }
     with pytest.raises(TvBoxError):
         tvbox.config_json('{"sites": [oops]}')
+
+
+def test_normalize_xml_strips_control_chars_and_rejects_null_or_doctype() -> None:
+    from shadow_mdc.services.tvbox_xml import normalize_xml
+
+    payload = (
+        b"<rss><list pagecount='1'><video><id>1</id>"
+        b"<name>Show\x0b\x08Title</name><dl><dd flag='m3u8'>ep1$https://example.com/1.m3u8</dd></dl>"
+        b"</video></list></rss>"
+    )
+    parsed = normalize_xml(payload)
+    assert parsed["list"] == [
+        {
+            "vod_id": "1",
+            "vod_name": "ShowTitle",
+            "type_id": "",
+            "type_name": "",
+            "vod_pic": "",
+            "vod_content": "",
+            "vod_year": "",
+            "vod_remarks": "",
+            "vod_play_from": "m3u8",
+            "vod_play_url": "ep1$https://example.com/1.m3u8",
+        }
+    ]
+    with pytest.raises(TvBoxError):
+        normalize_xml(b"<rss><list><video><name>bad\x00</name></video></list></rss>")

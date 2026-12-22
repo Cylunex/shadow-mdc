@@ -8,6 +8,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
+from uuid import uuid4
 
 from ..db.models import ExternalIdentity, Library, MediaAsset, Work
 from ..db.repository import Repository
@@ -266,7 +267,12 @@ class Organizer:
                     self._repository.update_asset_path(asset, str(destination))
                 continue
             if operation.kind is OperationKind.COPY:
-                shutil.copy2(source, destination)
+                temporary = destination.with_name(f".{destination.name}.{uuid4().hex}.part")
+                try:
+                    shutil.copy2(source, temporary)
+                    os.replace(temporary, destination)
+                finally:
+                    temporary.unlink(missing_ok=True)
             elif operation.kind is OperationKind.HARDLINK:
                 os.link(source, destination)
             elif operation.kind is OperationKind.SYMLINK:
