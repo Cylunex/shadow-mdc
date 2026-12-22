@@ -14,10 +14,10 @@ vi.mock("../api", () => ({
 }));
 vi.mock("../components/CoverImage", () => ({ CoverImage: () => null }));
 vi.mock("../components/InAppPlayer", () => ({
-  InAppPlayer: ({ sources, onEnded, onPlaybackStarted }: {
-    sources: PlayerSource[]; onEnded?: () => void; onPlaybackStarted?: () => void;
+  InAppPlayer: ({ sources, playbackKey, onEnded, onPlaybackStarted }: {
+    sources: PlayerSource[]; playbackKey?: string; onEnded?: () => void; onPlaybackStarted?: () => void;
   }) => (
-    <div data-player-source={sources[0]?.url}>
+    <div data-player-source={sources[0]?.url} data-progress={playbackKey} data-version={sources[0]?.version_id}>
       <button onClick={onPlaybackStarted}>模拟起播</button>
       <button onClick={onEnded}>模拟播完</button>
     </div>
@@ -117,6 +117,8 @@ describe("SwipeFeedView request lifecycle", () => {
     expect(api.swipeResolve).toHaveBeenCalledWith(expect.objectContaining({ site: "queue", ticket: "a" }), expect.anything());
     expect(api.workPlayResolve).not.toHaveBeenCalled();
     expect(container.textContent).toContain("全部来源");
+    expect(container.querySelector("[data-progress]")?.getAttribute("data-progress")).toBe("work:a");
+    expect(container.querySelector("[data-version]")?.getAttribute("data-version")).toBe(chosen.id);
     await show("fixture::d");
     expect(api.swipeFeed).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: "mixed" }), expect.anything());
     expect(container.querySelectorAll('[data-swipe-key="queue::a"]')).toHaveLength(1);
@@ -182,6 +184,8 @@ describe("SwipeFeedView request lifecycle", () => {
       site: "fixture", ticket: "a", reason: "play", selection: { id: second.id, playlistId: "p" },
     }, expect.any(AbortSignal));
     expect(playerUrl()).toContain("second.mp4");
+    expect(container.querySelector("[data-progress]")?.getAttribute("data-progress")).toBe("fixture:a");
+    expect(container.querySelector("[data-version]")?.getAttribute("data-version")).toBe('["p","episode-2"]');
     await click("模拟播完");
     expect(scroll).toHaveBeenCalledTimes(1);
     await click("连播");

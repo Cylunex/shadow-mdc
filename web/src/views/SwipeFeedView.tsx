@@ -1,4 +1,4 @@
-import { orderedSources } from "../lib/playbackSources";
+import { channelPlaybackKey, channelVersionId, orderedSources } from "../lib/playbackSources";
 import { lazy, Suspense, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, appUrl, type ChannelCard } from "../api";
@@ -77,7 +77,7 @@ async function resolveItem(item: TubeItem, signal: AbortSignal, episode?: Episod
   const sources: PlayerSource[] = result.qualities.map(row => ({
     ...row, kind: item.site === "queue" && chosen.line === "本库" ? "local" : "tube",
     subtitles: result.subtitles, playable_in_app: true, url: appUrl(row.url)!, skip_proxy: true,
-    version_id: item.site === "queue" || item.site.startsWith("tvbox:") ? chosen.id : episodeKey(chosen),
+    version_id: channelVersionId(item.site, chosen),
   }));
   return { episodes, chosen, sources, expiresAt: Math.min(result.expiresAt ?? Infinity, Date.now() + RESOLVE_TTL_MS) };
 }
@@ -101,7 +101,7 @@ const TubeCard = memo(function TubeCard({ item, index, playback, resolving, fail
       <div className="swipe-card-stage">
         {playback?.sources.length ? (
           <InAppPlayer embedded title={item.title} sources={playback.sources} onReport={report}
-            playbackKey={item.site === "queue" ? "work:" + item.id : item.site.startsWith("tvbox:") ? item.site + ":" + item.id : undefined}
+            playbackKey={channelPlaybackKey(item)}
             onRefreshSource={onRefresh} onEnded={onEnded} onPlaybackStarted={onStarted} />
         ) : item.cover ? (
           <CoverImage src={appUrl(item.cover)!} className="swipe-card-cover" loading={index < 3 ? "eager" : "lazy"} />

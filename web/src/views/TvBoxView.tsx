@@ -79,7 +79,7 @@ function TvBoxWatch({ card, history, favorite, onFavorite, onBack, onPlay, onTer
   return <TvBoxPlayer title={detail.data?.title || card.title}
     subtitle={[card.year, card.remarks].filter(Boolean).join(" · ")} poster={<Poster card={card} />}
     playbackKey={`tvbox:${tvboxCardKey(card)}`} episodes={detail.data?.episodes ?? []}
-    savedId={history?.episode.id} loading={detail.isFetching} problem={detail.error}
+    savedId={history?.episode.id} savedAt={history?.at} loading={detail.isFetching} problem={detail.error}
     retry={() => void detail.refetch()} resolve={async (episode, signal) => [await resolve(episode, signal)]}
     favorite={favorite} onFavorite={onFavorite} onBack={onBack} onPlay={onPlay}>
     <StationLibrary card={{ site: "tvbox:" + card.site_id, ticket: card.id }} title={detail.data?.title || card.title} />

@@ -2,6 +2,7 @@ import { StationLibrary } from "./StationLibrary";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api, appUrl, type ChannelCard } from "../api";
+import { channelPlaybackKey, channelVersionId } from "../lib/playbackSources";
 import type { SwipeFilter } from "./SwipeSources";
 import { TvBoxPlayer } from "./TvBoxPlayer";
 import pluginUrl from "../plugins/mdc-swipe.js?url";
@@ -70,7 +71,7 @@ export function StationDetail({ card, back, open, explore, name }: {
   const item = data ?? card;
   const article = item.kind === "article";
   const episodes = (data?.episodes ?? []).map(ep => ({
-    id: card.site === "queue" || card.site.startsWith("tvbox:") ? ep.id : JSON.stringify([ep.playlistId, ep.id]), title: ep.title, line: ep.line || ep.playlistId || "",
+    id: channelVersionId(card.site, ep), title: ep.title, line: ep.line || ep.playlistId || "",
     selection: { id: ep.id, playlistId: ep.playlistId },
   }));
   const chip = (term: string, text: string) => explore
@@ -79,7 +80,7 @@ export function StationDetail({ card, back, open, explore, name }: {
   return <TvBoxPlayer onBack={back} title={item.title || String(item.id)} poster={<Poster card={item} />}
     subtitle={[name, item.year, item.badge, item.score ? `${item.score} 分` : "", item.author?.name,
       item.publishedAt ? new Date(item.publishedAt).toLocaleDateString() : ""].filter(Boolean).join(" · ")}
-    playbackKey={card.site === "queue" ? "work:" + card.id : `${card.site}:${card.id}`}
+    playbackKey={channelPlaybackKey(card)}
     loading={detail.isFetching} problem={detail.error} retry={() => void detail.refetch()}
     episodes={episodes} article={article} resolve={async (episode, signal, refresh) => {
       const selection = episodes.find(e => e.id === episode.id)?.selection;

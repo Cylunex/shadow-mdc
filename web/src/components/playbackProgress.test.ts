@@ -190,4 +190,26 @@ describe("browser playback progress", () => {
     remember("work:abc:version:long", 180);
     expect(workPositions().get("abc")).toEqual({ seconds: 180, fraction: 0.6 });
   });
+
+  it("merges legacy episode keys with the newest point and clears both on completion", () => {
+    const video = media();
+    const key = "work:abc:version:part-2";
+    const now = Date.now();
+    localStorage.setItem("shadow-mdc:playback:v1", JSON.stringify([
+      { key, seconds: 43, updatedAt: now - 1 },
+      { key: "work:abc:ep:part-2:version:part-2", seconds: 96, updatedAt: now },
+    ]));
+    bind(video, key);
+    video.dispatchEvent(new Event("loadedmetadata"));
+    expect(video.currentTime).toBe(96);
+    expect([...workPositions()]).toEqual([["abc", { seconds: 96 }]]);
+    video.dispatchEvent(new Event("ended"));
+    expect(workPositions().size).toBe(0);
+  });
+
+  it("never stores a station URL in place of an item or episode ID", () => {
+    remember("tube:demo:https://example.com/watch?session=example");
+    remember('hpp:demo:item:version:["line","/watch?id=123"]');
+    expect(localStorage.getItem("shadow-mdc:playback:v1")).toBeNull();
+  });
 });

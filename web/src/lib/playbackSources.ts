@@ -20,6 +20,14 @@ export const playSourceSchema = z.object({
 export type Subtitle = z.infer<typeof subtitleSchema>;
 export type PlaySource = z.infer<typeof playSourceSchema>;
 
+export function channelPlaybackKey(item: { site: string; id: string | number }): string {
+  return item.site === "queue" ? `work:${item.id}` : `${item.site}:${item.id}`;
+}
+
+export function channelVersionId(site: string, ep: { id: string; playlistId?: string | null }): string {
+  return site === "queue" || site.startsWith("tvbox:") ? ep.id : JSON.stringify([ep.playlistId, ep.id]);
+}
+
 export function orderedSources(result: { sources: PlaySource[]; preferred?: PlaySource | null; chosen?: PlaySource | null }) {
   const list = [...result.sources];
   const preferred = result.chosen ?? result.preferred;

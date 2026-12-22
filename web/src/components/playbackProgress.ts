@@ -4,21 +4,45 @@ const MAX_ENTRIES = 200;
 const MAX_AGE = 90 * 24 * 60 * 60 * 1000;
 const WRITE_INTERVAL = 5000;
 
+// Some station adapters use a page URL as the item, playlist or episode ID.
+const URL_PARTS = /[/?#]|%2f|%3f/i;
+
 type Position = { key: string; seconds: number; updatedAt: number; duration?: number };
 export type WorkPosition = { seconds: number; fraction?: number };
+
+// Earlier multi-episode details included the same ID in both the episode and version slots.
+function canonicalKey(key: string): string {
+  const separator = key.indexOf(":version:");
+  if (separator < 0) return key;
+  const version = key.slice(separator + ":version:".length);
+  const suffix = ":ep:" + version;
+  return key.endsWith(suffix, separator)
+    ? key.slice(0, separator - suffix.length) + key.slice(separator)
+    : key;
+}
 
 function readPositions(): Position[] {
   try {
     const parsed: unknown = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || "[]");
     if (!Array.isArray(parsed)) return [];
-    const cutoff = Date.now() - MAX_AGE;
-    return parsed.filter((item): item is Position =>
+    const now = Date.now();
+    const cutoff = now - MAX_AGE;
+    const valid = parsed.filter((item): item is Position =>
       item !== null && typeof item === "object"
-      && typeof item.key === "string" && item.key.length > 0
+      && typeof item.key === "string" && item.key.length > 0 && !URL_PARTS.test(item.key)
       && typeof item.seconds === "number" && Number.isFinite(item.seconds) && item.seconds >= 0
       && typeof item.updatedAt === "number" && Number.isFinite(item.updatedAt)
-      && item.updatedAt >= cutoff && item.updatedAt <= Date.now(),
+      && item.updatedAt >= cutoff && item.updatedAt <= now,
     ).slice(-MAX_ENTRIES);
+    const positions = new Map<string, Position>();
+    for (const item of valid) {
+      const key = canonicalKey(item.key);
+      const previous = positions.get(key);
+      if (previous && previous.updatedAt > item.updatedAt) continue;
+      if (previous) positions.delete(key);
+      positions.set(key, item.key === key ? item : { ...item, key });
+    }
+    return [...positions.values()];
   } catch {
     return [];
   }
@@ -55,18 +79,22 @@ function storePosition(key: string, seconds: number, duration?: number): void {
 }
 
 /** Match only a version still available for this exact work, never a signed URL. */
-export function mostRecentVersion(key: string | undefined, versions: (string | null | undefined)[]): string | undefined {
+export function mostRecentVersion(
+  key: string | undefined, versions: (string | null | undefined)[], since = 0,
+): string | undefined {
   if (!key || !versions.some(Boolean)) return;
   const keys = new Map(versions.filter(Boolean).map(version => [key + ":version:" + version, version]));
   let latest: Position | undefined;
   for (const item of readPositions()) {
-    if (item.seconds >= 5 && keys.has(item.key) && (!latest || item.updatedAt >= latest.updatedAt)) latest = item;
+    if (item.seconds < 5 || item.updatedAt < since || !keys.has(item.key)) continue;
+    if (!latest || item.updatedAt >= latest.updatedAt) latest = item;
   }
   return latest ? keys.get(latest.key) ?? undefined : undefined;
 }
 
 /** Bind before attaching a source; dispose before clearing it to avoid saving reset events. */
 export function trackPlaybackProgress(video: HTMLVideoElement, key?: string, sourcePosition = 0): () => void {
+  if (key && URL_PARTS.test(key)) key = undefined;
   const remembered = key ? readPositions().find((item) => item.key === key)?.seconds || 0 : 0;
   const transferring = sourcePosition > 0 && Number.isFinite(sourcePosition);
   const resumeAt = transferring ? sourcePosition : remembered;
