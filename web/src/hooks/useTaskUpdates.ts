@@ -3,6 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import { appUrl } from "../api";
 import { taskRunsSchema, type TaskRun } from "../model";
 
+// The server emits an immediate snapshot and a ping after 15 seconds of inactivity.
+const FIRST_SNAPSHOT_MS = 8000;
+const SILENCE_MS = 40000;
+
 type Options = {
   enabled: boolean;
   onChanged: () => Promise<void>;
@@ -41,32 +45,54 @@ export function useTaskUpdates({ enabled, onChanged, onTasksSnapshot }: Options)
       if (polling !== undefined) window.clearInterval(polling);
       polling = undefined;
     };
+    let deadline: number | undefined;
+    let receivedSnapshot = false;
+    const fallback = () => {
+      if (disposed) return;
+      window.clearTimeout(deadline);
+      setLive(false);
+      startPolling();
+    };
+    const armDeadline = (delay: number) => {
+      window.clearTimeout(deadline);
+      deadline = window.setTimeout(fallback, delay);
+    };
     const url = appUrl("/api/tasks/events");
-    const source = url && typeof EventSource !== "undefined" ? new EventSource(url) : null;
+    let source: EventSource | undefined;
+    if (url && typeof EventSource !== "undefined") {
+      try {
+        source = new EventSource(url);
+      } catch {
+        // Browsers can expose the constructor but refuse this connection.
+      }
+    }
     if (source) {
+      armDeadline(FIRST_SNAPSHOT_MS);
+      source.addEventListener("ping", () => {
+        // A heartbeat alone cannot replace a missing or malformed snapshot.
+        if (!disposed && receivedSnapshot && polling === undefined) armDeadline(SILENCE_MS);
+      });
       source.addEventListener("tasks", (event) => {
         if (disposed) return;
         try {
           const payload = taskRunsSchema.parse(JSON.parse((event as MessageEvent).data));
+          receivedSnapshot = true;
           setLive(true);
           stopPolling();
+          armDeadline(SILENCE_MS);
           if (callbacks.current.onTasksSnapshot) callbacks.current.onTasksSnapshot(payload);
           else void refresh();
         } catch {
-          setLive(false);
-          startPolling();
+          fallback();
         }
       });
-      source.onerror = () => {
-        if (disposed) return;
-        setLive(false);
-        startPolling();
-      };
+      source.onerror = fallback;
     } else {
       startPolling();
     }
     return () => {
       disposed = true;
+      window.clearTimeout(deadline);
       stopPolling();
       source?.close();
     };

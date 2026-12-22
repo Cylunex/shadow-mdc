@@ -739,7 +739,7 @@ def build_catalog_router(
             statement = statement.where(year >= filters.year_from)
         if filters.year_to is not None:
             statement = statement.where(year <= filters.year_to)
-        files = exists(select(1).where(MediaAsset.work_id == Work.id))
+        files = exists(select(1).where(MediaAsset.work_id == Work.id, MediaAsset.visible))
         emby = exists(select(1).where(MediaEmbyBinding.work_id == Work.id))
         if filters.wanted_filter is not None:
             wanted = Work.id.in_(runtime(request).library_prefs_store.load().want_list)
@@ -776,7 +776,7 @@ def build_catalog_router(
             return _WorkOrder(order_column, True, honors, hashlib.sha256(payload.encode()).digest())
         if filters.sort == "swipe":
             missing_cover = gap_conditions()[MetadataGap.COVER]
-            local = exists(select(1).select_from(MediaAsset).where(MediaAsset.work_id == Work.id))
+            local = exists(select(1).where(MediaAsset.work_id == Work.id, MediaAsset.visible))
             bucket = case((missing_cover, "2"), else_="0").op("||")(case((local, "0"), else_="1"))
             order_column = cast(bucket, String) + func.mdc_shuffle_key(Work.id, filters.seed)
             ascending = True
@@ -881,7 +881,7 @@ def build_catalog_router(
         data_dir = runtime_state.settings.data_dir
         images = resolve_work_display_images(rows, data_dir=data_dir) if web else {}
         local_ids = set(session.scalars(select(MediaAsset.work_id).where(
-            MediaAsset.work_id.in_(work_ids),
+            MediaAsset.work_id.in_(work_ids), MediaAsset.visible,
         ))) if web else set()
         if web and honors is None:
             honors = JavRankingIndexCache(data_dir / "javranking").read_honors_map()

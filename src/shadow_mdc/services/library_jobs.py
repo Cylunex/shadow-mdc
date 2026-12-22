@@ -33,6 +33,14 @@ class LibraryJobState(BaseModel):
     provider_failures: int = 0
     pending_work_ids: set[str] = Field(default_factory=set)
 
+    def same_request(self, other: LibraryJobState) -> bool:
+        """Compare immutable inputs only. A running job changes its progress counters."""
+        if (self.library_id, self.operation) != (other.library_id, other.operation):
+            return False
+        if self.operation == "scan":
+            return self.scan == other.scan
+        return self.identify == other.identify and self.only_asset_ids == other.only_asset_ids
+
 
 class ScanSchedule(BaseModel):
     interval_hours: int = Field(default=0, ge=0, le=168)

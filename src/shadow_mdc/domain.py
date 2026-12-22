@@ -3,6 +3,7 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
@@ -107,11 +108,15 @@ class NfoActorCredit(BaseModel):
     thumb: str | None = Field(default=None, max_length=2048)
 
 
+NfoProvider = Literal["imdb", "tmdb", "tvdb"]
+
+
 class NfoDetails(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     series: tuple[str, ...] = Field(default=(), max_length=100)
     cast: tuple[NfoActorCredit, ...] = Field(default=(), max_length=500)
+    provider_ids: dict[NfoProvider, str] = Field(default_factory=dict)
 
 
 class ProviderRecord(BaseModel):

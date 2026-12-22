@@ -216,7 +216,7 @@ def _library(
         or_(
             online,
             exists().where(
-                MediaAsset.work_id == Work.id,
+                MediaAsset.work_id == Work.id, MediaAsset.visible,
                 or_(*(MediaAsset.path.iendswith(extension) for extension in MIMES)),
             ),
             exists().where(

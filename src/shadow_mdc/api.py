@@ -1713,6 +1713,8 @@ _LOCAL_WEB_VIDEO = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/we
 
 
 def _local_play_path(repo: Repository, asset: MediaAsset) -> Path | None:
+    if not asset.visible:
+        return None
     library = repo.get_library(asset.library_id)
     if library is None:
         return None
@@ -3392,8 +3394,14 @@ def _admit_library_task(
         active = active_library_task(session, library.root_path)
         kind = "scan" if state.operation == "scan" else "identify:library"
         if active is not None:
-            if background and active.kind == kind and active.summary.get("background"):
-                return TaskRunOut.model_validate(active), False
+            if (background and active.kind == kind and active.summary.get("background")
+                    and active.status in {"queued", "running"} and not active.summary.get("cancel_requested")
+                    and active.summary.get("retried_from") == retried_from):
+                checkpoint = library_checkpoint(session, active.id)
+                if checkpoint is not None:
+                    current = LibraryJobState.model_validate(checkpoint.cursor)
+                    if current.same_request(state):
+                        return TaskRunOut.model_validate(active), False
             raise HTTPException(409, "this library already has an active scan or identify task")
         task = repo.create_task_run(kind=kind, scope=library.root_path)
         if background:

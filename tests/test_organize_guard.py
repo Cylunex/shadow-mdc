@@ -12,7 +12,8 @@ import pytest
 
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.enums import NfoPolicy, OutputMode
-from shadow_mdc.media.atomicfile import publish_new
+from shadow_mdc.media import atomicfile
+from shadow_mdc.media.atomicfile import move_new, publish_new
 from shadow_mdc.media.organize_journal import JournalEntry, OrganizeJournal, undo_entries
 from shadow_mdc.media.organizer import Organizer
 from shadow_mdc.services.scanner import Scanner
@@ -203,7 +204,7 @@ def test_nfo_edited_during_media_copy_is_never_overwritten(
         nfo.write_bytes(b"manual")
 
     with (
-        patch("shadow_mdc.media.organizer.shutil.copy2", side_effect=edit_during_copy),
+        patch("shadow_mdc.media.atomicfile.shutil.copy2", side_effect=edit_during_copy),
         pytest.raises(ValueError, match="NFO changed"),
     ):
         organize(journal, OutputMode.COPY)
@@ -239,7 +240,7 @@ def test_copy_never_replaces_file_created_during_transfer(
         destination.write_bytes(b"other transfer")
 
     with (
-        patch("shadow_mdc.media.organizer.shutil.copy2", side_effect=concurrent_copy),
+        patch("shadow_mdc.media.atomicfile.shutil.copy2", side_effect=concurrent_copy),
         pytest.raises(FileExistsError),
     ):
         organize(journal, OutputMode.COPY)
@@ -258,7 +259,7 @@ def test_partial_copy_leaves_no_target_or_undo_entry(
         raise OSError("disk full")
 
     with (
-        patch("shadow_mdc.media.organizer.shutil.copy2", side_effect=fail_copy),
+        patch("shadow_mdc.media.atomicfile.shutil.copy2", side_effect=fail_copy),
         pytest.raises(OSError, match="disk full"),
     ):
         organize(journal, OutputMode.COPY)
@@ -279,3 +280,91 @@ def test_publish_new_without_hardlink_support(tmp_path: Path) -> None:
             publish_new(temporary, destination)
     assert temporary.read_bytes() == b"late"
     assert destination.read_bytes() == b"complete"
+
+
+@pytest.mark.parametrize("cross_volume", [False, True])
+def test_move_refuses_a_late_file_and_preserves_both_paths(tmp_path: Path, cross_volume: bool) -> None:
+    source, target = tmp_path / "original.mp4", tmp_path / "destination.mp4"
+    source.write_bytes(b"original")
+    target.write_bytes(b"other")
+    with pytest.raises(FileExistsError):
+        if cross_volume:
+            rename = atomicfile._rename_new
+
+            def different_volume(path: Path, destination: Path) -> None:
+                if path == source:
+                    raise OSError(errno.EXDEV, "volume")
+                rename(path, destination)
+
+            with patch("shadow_mdc.media.atomicfile._rename_new", side_effect=different_volume):
+                move_new(source, target)
+        else:
+            move_new(source, target)
+    assert source.read_bytes() == b"original" and target.read_bytes() == b"other"
+    assert set(tmp_path.iterdir()) == {source, target}
+
+
+def test_cross_volume_move_rejects_a_changed_source_before_publication(tmp_path: Path) -> None:
+    source, target = tmp_path / "original.mp4", tmp_path / "destination.mp4"
+    source.write_bytes(b"original")
+    copy = shutil.copy2
+
+    def replace_during_copy(path: Path, temporary: Path) -> None:
+        copy(path, temporary)
+        path.write_bytes(b"new recording")
+
+    with (
+        patch("shadow_mdc.media.atomicfile._rename_new", side_effect=OSError(errno.EXDEV, "volume")),
+        patch("shadow_mdc.media.atomicfile.shutil.copy2", side_effect=replace_during_copy),
+        pytest.raises(OSError, match="changed during copy"),
+    ):
+        move_new(source, target)
+    assert source.read_bytes() == b"new recording"
+    assert list(tmp_path.iterdir()) == [source]
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_cross_volume_move_rechecks_source_after_publication(tmp_path: Path, changed: bool) -> None:
+    source, target = tmp_path / "original.mp4", tmp_path / "destination.mp4"
+    source.write_bytes(b"original")
+    rename = atomicfile._rename_new
+
+    def different_volume(path: Path, destination: Path) -> None:
+        if path == source:
+            raise OSError(errno.EXDEV, "volume")
+        rename(path, destination)
+
+    def publish(temporary: Path, destination: Path) -> None:
+        publish_new(temporary, destination)
+        if changed:
+            source.write_bytes(b"new recording")
+
+    with (
+        patch("shadow_mdc.media.atomicfile._rename_new", side_effect=different_volume),
+        patch("shadow_mdc.media.atomicfile.publish_new", side_effect=publish),
+    ):
+        if changed:
+            with pytest.raises(OSError, match="source changed after copy"):
+                move_new(source, target)
+            assert source.read_bytes() == b"new recording"
+        else:
+            move_new(source, target)
+            assert not source.exists()
+    assert target.read_bytes() == b"original"
+    assert not list(tmp_path.glob(".mdc-*.part"))
+
+
+def test_undo_never_replaces_a_file_created_after_the_occupancy_check(tmp_path: Path) -> None:
+    source, target = tmp_path / "original.mp4", tmp_path / "destination.mp4"
+    target.write_bytes(b"organized")
+    journal = OrganizeJournal()
+    journal.moved(source, target, asset_id="asset", detail="media")
+
+    def race(path: Path, original: Path) -> None:
+        original.write_bytes(b"new")
+        move_new(path, original)
+
+    with patch("shadow_mdc.media.organize_journal.move_new", side_effect=race):
+        result = undo_entries(journal.entries, dry_run=False)
+    assert result.skipped == 1 and not result.restored_assets
+    assert source.read_bytes() == b"new" and target.read_bytes() == b"organized"

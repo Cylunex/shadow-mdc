@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shutil
 import stat
 import uuid
 from enum import StrEnum
@@ -19,7 +18,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from .atomicfile import resolve_write_target, write_text
+from .atomicfile import move_new, resolve_write_target, write_text
 
 # NFOs are small; anything bigger is not backed up inline.
 _MAX_INLINE_BACKUP_BYTES = 512 * 1024
@@ -166,8 +165,8 @@ class OrganizeJournal:
         if self.trash_dir is None:
             return False
         self.trash_dir.mkdir(parents=True, exist_ok=True)
-        target = self.trash_dir / f"{uuid.uuid4().hex}-{path.name}"
-        shutil.move(str(path), str(target))
+        target = self.trash_dir / uuid.uuid4().hex
+        move_new(path, target)
         self._record_file(
             JournalEntry(action=ReverseAction.RESTORE_TRASHED, path=str(target), original=str(path))
         )
@@ -236,7 +235,10 @@ def _undo_one(entry: JournalEntry, *, dry_run: bool) -> UndoStep:
                 return step("skipped", "original location is occupied")
             if not dry_run:
                 original.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(path), str(original))
+                try:
+                    move_new(path, original)
+                except FileExistsError:
+                    return step("skipped", "original location is occupied")
             return step(ok)
         if entry.action is ReverseAction.DELETE_CREATED:
             if not dry_run:
@@ -248,6 +250,6 @@ def _undo_one(entry: JournalEntry, *, dry_run: bool) -> UndoStep:
             if not dry_run:
                 write_text(path, entry.previous_text)
             return step(ok)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return step("error", str(exc))
     return step("error", "unknown action")

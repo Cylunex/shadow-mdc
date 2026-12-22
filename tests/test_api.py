@@ -1166,3 +1166,45 @@ def test_works_tag_filter_and_facets(
         assert "高跟鞋" in names
         assert "jav-yearly-seed" not in names
         assert "theporndb" not in names
+
+
+def test_filter_rules_hide_versions_from_catalog_and_playback_until_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "videos"
+    root.mkdir()
+    for name in ("first", "second"):
+        (root / f"{name}.mp4").write_bytes(b"video")
+        (root / f"{name}.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\ntext\n")
+    monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'test.db'}")
+    with TestClient(app) as client:
+        library = client.post("/api/libraries", json={"name": "Test", "root_path": str(root)}).json()
+        scan = f"/api/libraries/{library['id']}/scan"
+        assert client.post(scan).json()["discovered"] == 2
+        with app.state.runtime.database.session() as session:
+            session.add(Work(id="film", title="Film"))
+            session.flush()
+            for asset in Repository(session).list_library_assets(library["id"]):
+                asset.work_id = "film"
+        play = "/api/works/film/play?local_only=true"
+        original = client.get(play).json()["sources"]
+        assert len(original) == 2
+        for words, remaining in [(["first"], ["second.mp4"]), (["first", "second"], []),
+                                 ([], ["first.mp4", "second.mp4"])]:
+            assert client.put("/api/settings/filter-words", json={"words": words}).is_success
+            result = client.post(scan, json={"only_new": True}).json()
+            assert not result["errors"] and result["filtered"] == len(words)
+            assert [row["label"] for row in client.get(play).json()["sources"]] == remaining
+            for row in original:
+                expected = 200 if row["label"] in remaining else 404
+                assert client.head(row["url"]).status_code == expected
+                assert client.get(row["subtitle_url"]).status_code == expected
+            detail = client.get("/api/works/film").json()
+            assert len(detail["assets"]) == len(remaining)
+            assert detail["has_local_media"] is bool(remaining)
+            query = "/api/catalog/works/query"
+            assert client.post(query, json={}).json()["items"][0]["has_local_media"] is bool(remaining)
+            assert client.post(query, json={"availability": "files"}).json()["total"] == int(bool(remaining))
+            assert client.post(query, json={"availability": "metadata"}).json()["total"] == int(not remaining)
+        assert client.get(play).json()["sources"] == original

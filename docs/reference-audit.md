@@ -1,7 +1,30 @@
 # 参考项目功能审计
 
-本审计基于本地参考仓库中的 JavSP、JavSP-Web、MDCX、MDC-NG、Amane 与 Peach。
+本审计基于本地参考仓库中的 JavSP、JavSP-Web、MDCX、MDC-NG、Amane 与 Peach，以及下文列出的公开资料。
 Shadow MDC 只吸收行为、边界和使用流程，所有代码、模型、接口与测试均独立实现。
+
+## 2026-12-22 扫描过滤、NFO 互通与后台任务
+
+| 场景 | 参考行为 | MDC 的处理与验证 |
+| --- | --- | --- |
+| 排除目录 | [tinyMediaManager](https://www.tinymediamanager.org/docs/movies/settings) 支持在目录放置 `.tmmignore`。 | [扫描和整理](../tests/test_path_filter.py) 共用目录排除规则，移动后清理计划跳过已排除的子树。单文件过滤另有[播放与恢复测试](../tests/test_api.py)，覆盖多版本作品和旧字幕链接。 |
+| 导入已有 NFO | [Jellyfin](https://jellyfin.org/docs/general/server/metadata/nfo/) 允许同一字段使用多个标签。[Kodi](https://kodi.wiki/view/NFO_files/Movies) 用带类型的 `uniqueid` 区分来源。本地 Peach 的 `library_nfo.py` 也读取旧式 `id` 和 `uniqueid`。 | [导入导出测试](../tests/test_reference_improvements.py) 验证顶层字段优先级、番号与 IMDb ID 共存、保留有效来源 ID，以及避免把来源网址写作 ID。 |
+| 跨盘整理 | [Syncthing](https://docs.syncthing.net/users/syncing.html) 在目标目录先写临时文件。 | [移动与撤销测试](../tests/test_organize_guard.py) 覆盖复制中源文件改变、目标被占用和原路径被重新创建。MDC 在落盘时要求目标仍为空闲。 |
+| 重复提交 | [BullMQ](https://docs.bullmq.io/guide/jobs/deduplication) 允许按任务数据选择去重依据。Peach 的 `task_runs.py` 区分排队与执行中的任务恢复。 | [任务测试](../tests/test_library_jobs.py) 核对扫描方式、识别参数和重试来源。进度变化不影响同一请求的判断，取消中的任务拒绝复用。 |
+| 进度断流 | [Yaffle/EventSource](https://github.com/Yaffle/EventSource) 建议用心跳检测失联。 | [任务中心测试](../web/src/hooks/useTaskUpdates.test.tsx) 覆盖无法建立连接、缺失初始快照、连接中断以及恢复。心跳只能延长已收到有效快照的连接。 |
+
+### 本机对照
+
+基线为 `f16c082`。每组先构造一次匹配器，再对 `library/collection{i}/TEST-{i}-HD.mp4` 逐条调用
+`match(path, Path("library"))`，序号从 0 开始。以 `perf_counter` 计时，取 5 轮中位数，所有路径均未命中。
+
+| 规则 | 路径数 | 改动前 | 改动后 |
+| --- | ---: | ---: | ---: |
+| 68 条默认规则 | 4,000 | 47.11 ms | 43.08 ms |
+| `extra0` 到 `extra4999` | 400 | 660.98 ms | 3.74 ms |
+
+以上只测路径匹配，不含目录遍历、媒体探测和数据库读写。另用 20,000 个随机样本比较新旧实现，命中词和未命中结果均一致。
+在 macOS 临时目录进行 20 轮同名目标竞争，每轮 12 个文件同时移动，均只有一个成功，全部 240 份内容保留。跨盘路径用模拟的 `EXDEV` 错误验证。
 
 ## 2026-12-12 作品库、详情与随机浏览
 

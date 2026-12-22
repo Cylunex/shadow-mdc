@@ -211,7 +211,7 @@ def test_identification_cannot_write_conflicting_candidate_metadata(
     assert {item.provider for item in repository.identities_for_work(work.id)} == {"correct", "global"}
 
 
-@pytest.mark.parametrize("marker", [".nomedia", ".ignore"])
+@pytest.mark.parametrize("marker", [".nomedia", ".ignore", ".tmmignore"])
 def test_directory_marker_preserves_existing_assets_and_can_be_removed(
     tmp_path: Path, repository: Repository, marker: str,
 ) -> None:

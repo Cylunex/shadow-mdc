@@ -245,6 +245,16 @@ class MediaAsset(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
+    @hybrid_property
+    def visible(self) -> bool:
+        """An ignored file remains linked for audit but is not a library or playback source."""
+        return self.state != AssetState.IGNORED.value
+
+    @visible.inplace.expression
+    @classmethod
+    def _visible_expression(cls) -> ColumnElement[bool]:
+        return cls.state != AssetState.IGNORED.value
+
 
 class MatchCandidateRow(Base):
     __tablename__ = "match_candidates"

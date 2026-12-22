@@ -1,4 +1,6 @@
+import os
 import re
+import stat
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -6,8 +8,54 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..media.atomicfile import write_text
+
 _WHITESPACE = re.compile(r"[\s\u200b\ufeff]+")
 _ASCII_TOKEN = re.compile(r"[a-z0-9]+")
+
+
+IGNORED_DIRECTORY_NAMES = frozenset(
+    {
+        "__macosx",
+        "#recycle",
+        "#不要扫描",
+        "#整理完成",
+        "$recycle.bin",
+        ".actors",
+        ".amane_trash",
+        "@eadir",
+        "backdrops",
+        "behind the scenes",
+        "deleted scenes",
+        "extras",
+        "extrafanart",
+        "featurettes",
+        "interviews",
+        "lost+found",
+        "system volume information",
+        "scenes",
+        "shorts",
+        "trailers",
+    }
+)
+
+_EXCLUSION_MARKERS = (".nomedia", ".ignore", ".tmmignore")
+
+
+def has_exclusion_marker(directory: Path, entries: Iterable[os.DirEntry[str]] | None = None) -> bool:
+    """Only regular markers count. Reuse scan entries when the directory was already listed."""
+    candidates = (
+        (entry for entry in entries if entry.name in _EXCLUSION_MARKERS)
+        if entries is not None else (directory / name for name in _EXCLUSION_MARKERS)
+    )
+    for candidate in candidates:
+        try:
+            info = candidate.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(info.st_mode) and (candidate.name != ".ignore" or info.st_size == 0):
+            return True
+    return False
 
 
 class FilterWords(BaseModel):
@@ -24,13 +72,18 @@ class FilterMatch:
 
 class MediaPathFilter:
     def __init__(self, words: Iterable[str] = ()):
-        self._rules = tuple(
-            (word, _compact(word), _ASCII_TOKEN.fullmatch(_normalize(word)) is not None)
-            for word in _deduplicate(words)
-        )
+        self._words = _deduplicate(words)
+        self._tokens: dict[str, int] = {}
+        self._substrings: list[tuple[int, str]] = []
+        for index, word in enumerate(self._words):
+            normalized = _normalize(word)
+            if _ASCII_TOKEN.fullmatch(normalized):
+                self._tokens[normalized] = index
+            else:
+                self._substrings.append((index, _WHITESPACE.sub("", normalized)))
 
     def match(self, path: Path, root: Path) -> FilterMatch | None:
-        if not self._rules:
+        if not self._words:
             return None
         try:
             relative = path.relative_to(root)
@@ -38,16 +91,28 @@ class MediaPathFilter:
             relative = path
         display_path = relative.as_posix()
         normalized_path = _normalize(display_path)
-        compact_path = _WHITESPACE.sub("", normalized_path)
-        tokens = frozenset(_ASCII_TOKEN.findall(normalized_path))
-
-        for original, rule, ascii_token in self._rules:
-            if ascii_token:
-                if rule in tokens or _matches_numbered_token(rule, tokens):
-                    return FilterMatch(word=original, relative_path=display_path)
-            elif rule in compact_path:
-                return FilterMatch(word=original, relative_path=display_path)
-        return None
+        # Keep the first configured rule, regardless of its position in the path.
+        best = len(self._words)
+        if self._tokens:
+            for token in _ASCII_TOKEN.findall(normalized_path):
+                # sample123 matches sample123, sample12, sample1 and sample.
+                end = len(token)
+                while end:
+                    index = self._tokens.get(token[:end])
+                    if index is not None and index < best:
+                        best = index
+                    if not token[end - 1].isdigit():
+                        break
+                    end -= 1
+        if self._substrings and best:
+            compact = _WHITESPACE.sub("", normalized_path)
+            for index, rule in self._substrings:
+                if index >= best:
+                    break
+                if rule in compact:
+                    best = index
+                    break
+        return FilterMatch(self._words[best], display_path) if best < len(self._words) else None
 
 
 class FilterWordsStore:
@@ -65,10 +130,7 @@ class FilterWordsStore:
 
     def save(self, rules: FilterWords) -> FilterWords:
         cleaned = FilterWords(words=_deduplicate(rules.words))
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self._path.with_suffix(f"{self._path.suffix}.tmp")
-        temporary.write_text("\n".join(cleaned.words) + "\n", encoding="utf-8")
-        temporary.replace(self._path)
+        write_text(self._path, "\n".join(cleaned.words) + "\n")
         return cleaned
 
 
@@ -170,7 +232,3 @@ def _normalize(value: str) -> str:
 
 def _compact(value: str) -> str:
     return _WHITESPACE.sub("", _normalize(value))
-
-
-def _matches_numbered_token(rule: str, tokens: frozenset[str]) -> bool:
-    return any(token.startswith(rule) and token[len(rule) :].isdigit() for token in tokens)

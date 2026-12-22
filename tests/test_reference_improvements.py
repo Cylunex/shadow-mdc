@@ -11,9 +11,11 @@ from pathlib import Path
 import httpx
 import pytest
 
+from shadow_mdc.db.models import ExternalIdentity
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import IdentityHints, ProviderRecord
-from shadow_mdc.enums import ContentFamily, QueryMode
+from shadow_mdc.enums import ContentFamily, IdentityKind, QueryMode
+from shadow_mdc.media.nfo import build_nfo
 from shadow_mdc.media.nfo_import import (
     apply_nfo_locked_fields,
     nfo_provider_record,
@@ -282,3 +284,53 @@ async def test_queued_provider_calls_recheck_new_cooldown() -> None:
     first, second = await asyncio.gather(registry.search(hints), registry.search(hints))
     assert first.failures[0].reason == "rate_limited" and second.failures[0].reason == "cooldown"
     assert calls == 1
+
+
+def test_jellyfin_names_and_provider_tags_survive_a_folder_change(tmp_path: Path) -> None:
+    legacy = parse_movie_nfo(_nfo(
+        tmp_path / "old" / "movie.nfo",
+        "<name>Film</name><localtitle>本地片名</localtitle><review>简介</review>"
+        "<imdbid>tt1234567</imdbid><tmdbid>42</tmdbid><tvdbid>77</tvdbid><lockdata>true</lockdata>",
+    ))
+    assert legacy.title == "本地片名" and legacy.plot == "简介"
+    assert set(legacy.locked_fields) == {"title", "plot"}
+    assert legacy.unique_ids == {"imdb": "tt1234567", "tmdb": "42", "tvdb": "77"}
+    modern = parse_movie_nfo(_nfo(
+        tmp_path / "new" / "film.nfo",
+        '<title>Film</title><uniqueid type="IMDb">tt1234567</uniqueid>',
+    ))
+    assert nfo_provider_record(legacy).external_id == nfo_provider_record(modern).external_id
+
+
+def test_explicit_nfo_code_wins_over_legacy_imdb_id_and_placeholder_ids(tmp_path: Path) -> None:
+    parsed = parse_movie_nfo(_nfo(
+        tmp_path / "movie.nfo",
+        '<title>Film</title><id>tt1234567</id><uniqueid type="num">TEST-123</uniqueid>'
+        '<tmdbid>0</tmdbid><tvdbid>unknown</tvdbid>',
+    ))
+    assert parsed.code == "TEST-123"
+    assert parsed.unique_ids == {"imdb": "tt1234567", "num": "TEST-123"}
+
+
+def test_nfo_external_ids_round_trip_without_exporting_source_urls(
+    repository: Repository, tmp_path: Path,
+) -> None:
+    path = _nfo(tmp_path / "movie.nfo", (
+        '<title>Film</title><imdbid>tt0123456</imdbid><tmdbid>42</tmdbid>'
+        '<uniqueid type="tmdb">71</uniqueid><actor><name>Actor</name></actor>'
+    ))
+    record = nfo_provider_record(parse_movie_nfo(path))
+    work = repository.upsert_provider_record(record, overwrite=False)
+    identities = repository.identities_for_work(work.id)
+    assert all(row.provider not in {"imdb", "tmdb"} for row in identities)
+    identities.append(ExternalIdentity(
+        provider="nfo-import", kind=IdentityKind.SOURCE_URL, value="https://example.com/source?session=test",
+    ))
+    exported = build_nfo(work, identities)
+    assert "example.com" not in exported
+    assert exported.count('type="tmdb"') == 1
+    path.write_text(exported, encoding="utf-8")
+    parsed = parse_movie_nfo(path)
+    assert parsed.title == "Film"
+    assert parsed.details.provider_ids == {"imdb": "tt0123456", "tmdb": "71"}
+    assert nfo_provider_record(parsed).external_id == record.external_id

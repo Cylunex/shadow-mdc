@@ -11,6 +11,7 @@ from __future__ import annotations
 import ctypes
 import errno
 import os
+import shutil
 import stat
 import sys
 import tempfile
@@ -18,38 +19,89 @@ from collections.abc import Callable
 from pathlib import Path
 
 
-def publish_new(temporary: Path, destination: Path) -> None:
-    """Publish a finished sibling without replacing a concurrent writer.
-
-    The caller removes any remaining temporary name, including on failure.
-    """
+def _rename_new(source: Path, destination: Path) -> None:
+    """Use exclusive rename so a late file or directory is never replaced."""
     if os.name == "nt":
-        temporary.rename(destination)  # Windows rename is exclusive.
+        source.rename(destination)
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(source), os.fsencode(destination)
+    try:
+        if sys.platform == "linux":
+            at_fdcwd, rename_noreplace = -100, 1
+            result = libc.renameat2(at_fdcwd, src, at_fdcwd, dst, rename_noreplace)
+        elif sys.platform == "darwin":
+            rename_excl = 4
+            result = libc.renamex_np(src, dst, rename_excl)
+        else:
+            raise OSError(errno.ENOSYS, "exclusive rename unavailable")
+    except AttributeError as exc:
+        raise OSError(errno.ENOSYS, "exclusive rename unavailable") from exc
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), destination)
+
+
+def publish_new(temporary: Path, destination: Path) -> None:
+    """Publish a finished sibling. The caller cleans up any temporary name."""
+    if os.name == "nt":
+        _rename_new(temporary, destination)
         return
     try:
         os.link(temporary, destination)
-        return
     except OSError as exc:
         if exc.errno not in {errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV}:
             raise
-        # Some mounted volumes support exclusive renames but not hard links.
-        # Never fall back to a check followed by an overwriting POSIX rename.
-        libc = ctypes.CDLL(None, use_errno=True)
-        src, dst = os.fsencode(temporary), os.fsencode(destination)
-        try:
-            if sys.platform == "linux":
-                at_fdcwd, rename_noreplace = -100, 1
-                result = libc.renameat2(at_fdcwd, src, at_fdcwd, dst, rename_noreplace)
-            elif sys.platform == "darwin":
-                rename_excl = 4
-                result = libc.renamex_np(src, dst, rename_excl)
+        _rename_new(temporary, destination)
+
+
+def _revision(path: Path) -> tuple[int, int, int, int, int]:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"expected a regular file: {path}")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def copy_new(source: Path, destination: Path, *, artwork: bool = False) -> None:
+    """Copy a stable file into an unoccupied destination, including across volumes."""
+    before = _revision(source)
+    descriptor, name = tempfile.mkstemp(prefix=".mdc-", suffix=".part", dir=destination.parent)
+    os.close(descriptor)
+    temporary = Path(name)
+    try:
+        if artwork:
+            shutil.copyfile(source, temporary)
+        else:
+            shutil.copy2(source, temporary)
+        if _revision(source) != before or temporary.stat().st_size != before[2]:
+            raise OSError(f"file changed during copy: {source}")
+        publish_new(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def move_new(source: Path, destination: Path) -> None:
+    """Move to a free name, keeping the source until cross-volume publication succeeds."""
+    before = _revision(source)
+    try:
+        _rename_new(source, destination)
+        return
+    except OSError as exc:
+        if exc.errno in {errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL}:
+            try:
+                os.link(source, destination)
+            except OSError as link_error:
+                if link_error.errno != errno.EXDEV:
+                    raise
             else:
-                raise
-        except AttributeError:
-            raise exc from None
-        if result != 0:
-            error = ctypes.get_errno()
-            raise OSError(error, os.strerror(error), destination) from exc
+                source.unlink()
+                return
+        elif exc.errno != errno.EXDEV:
+            raise
+    copy_new(source, destination)
+    if _revision(source) != before:
+        raise OSError(f"source changed after copy, keeping both files: {source}")
+    source.unlink()
 
 
 def resolve_write_target(destination: Path) -> Path:

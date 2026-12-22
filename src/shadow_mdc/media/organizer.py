@@ -3,8 +3,6 @@ import hmac
 import json
 import os
 import re
-import shutil
-import tempfile
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
@@ -13,8 +11,8 @@ from ..db.models import ExternalIdentity, Library, MediaAsset, Work
 from ..db.repository import Repository
 from ..domain import FileOperation, OperationPlan
 from ..enums import NfoPolicy, OperationKind, OutputMode
-from ..services.path_filter import MediaPathFilter
-from .atomicfile import publish_new, resolve_write_target
+from ..services.path_filter import IGNORED_DIRECTORY_NAMES, MediaPathFilter, has_exclusion_marker
+from .atomicfile import copy_new, move_new, resolve_write_target
 from .nfo import build_nfo, write_nfo
 from .nfo_import import resolve_sidecar_nfo, sibling_artwork_paths
 from .organize_journal import OrganizeJournal, prepare_nfo_write
@@ -259,14 +257,14 @@ class Organizer:
             source = Path(operation.source)
             destination.parent.mkdir(parents=True, exist_ok=True)
             if operation.kind is OperationKind.MOVE:
-                shutil.move(str(source), str(destination))
+                move_new(source, destination)
                 if journal is not None:
                     journal.moved(source, destination, asset_id=asset.id, detail=operation.detail)
                 if operation.detail == "media":
                     self._repository.update_asset_path(asset, str(destination))
                 continue
             if operation.kind is OperationKind.COPY:
-                _copy_new(source, destination, artwork=(operation.detail or "").startswith("artwork:"))
+                copy_new(source, destination, artwork=(operation.detail or "").startswith("artwork:"))
             elif operation.kind is OperationKind.HARDLINK:
                 os.link(source, destination)
             elif operation.kind is OperationKind.SYMLINK:
@@ -298,6 +296,16 @@ def plan_move_cleanup(
             continue
         branches.add(root if len(relative.parts) == 1 else root / relative.parts[0])
 
+    if root in branches:
+        # Walking the root already visits every nested branch.
+        branches = {root}
+    elif branches:
+        try:
+            if has_exclusion_marker(root):
+                return ()
+        except OSError:
+            return ()
+
     planned: list[FileOperation] = []
     emitted: set[tuple[OperationKind, str]] = set()
     for branch in sorted(branches, key=lambda item: str(item).casefold()):
@@ -324,9 +332,13 @@ def _cleanup_branch_plan(
     moved_sources: set[Path],
     path_filter: MediaPathFilter,
 ) -> tuple[bool, list[FileOperation]]:
+    if directory != root and directory.name.casefold() in IGNORED_DIRECTORY_NAMES:
+        return False, []
     try:
         with os.scandir(directory) as iterator:
             entries = sorted(iterator, key=lambda item: item.name.casefold())
+        if has_exclusion_marker(directory, entries):
+            return False, []
     except OSError:
         return False, []
 
@@ -498,21 +510,6 @@ def _target_root(value: str | None) -> Path:
     if not root.is_dir():
         raise ValueError("target_root must be an existing directory")
     return root
-
-
-def _copy_new(source: Path, destination: Path, *, artwork: bool) -> None:
-    """Publish a complete copy only if the planned destination is still free."""
-    descriptor, name = tempfile.mkstemp(prefix=".mdc-", suffix=".part", dir=destination.parent)
-    os.close(descriptor)
-    temporary = Path(name)
-    try:
-        if artwork:
-            shutil.copyfile(source, temporary)
-        else:
-            shutil.copy2(source, temporary)
-        publish_new(temporary, destination)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def _artwork_operations(

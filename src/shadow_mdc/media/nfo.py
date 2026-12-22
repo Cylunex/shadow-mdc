@@ -16,6 +16,7 @@ from xml.etree.ElementTree import (
 
 from ..db.models import ExternalIdentity, MediaAsset, Work
 from ..domain import MediaTechnicalInfo, NfoActorCredit, NfoDetails
+from ..enums import IdentityKind
 from .nfo_import import NFO_COUNTRIES, WORK_TO_EMBY_LOCK, read_movie_element, safe_actor_thumb
 
 _XML10_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
@@ -90,11 +91,18 @@ def build_nfo(
     if work.primary_code:
         unique = SubElement(movie, "uniqueid", {"type": "num", "default": "true"})
         unique.text = work.primary_code
+    exported: set[str] = set()
     for identity in identities:
-        if identity.provider == "global" and identity.value == work.primary_code:
+        if identity.kind == IdentityKind.SOURCE_URL or (
+            identity.provider == "global" and identity.value == work.primary_code
+        ):
             continue
-        unique = SubElement(movie, "uniqueid", {"type": identity.provider})
-        unique.text = identity.value
+        exported.add(identity.provider.casefold())
+        SubElement(movie, "uniqueid", {"type": identity.provider}).text = identity.value
+    # Imported provider IDs are sidecar metadata, not verified repository identities.
+    for provider, value in details.provider_ids.items():
+        if provider not in exported:
+            SubElement(movie, "uniqueid", {"type": provider}).text = value
     locks = sorted(set(getattr(work, "field_locks", None) or []))
     if locks:
         # Round-trip manual markers: ours for re-import, Emby's so its own refresh keeps them too.

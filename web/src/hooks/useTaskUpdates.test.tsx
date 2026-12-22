@@ -98,6 +98,45 @@ describe("task progress connection", () => {
     expect(snapshot).not.toHaveBeenCalled();
   });
 
+  it("polls if the first snapshot stalls, then accepts a late snapshot", async () => {
+    await act(async () => root.render(<Harness />));
+    const source = TaskSource.instances[0]!;
+    await act(async () => source.dispatchEvent(new MessageEvent("ping", { data: "{}" })));
+    await act(async () => vi.advanceTimersByTimeAsync(8000));
+    expect(changed).toHaveBeenCalledOnce();
+    await act(async () => source.snapshot());
+    await act(async () => vi.advanceTimersByTimeAsync(10000));
+    expect(changed).toHaveBeenCalledOnce();
+    expect(container.textContent).toBe("live");
+  });
+
+  it("uses server pings to distinguish an idle task list from a silent connection", async () => {
+    await act(async () => root.render(<Harness />));
+    const source = TaskSource.instances[0]!;
+    await act(async () => source.snapshot());
+    for (let i = 0; i < 4; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+        source.dispatchEvent(new MessageEvent("ping", { data: "{}" }));
+      });
+    }
+    expect(changed).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(40000));
+    expect(changed).toHaveBeenCalledOnce();
+    expect(container.textContent).toBe("polling");
+    await act(async () => source.snapshot());
+    expect(container.textContent).toBe("live");
+    await act(async () => root.render(<Harness enabled={false} />));
+    await act(async () => vi.advanceTimersByTimeAsync(60000));
+    expect(changed).toHaveBeenCalledOnce();
+  });
+
+  it("keeps refreshing when the browser refuses to create an EventSource", async () => {
+    vi.stubGlobal("EventSource", class { constructor() { throw new Error("unavailable"); } });
+    await act(async () => root.render(<Harness />));
+    expect(changed).toHaveBeenCalledOnce();
+  });
+
   it("polls when EventSource is unavailable even before the first task", async () => {
     vi.stubGlobal("EventSource", undefined);
     await act(async () => root.render(<Harness />));

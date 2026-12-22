@@ -43,33 +43,9 @@ from .local_catalog import (
     local_context_names,
 )
 from .non_jav_actor_catalog import NonJavActorCatalog, match_non_jav_actor_directory
-from .path_filter import MediaPathFilter
+from .path_filter import IGNORED_DIRECTORY_NAMES, MediaPathFilter, has_exclusion_marker
 
 _SCAN_BATCH_SIZE = 25
-IGNORED_DIRECTORY_NAMES = frozenset(
-    {
-        "__macosx",
-        "#recycle",
-        "#不要扫描",
-        "#整理完成",
-        "$recycle.bin",
-        ".actors",
-        ".amane_trash",
-        "@eadir",
-        "backdrops",
-        "behind the scenes",
-        "deleted scenes",
-        "extras",
-        "extrafanart",
-        "featurettes",
-        "interviews",
-        "lost+found",
-        "system volume information",
-        "scenes",
-        "shorts",
-        "trailers",
-    }
-)
 
 
 class ScanResult(BaseModel):
@@ -202,7 +178,13 @@ class Scanner:
                         if existing is not None:
                             stat = candidate.stat()
                             if existing.size == stat.st_size and existing.modified_ns == stat.st_mtime_ns:
-                                unchanged[candidate] = existing
+                                # A removed filter makes the file eligible even without a media change.
+                                if not existing.visible and (existing.error or "").startswith(
+                                    "filtered by path rule:"
+                                ):
+                                    self._probes[candidate] = self._probe_asset(candidate)
+                                else:
+                                    unchanged[candidate] = existing
                                 continue
                         if only_new or release_writes is not None:
                             self._probes[candidate] = self._probe_asset(candidate, reuse=not only_new)
@@ -502,12 +484,6 @@ def _resolve_library_root(value: str) -> Path:
         raise ValueError(f"library root is unavailable: {value}: {exc}") from exc
 
 
-def _excludes_directory(entry: os.DirEntry[str]) -> bool:
-    if entry.name not in {".nomedia", ".ignore"} or not entry.is_file(follow_symlinks=False):
-        return False
-    return entry.name == ".nomedia" or entry.stat(follow_symlinks=False).st_size == 0
-
-
 def _discover_files(
     root: Path,
     *,
@@ -525,7 +501,7 @@ def _discover_files(
         try:
             with os.scandir(directory) as iterator:
                 entries = sorted(iterator, key=lambda item: item.name.casefold())
-            if any(_excludes_directory(entry) for entry in entries):
+            if has_exclusion_marker(directory, entries):
                 continue
         except OSError as exc:
             errors.append(f"{directory}: cannot list directory: {exc}")

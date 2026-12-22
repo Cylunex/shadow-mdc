@@ -67,13 +67,26 @@ def test_queue_deduplicates_and_cancel_has_a_terminal_state(
             task_id = first.json()["id"]
             assert started.wait(2)
             assert client.post(path + "/scan/jobs", json={}).json()["id"] == task_id
+            assert client.post(path + "/scan/jobs", json={"only_new": True}).status_code == 409
             assert client.post(path + "/identify/jobs", json={}).status_code == 409
             assert client.post(f"/api/tasks/{task_id}/cancel").status_code == 200
+            assert client.post(path + "/scan/jobs", json={}).status_code == 409
         finally:
             release.set()
         assert _wait_task(client, task_id)["status"] == "cancelled"
-        retry = client.post(f"/api/tasks/{task_id}/retry")
-        assert retry.status_code == 200
+        # A retry can inherit completed files, unlike a fresh scan with the same settings.
+        (root / "ABP-124.strm").write_text("https://example.com/new.mp4")
+        started.clear()
+        release.clear()
+        try:
+            retry = client.post(f"/api/tasks/{task_id}/retry")
+            assert retry.status_code == 200
+            assert started.wait(2)
+            duplicate = client.post(f"/api/tasks/{task_id}/retry")
+            assert duplicate.json()["id"] == retry.json()["id"]
+            assert client.post(path + "/scan/jobs", json={}).status_code == 409
+        finally:
+            release.set()
         assert _wait_task(client, retry.json()["id"])["status"] == "succeeded"
 
 
@@ -209,3 +222,13 @@ def test_retry_processes_only_the_failed_nfo_and_finishes_progress(
         assert summary["sidecars_updated"] == summary["updated"] == summary["identified"] == 1
         assert summary["errors"] == 0 and not summary["error_examples"]
         assert client.post(path + "/scan", json={"only_new": True}).json()["updated"] == 0
+
+
+def test_identify_deduplication_compares_inputs_without_progress() -> None:
+    state = LibraryJobState(library_id="library", operation="identify")
+    active = state.model_copy(update={"attempted": 8, "completed_asset_ids": {"done"}})
+    assert active.same_request(state)
+    assert not active.same_request(state.model_copy(update={"only_asset_ids": {"failed"}}))
+    for options in ({"limit": 1}, {"continue_failed": True}, {"skip_identified": False}):
+        changed = state.identify.model_copy(update=options)
+        assert not active.same_request(state.model_copy(update={"identify": changed}))

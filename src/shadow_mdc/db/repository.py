@@ -750,7 +750,7 @@ class Repository:
         statement = select(MediaAsset).where(MediaAsset.path.in_([str(path) for path in paths])).options(
             load_only(
                 MediaAsset.path, MediaAsset.size, MediaAsset.modified_ns, MediaAsset.state,
-                MediaAsset.work_id, MediaAsset.sidecar_state,
+                MediaAsset.work_id, MediaAsset.sidecar_state, MediaAsset.error,
             )
         )
         return {Path(asset.path): asset for asset in self._session.scalars(statement)}
@@ -760,13 +760,13 @@ class Repository:
         if state is not None:
             statement = statement.where(MediaAsset.state == state)
         else:
-            statement = statement.where(MediaAsset.state != AssetState.IGNORED.value)
+            statement = statement.where(MediaAsset.visible)
         return list(self._session.scalars(statement.order_by(MediaAsset.created_at.desc())))
 
     def list_library_assets(self, library_id: str, *, identified_only: bool = False) -> list[MediaAsset]:
         statement = select(MediaAsset).where(
             MediaAsset.library_id == library_id,
-            MediaAsset.state != AssetState.IGNORED.value,
+            MediaAsset.visible,
         )
         if identified_only:
             statement = statement.where(MediaAsset.work_id.is_not(None))
@@ -791,7 +791,7 @@ class Repository:
         statement = (
             select(MediaAsset)
             .join(Work, MediaAsset.work_id == Work.id)
-            .where(~remote_evidence, ~accepted_evidence)
+            .where(MediaAsset.visible, ~remote_evidence, ~accepted_evidence)
             .order_by(MediaAsset.path)
         )
         return list(self._session.scalars(statement))
@@ -801,6 +801,8 @@ class Repository:
         asset = self._session.scalar(select(MediaAsset).where(MediaAsset.path == absolute))
         if asset is None:
             return False
+        if not asset.visible and asset.error in {"user-skipped", "user-junk"}:
+            return True
         asset.state = AssetState.IGNORED.value
         asset.error = reason
         self._session.flush()
@@ -1328,7 +1330,9 @@ class Repository:
 
 
     def work_ids_with_local_media(self, work_ids: Iterable[str] | None = None) -> set[str]:
-        statement = select(MediaAsset.work_id).where(MediaAsset.work_id.is_not(None)).distinct()
+        statement = select(MediaAsset.work_id).where(
+            MediaAsset.visible, MediaAsset.work_id.is_not(None),
+        ).distinct()
         if work_ids is not None:
             ids = set(work_ids)
             if not ids:
@@ -1341,18 +1345,15 @@ class Repository:
         rows = self._session.execute(
             select(MediaAsset.id, MediaAsset.path, Library.root_path)
             .join(Library, Library.id == MediaAsset.library_id)
-            .where(MediaAsset.work_id == work_id).order_by(MediaAsset.path)
+            .where(MediaAsset.work_id == work_id, MediaAsset.visible).order_by(MediaAsset.path)
         )
         return [LocalMediaFile(identity, path, root) for identity, path, root in rows]
 
-    def list_assets_for_work(self, work_id: str) -> list[MediaAsset]:
-        return list(
-            self._session.scalars(
-                select(MediaAsset)
-                .where(MediaAsset.work_id == work_id)
-                .order_by(MediaAsset.path)
-            )
-        )
+    def list_assets_for_work(self, work_id: str, *, include_ignored: bool = False) -> list[MediaAsset]:
+        statement = select(MediaAsset).where(MediaAsset.work_id == work_id)
+        if not include_ignored:
+            statement = statement.where(MediaAsset.visible)
+        return list(self._session.scalars(statement.order_by(MediaAsset.path)))
 
     def ignore_asset(self, asset_id: str, reason: str = "user-skipped") -> MediaAsset:
         asset = self.get_asset(asset_id)
@@ -1495,7 +1496,8 @@ class Repository:
 
     def first_asset_for_work(self, work_id: str) -> MediaAsset | None:
         return self._session.scalar(
-            select(MediaAsset).where(MediaAsset.work_id == work_id).order_by(MediaAsset.created_at).limit(1)
+            select(MediaAsset).where(MediaAsset.work_id == work_id, MediaAsset.visible)
+            .order_by(MediaAsset.created_at).limit(1)
         )
 
     def get_work(self, work_id: str) -> Work | None:

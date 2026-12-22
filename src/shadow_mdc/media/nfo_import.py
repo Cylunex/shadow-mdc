@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..db.models import MediaAsset, Work
 from ..db.repository import Repository
-from ..domain import MatchEvidence, NfoActorCredit, NfoDetails, ProviderRecord, ScoredCandidate
+from ..domain import MatchEvidence, NfoActorCredit, NfoDetails, NfoProvider, ProviderRecord, ScoredCandidate
 from ..enums import ContentFamily, MatchDecision, MediaCategory
 from ..identity import extract_code
 from ..normalize_code import is_format_equivalent
@@ -226,11 +226,33 @@ def read_movie_element(path: Path, *, allow_wrapper: bool = False) -> ElementTre
     raise ValueError("expected <movie> NFO root")
 
 
+def _last_field(root: ElementTree.Element, *tags: str) -> str | None:
+    # Jellyfin aliases share a field. Nested cast names are not movie titles.
+    for node in reversed(root):
+        if node.tag in tags and (value := (node.text or "").strip()):
+            return value
+    return None
+
+
+def _provider_ids(root: ElementTree.Element, unique_ids: dict[str, str]) -> dict[NfoProvider, str]:
+    result: dict[NfoProvider, str] = {}
+    providers: tuple[NfoProvider, ...] = ("imdb", "tmdb", "tvdb")
+    for provider in providers:
+        # Prefer typed IDs, falling back to Jellyfin's dedicated tags. Placeholder
+        # values such as zero must not group unrelated films under one identity.
+        pattern = r"tt([0-9]{1,16})" if provider == "imdb" else r"([0-9]{1,16})"
+        for value in (unique_ids.pop(provider, None), _text(root, provider + "id")):
+            if value and (match := re.fullmatch(pattern, value, re.I)) and int(match[1]):
+                result[provider] = value.casefold()
+                break
+    return result
+
+
 def parse_movie_nfo(path: Path, *, allow_wrapper: bool = False) -> ParsedNfo:
     root = read_movie_element(path, allow_wrapper=allow_wrapper)
-    title = _text(root, "title")
+    title = _last_field(root, "title", "name", "localtitle")
     original = _text(root, "originaltitle")
-    plot = _text(root, "plot")
+    plot = _last_field(root, "plot", "review", "biography")
     studio = _text(root, "studio")
     country = (_text(root, "country") or "").casefold()
     category = next((
@@ -253,8 +275,6 @@ def parse_movie_nfo(path: Path, *, allow_wrapper: bool = False) -> ParsedNfo:
     legacy_id = _text(root, "id")
     legacy_node = root.find("id")
     legacy_kind = (legacy_node.get("type", "") if legacy_node is not None else "").strip().casefold()
-    if not code and (not legacy_kind or _CODE_TAG.fullmatch(legacy_kind)):
-        code = legacy_id
     cast = tuple(credit for node in root.findall("actor")[:500] if (credit := _nfo_actor(node)) is not None)
     actors = tuple(dict.fromkeys(credit.name for credit in cast))
     tags = tuple(
@@ -276,6 +296,10 @@ def parse_movie_nfo(path: Path, *, allow_wrapper: bool = False) -> ParsedNfo:
         unique_ids.setdefault(legacy_kind, legacy_id)
     elif legacy_id and re.fullmatch(r"tt\d+", legacy_id, re.IGNORECASE):
         unique_ids.setdefault("imdb", legacy_id)
+    elif not code:
+        code = legacy_id
+    provider_ids = _provider_ids(root, unique_ids)
+    unique_ids.update(provider_ids.items())
     if code:
         # extract_code returns (code, family); keep remaster tails (HD/AI/H) verbatim.
         extracted, _family = extract_code(code)
@@ -307,7 +331,7 @@ def parse_movie_nfo(path: Path, *, allow_wrapper: bool = False) -> ParsedNfo:
         premiered=premiered,
         runtime_seconds=_runtime_seconds(_text(root, "runtime")),
         actors=actors,
-        details=NfoDetails(series=series, cast=cast),
+        details=NfoDetails(series=series, cast=cast, provider_ids=provider_ids),
         directors=tuple(dict.fromkeys(
             value for node in root.findall("director") if (value := (node.text or "").strip())
         )),

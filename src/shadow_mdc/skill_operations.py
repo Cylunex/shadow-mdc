@@ -257,7 +257,9 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             page = matches[:payload.limit]
             ids = [row[0] for row in page]
             assets = session.execute(
-                select(MediaAsset.id, MediaAsset.work_id, MediaAsset.path).where(MediaAsset.work_id.in_(ids))
+                select(MediaAsset.id, MediaAsset.work_id, MediaAsset.path).where(
+                    MediaAsset.work_id.in_(ids), MediaAsset.visible,
+                )
             ).all()
             tasks = [
                 {"task_id": task_id, "work_id": work_id, "status": status}
@@ -462,7 +464,8 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 or any(metadata)):
                 raise HTTPException(409, "work has catalog data beyond the original magnet placeholder")
             if (work.id in app_runtime.library_prefs_store.load().want_list
-                or repo.list_assets_for_work(work.id) or repo.collections_for_work(work.id)
+                or repo.list_assets_for_work(work.id, include_ignored=True)
+                or repo.collections_for_work(work.id)
                 or session.scalar(select(exists().where(
                     SourceSnapshot.work_id == work.id, SourceSnapshot.provider != MAGNET_INGEST_PROVIDER
                 )))
