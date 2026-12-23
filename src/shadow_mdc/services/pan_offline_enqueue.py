@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from datetime import date
 from typing import Literal
 
 import httpx
 
 from ..db.models import PanOfflineTask, WorkMagnet, utc_now
 from ..db.repository import Repository
+from ..enums import ContentFamily
 from ..media.magnets import info_hash_from_uri, magnet_sort_key
 from .offline_recovery import attempted_hashes, load_recovery, seed_recovery
 from .openlist import normalize_openlist_path, offline_info_hash
@@ -68,6 +71,21 @@ def resolve_offline_directory(
     raise OfflineEnqueueError("115 目标目录 ID 必须是数字", status_code=422)
 
 
+def default_work_directory(
+    base: str, *, backend: str, family: str, code: str | None, release_date: date | None
+) -> str:
+    """Route only identified JAV on OpenList. Never substitute the download date."""
+    if backend != "openlist" or family != ContentFamily.JAV or not code:
+        return base
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", code) or code.endswith("."):
+        raise OfflineEnqueueError("番号无法安全用作目录名", status_code=422)
+    root = base.rstrip("/")
+    if not root.endswith("/jav"):
+        root += "/jav"
+    period = release_date.strftime("%Y/%m") if release_date else "未知"
+    return f"{root}/{period}/{code}"
+
+
 def check_offline_directory(
     *, expected: str, backend: str, actual: str, actual_backend: str | None
 ) -> None:
@@ -113,6 +131,11 @@ async def enqueue_work_offline(
             status_code=400,
         )
 
+    base = target
+    if directory_id is None:
+        target = default_work_directory(
+            base, backend=backend, family=work.family, code=work.primary_code, release_date=work.release_date
+        )
     resolved_url: str | None = None
     resolved_magnet_id: str | None = magnet_id
     info_hash_hint: str | None = None
@@ -172,6 +195,7 @@ async def enqueue_work_offline(
         result = await _submit_and_track(
             repo, pan, work_id, backend=backend, directory_id=target, url=resolved_url,
             magnet_id=resolved_magnet_id, info_hash_hint=info_hash_hint, work_code=work_code,
+            ensure_directory=target != base,
         )
         repo._session.commit()
         return result
@@ -180,11 +204,12 @@ async def enqueue_work_offline(
 async def _submit_and_track(
     repo: Repository, pan: PanService, work_id: str, *, backend: str, directory_id: str,
     url: str, magnet_id: str | None, info_hash_hint: str | None, work_code: str | None,
+    ensure_directory: bool,
 ) -> OfflineEnqueueResult:
     try:
         submit_result = await pan.submit_offline_url(
             url, directory_id=directory_id, info_hash_hint=info_hash_hint,
-            work_code=work_code, expected_backend=backend,
+            work_code=work_code, expected_backend=backend, ensure_directory=ensure_directory,
         )
     except PanNotConfiguredError as exc:
         raise OfflineEnqueueError(str(exc), status_code=400) from exc

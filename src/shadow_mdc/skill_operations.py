@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import tempfile
 from collections.abc import Callable, Set
+from io import BytesIO
 from itertools import batched
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import and_, case, delete, exists, func, or_, select, tuple_
+from sqlalchemy.orm import load_only
 
 from .api_models import OfflineDirectory
 from .catalog_gaps import gap_conditions
@@ -35,7 +41,7 @@ from .db.models import (
 )
 from .db.repository import ProviderIdentityConflict, Repository, fill_missing_cover
 from .domain import IdentityHints
-from .enums import IdentityKind, MatchDecision, MediaCategory, QueryMode
+from .enums import ContentFamily, IdentityKind, MatchDecision, MediaCategory, QueryMode
 from .identity import normalize_identity_value, parse_catalog_code
 from .intake_core import (
     MAGNET_INGEST_PROVIDER,
@@ -52,7 +58,8 @@ from .intake_core import (
     select_metadata_providers,
 )
 from .matching import rank_candidates
-from .media.artwork import ArtworkStore
+from .media import atomicfile, directory_index
+from .media.artwork import ArtworkStore, ensure_list_thumbnail
 from .media.nfo_import import read_movie_element, resolve_sidecar_nfo
 from .normalize_code import is_format_equivalent
 from .providers.base import ProviderSelection
@@ -135,6 +142,46 @@ class Receipt(BaseModel):
     job_id: str | None = None
     work_id: str | None = None
     exported: bool = False
+    needs_cover: bool = False
+
+
+class ForwardedCover(WorkTarget):
+    task_id: str = Field(min_length=1, max_length=240)
+    info_hash: Digest
+    image_base64: str = Field(min_length=4, max_length=8 * 1024 * 1024)
+
+
+def _needs_cover(work: Work) -> bool:
+    return (
+        not work.primary_code and work.family != ContentFamily.JAV and work.category != MediaCategory.JAPAN
+        and not work.has_cover and not work.artwork_locked
+    )
+
+
+def _cover_jpeg(encoded: str, limit: int) -> bytes:
+    """Only store a decoded still image, without embedded metadata or transport bytes."""
+    try:
+        data = base64.b64decode(encoded, validate=True)
+        if len(data) > limit:
+            raise HTTPException(413, "image too large")
+        with Image.open(BytesIO(data), formats=["JPEG", "PNG", "WEBP"]) as image:
+            if image.width * image.height > 20_000_000:
+                raise HTTPException(422, "expected a bounded still image")
+            try:
+                image.seek(1)
+            except EOFError:
+                image.seek(0)
+            else:
+                raise HTTPException(422, "expected a bounded still image")
+            poster = ImageOps.exif_transpose(image).convert("RGB")
+            poster.thumbnail((2048, 2048))
+            output = BytesIO()
+            poster.save(output, format="JPEG", quality=90)
+            if output.tell() > limit:
+                raise HTTPException(413, "image too large")
+            return output.getvalue()
+    except (OSError, ValueError, binascii.Error, Image.DecompressionBombError) as exc:
+        raise HTTPException(422, "invalid cover image") from exc
 
 
 class FailedResult(RecoverInput):
@@ -305,10 +352,18 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
         with runtime(request).database.session() as session:
             digests = list(dict.fromkeys(h.upper() for h in payload.info_hashes))
             buckets: dict[str, list[PanOfflineTask]] = {}
-            for row in session.scalars(select(PanOfflineTask).where(
+            missing: set[str] = set()
+            for row, work in session.execute(select(PanOfflineTask, Work).join(
+                Work, Work.id == PanOfflineTask.work_id
+            ).options(load_only(
+                Work.primary_code, Work.category, Work.family, Work.artwork,
+                Work.field_sources, Work.field_locks,
+            )).where(
                 func.upper(PanOfflineTask.info_hash).in_(digests)
             )):
                 buckets.setdefault(row.info_hash.upper(), []).append(row)
+                if row.status in {"running", "done", "completed"} and _needs_cover(work):
+                    missing.add(row.id)
             result: list[Receipt] = []
             for digest in digests:
                 rows = buckets.get(digest, [])
@@ -317,9 +372,51 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                     continue
                 row = rows[0]
                 stage = offline_stage(row)
-                result.append(Receipt(info_hash=digest, job_id=row.id, work_id=row.work_id,
-                                      stage=stage, exported=stage == "in_library"))
+                result.append(Receipt(
+                    info_hash=digest, job_id=row.id, work_id=row.work_id, stage=stage,
+                    exported=stage == "in_library", needs_cover=row.id in missing,
+                ))
             return result
+
+    @router.post("/forwarded-cover")
+    def forwarded_cover(payload: ForwardedCover, request: Request) -> dict[str, str]:
+        """Recheck identity and locks inside the write transaction. Never fetch a URL."""
+        state = runtime(request)
+        image = _cover_jpeg(payload.image_base64, state.settings.artwork_max_bytes)
+        with state.database.session() as session:
+            if session.bind is not None and session.bind.dialect.name == "sqlite":
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            tasks = session.scalars(select(PanOfflineTask).where(
+                func.upper(PanOfflineTask.info_hash) == payload.info_hash.upper()
+            ).limit(2)).all()
+            if len(tasks) != 1 or tasks[0].id != payload.task_id or tasks[0].work_id != payload.work_id:
+                raise HTTPException(409, "ambiguous or changed intake identity")
+            work = session.get(Work, payload.work_id)
+            if not work or tasks[0].status not in {"running", "done", "completed"} or not _needs_cover(work):
+                return {"outcome": "skipped"}
+            root = state.settings.data_dir / "artwork"
+            folder = root / work.id
+            if folder.is_symlink() or folder.resolve().parent != root.resolve():
+                raise HTTPException(409, "invalid artwork directory")
+            folder.mkdir(parents=True, exist_ok=True)
+            if any(p.stem.lower() in {"poster", "thumb", "fanart"} for p in folder.iterdir()):
+                return {"outcome": "skipped"}
+            path = folder / "poster.jpg"
+            with tempfile.NamedTemporaryFile(dir=folder, delete_on_close=False) as stream:
+                stream.write(image)
+                stream.close()
+                work.artwork = [{"kind": "poster", "local_path": str(path)}, *(work.artwork or [])]
+                work.field_sources = {**(work.field_sources or {}), "artwork": "qq-forward"}
+                session.flush()
+                try:
+                    atomicfile.publish_new(Path(stream.name), path)
+                except FileExistsError:
+                    session.rollback()
+                    return {"outcome": "skipped"}
+        directory_index.invalidate(folder)
+        ensure_list_thumbnail(folder, path)
+        state.response_cache.invalidate_prefix("works:list:", "categories:")
+        return {"outcome": "filled", "work_id": work.id}
 
     @router.post("/failed-result")
     def failed_result(payload: FailedResult, request: Request) -> dict[str, str]:

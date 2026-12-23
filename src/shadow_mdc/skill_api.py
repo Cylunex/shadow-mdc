@@ -55,6 +55,7 @@ from .skill_operations import (
     DiscardPlaceholderInput,
     FailedResult,
     FillInput,
+    ForwardedCover,
     IntakeItem,
     LinkInput,
     MergePlaceholder,
@@ -836,6 +837,14 @@ CAPABILITIES += (
         TagsEdit,
         "POST",
         "/api/operator/v1/tags",
+    ),
+    Capability(
+        "works.fill_cover",
+        "仅为唯一原任务对应的无番号非 JAV 作品补缺失封面。使用已确认配图的 Base64 数据。",
+        "write",
+        ForwardedCover,
+        "POST",
+        "/api/operator/v1/forwarded-cover",
     ),
     Capability(
         "works.fill",

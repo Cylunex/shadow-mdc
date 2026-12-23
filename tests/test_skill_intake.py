@@ -1,14 +1,17 @@
 """Exercise the skill's real intake flow using temporary media and fake remote services."""
 
+import base64
 import time
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import date
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 from pydantic import HttpUrl
 
 from shadow_mdc.api import app
@@ -152,6 +155,27 @@ def test_preview_is_read_only_and_cannot_be_switched_to_submit(client: TestClien
     assert app.state.runtime.library_prefs_store.load().want_list == []
 
 
+def test_preview_and_submit_use_release_month_and_reuse_job_directory(client: TestClient) -> None:
+    runtime = app.state.runtime
+    with runtime.database.session() as session:
+        work = Repository(session).upsert_provider_record(
+            record().model_copy(update={"release_date": date(2022, 3, 30)}), overwrite=True
+        )
+        work_id = work.id
+    expected = "/REPLACE_OFFLINE/jav/2022/03/SSIS-123"
+    args: dict[str, object] = {"magnet": MAGNET}
+    assert call(client, "intake.magnet.preview", args)["directory_id"] == expected
+    runtime.pan_service.submit_offline_url.assert_not_awaited()
+    assert call(client, "intake.magnet.submit", args)["directory_id"] == expected
+    with runtime.database.session() as session:
+        saved = Repository(session).get_work(work_id)
+        assert saved is not None
+        saved.release_date = date(2022, 4, 1)
+    assert call(client, "intake.magnet.submit", args)["directory_id"] == expected
+    assert call(client, "intake.code.preview", {"code": "SSIS-123"})["directory_id"] == expected
+    runtime.pan_service.submit_offline_url.assert_awaited_once()
+
+
 def test_number_intake_is_deduplicated_and_completion_is_reported_separately(
     client: TestClient, tmp_path: Path,
 ) -> None:
@@ -191,6 +215,53 @@ def test_code_less_magnet_uses_hash_identity_without_inventing_a_number(client: 
     detail = call(client, "works.detail", {"work_id": first["work_id"]})
     assert detail["primary_code"] is None and detail["title"] == "Personal clip"
     assert isinstance(detail["tags"], list) and "magnet-ingest" in detail["tags"]
+
+
+def test_forwarded_cover_requires_a_unique_unlocked_non_jav_intake(client: TestClient) -> None:
+    raw = BytesIO()
+    Image.new("RGB", (130, 200), "blue").save(raw, "PNG")
+    encoded = base64.b64encode(raw.getvalue()).decode()
+    magnet = f"magnet:?xt=urn:btih:{'C' * 40}&dn=Personal+clip"
+    item = call(client, "intake.magnet.submit", {"magnet": magnet})
+    assert item["directory_id"] == "/REPLACE_OFFLINE"
+    args = {
+        "work_id": item["work_id"], "task_id": item["job_id"], "info_hash": "C" * 40, "image_base64": encoded,
+    }
+
+    def needs_cover() -> bool:
+        response = client.post("/api/skill/v1/call", json={
+            "name": "intake.receipts", "arguments": {"info_hashes": ["C" * 40]},
+        })
+        return bool(response.json()["result"][0]["needs_cover"])
+
+    assert needs_cover()
+    for extra, status in [({"task_id": "wrong"}, 409), ({"image_base64": "AAAA"}, 422)]:
+        request = {"name": "works.fill_cover", "arguments": {**args, **extra}}
+        assert client.post("/api/skill/v1/call", json=request).json()["status"] == status
+    with app.state.runtime.database.session() as session:
+        work = Repository(session).get_work(str(item["work_id"]))
+        assert work is not None
+        work.field_locks = ["artwork"]
+    assert not needs_cover()
+    assert call(client, "works.fill_cover", args)["outcome"] == "skipped"
+    with app.state.runtime.database.session() as session:
+        work = Repository(session).get_work(str(item["work_id"]))
+        assert work is not None
+        work.field_locks = []
+    assert call(client, "works.fill_cover", args)["outcome"] == "filled"
+    assert not needs_cover()
+    assert call(client, "works.fill_cover", args)["outcome"] == "skipped"
+    detail = call(client, "works.detail", {"work_id": item["work_id"]})
+    assert isinstance(detail["field_sources"], dict) and detail["field_sources"]["artwork"] == "qq-forward"
+    response = client.get(f"/api/works/{item['work_id']}/artwork/poster")
+    assert response.status_code == 200
+    with Image.open(BytesIO(response.content)) as poster:
+        assert poster.format == "JPEG" and poster.size == (130, 200)
+    jav = call(client, "intake.magnet.submit", {"magnet": MAGNET})
+    assert jav["directory_id"] == "/REPLACE_OFFLINE/jav/未知/SSIS-123"
+    assert call(client, "works.fill_cover", {
+        **args, "task_id": jav["job_id"], "work_id": jav["work_id"], "info_hash": HASH,
+    })["outcome"] == "skipped"
 
 
 def test_skill_directory_override_works_without_default_and_reports_conflicts(

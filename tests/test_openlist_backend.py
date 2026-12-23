@@ -40,12 +40,17 @@ from shadow_mdc.services.openlist import (
     parse_task,
 )
 from shadow_mdc.services.pan import PanAuthRejectedError, PanOfflineConflictError, PanService, ScanPacer
-from shadow_mdc.services.pan_offline_enqueue import enqueue_work_offline
+from shadow_mdc.services.pan_offline_enqueue import (
+    OfflineEnqueueError,
+    default_work_directory,
+    enqueue_work_offline,
+)
 from shadow_mdc.services.pan_poller import PanOfflinePoller
 from shadow_mdc.services.strm_export import read_sidecar
 
 BASE = "http://openlist.lan:5244"
 TARGET = "/115/云下载"
+JAV_TARGET = TARGET + "/jav/2026/09/ABC-123"
 HASH = "A" * 40
 MAGNET = f"magnet:?xt=urn:btih:{HASH}&dn=ABC-123"
 TOKEN = "secret-api-token-xyz"
@@ -76,6 +81,8 @@ class FakeOpenList:
         # path -> list of entries
         self.tree: dict[str, list[dict[str, Any]]] = {TARGET: []}
         self.storage_missing = False
+        self.read_only = False
+        self.invalid_listing = False
         self.public_tools = ["SimpleHttp", "115 Cloud", "115 Open"]
 
     def task_name(self, url: str, dst: str = TARGET) -> str:
@@ -120,6 +127,8 @@ class FakeOpenList:
             entries = self.tree.get(body["path"])
             if entries is None:
                 return _err(500, "failed get objs: object not found")
+            if self.invalid_listing:
+                return _ok({})
             per_page = int(body.get("per_page") or 200)
             page = int(body.get("page") or 1)
             chunk = entries[(page - 1) * per_page : page * per_page]
@@ -128,7 +137,7 @@ class FakeOpenList:
                 {
                     "content": [self._obj(item, f"{base}/{item['name']}") for item in chunk] or None,
                     "total": len(entries),
-                    "write": True,
+                    "write": not self.read_only,
                     "provider": "115 Cloud",
                 }
             )
@@ -142,6 +151,12 @@ class FakeOpenList:
                 if item["name"] == name:
                     return _ok({**self._obj(item, target), "raw_url": f"https://cdn.example/{name}"})
             return _err(500, "failed get obj: object not found")
+        if path == "/api/fs/mkdir":
+            assert body is not None
+            if self.storage_missing:
+                return _err(500, "storage not found")
+            self.tree.setdefault(body["path"], [])
+            return _ok({})
         if path == "/api/fs/add_offline_download":
             assert body is not None
             if self.add_error:
@@ -468,6 +483,42 @@ def test_custom_target_survives_completion_and_allows_only_exported_relay_paths(
         assert client.post(route, json={"directory_id": TARGET}).status_code == 409
 
 
+def test_default_target_uses_release_month_only_for_identified_jav() -> None:
+    def target(family: str, code: str | None, base: str = TARGET) -> str:
+        return default_work_directory(base, backend="openlist", family=family, code=code, release_date=None)
+
+    assert target("jav", "ABC-123") == TARGET + "/jav/未知/ABC-123"
+    assert target("jav", "ABC-123", TARGET + "/jav/") == TARGET + "/jav/未知/ABC-123"
+    assert target("unknown", None) == target("chinese", "ABC-123") == TARGET
+    assert default_work_directory(
+        "123", backend="115_open", family="jav", code="ABC-123", release_date=date(2025, 8, 1)
+    ) == "123"
+    with pytest.raises(OfflineEnqueueError):
+        target("jav", "../invalid")
+
+
+@pytest.mark.parametrize("failure", ["storage_missing", "read_only", "invalid_listing"])
+def test_unusable_directory_never_falls_back_to_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    _no_pacing(monkeypatch)
+    fake = FakeOpenList()
+    setattr(fake, failure, True)
+    if failure != "storage_missing":
+        fake.tree[JAV_TARGET] = []
+    pan = _pan(tmp_path, fake)
+    database, work_id = _database(tmp_path)
+
+    async def scenario() -> None:
+        with database.session() as session, pytest.raises(OfflineEnqueueError):
+            await enqueue_work_offline(Repository(session), pan, work_id, url=MAGNET)
+        assert not any(call[1] == "/api/fs/add_offline_download" for call in fake.calls)
+        assert any(call[1] == "/api/fs/mkdir" for call in fake.calls) == (failure == "storage_missing")
+        await pan.aclose()
+
+    asyncio.run(scenario())
+
+
 def test_enqueue_submits_with_tool_and_dedups(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _no_pacing(monkeypatch)
     fake = FakeOpenList()
@@ -482,7 +533,8 @@ def test_enqueue_submits_with_tool_and_dedups(tmp_path: Path, monkeypatch: pytes
             assert result.created is True
             assert result.task.backend == "openlist"
             assert result.task.remote_task_id == "tid-1"
-            assert result.task.directory_id == TARGET
+            assert result.task.directory_id == JAV_TARGET
+            assert [c[2] for c in fake.calls if c[1] == "/api/fs/mkdir"] == [{"path": JAV_TARGET}]
             assert result.task.info_hash == HASH
             # Second call while running reuses the local row (no new OpenList call).
             again = await enqueue_work_offline(repo, pan, work_id, magnet_id=magnet_id)
@@ -491,13 +543,13 @@ def test_enqueue_submits_with_tool_and_dedups(tmp_path: Path, monkeypatch: pytes
         assert len(submits) == 1
         assert submits[0][2] == {
             "urls": [MAGNET],
-            "path": TARGET,
+            "path": JAV_TARGET,
             "tool": "115 Open",
             "delete_policy": "delete_on_upload_succeed",
         }
         assert submits[0][3] == TOKEN
         # A matching undone task on OpenList is adopted instead of re-submitted.
-        adopted = await pan.submit_offline_url(MAGNET, directory_id=TARGET, work_code="ABC-123")
+        adopted = await pan.submit_offline_url(MAGNET, directory_id=JAV_TARGET, work_code="ABC-123")
         assert adopted["adopted"] is True and adopted["remote_task_id"] == "tid-1"
         assert len([call for call in fake.calls if call[1] == "/api/fs/add_offline_download"]) == 1
         await pan.aclose()
@@ -530,14 +582,14 @@ def test_exists_error_accepts_before_result_is_visible(
             with database.session() as session:
                 row = Repository(session).list_pan_offline_tasks()[0]
                 assert row.status == "running" and row.strm_path is None
-        fake.add_result("ABC-123", [("ABC-123.mp4", 5_000)])
+        fake.add_result("ABC-123", [("ABC-123.mp4", 5_000)], target=JAV_TARGET)
         # Pending result discovery survives a poller restart without another submit.
         async with httpx.AsyncClient() as http:
             poller = _poller(database, pan, tmp_path / "data", http)
             assert await poller.poll_once() is True
             with database.session() as session:
                 row = Repository(session).list_pan_offline_tasks()[0]
-                assert row.status == "done" and row.remote_path == f"{TARGET}/ABC-123"
+                assert row.status == "done" and row.remote_path == f"{JAV_TARGET}/ABC-123"
                 assert row.recovery_json is not None
                 assert row.recovery_json["existing_result_pending"] is False
         assert len([call for call in fake.calls if call[1] == "/api/fs/add_offline_download"]) == 1
@@ -561,17 +613,19 @@ def test_adopted_task_uses_explicit_result_instead_of_guessing_by_time(
             result = await enqueue_work_offline(repo, pan, work_id, url=MAGNET.split("&")[0])
             state = {**(result.task.recovery_json or {}), "verified_result_name": "verified-folder"}
             repo.update_pan_offline_task(result.task, status="running", recovery_json=state)
-        fake.add_result("unrelated-folder", [("different.mp4", 7_000)])
-        fake.add_result("verified-folder", [("verified.mp4", 5_000)])
+        fake.add_result("unrelated-folder", [("different.mp4", 7_000)], target=JAV_TARGET)
+        fake.add_result("verified-folder", [("verified.mp4", 5_000)], target=JAV_TARGET)
         async with httpx.AsyncClient() as http:
             poller = _poller(database, pan, tmp_path / "data", http)
             assert await poller.poll_once() is True
             with database.session() as session:
                 row = Repository(session).list_pan_offline_tasks()[0]
-                assert row.status == "done" and row.remote_path == f"{TARGET}/verified-folder"
+                assert row.status == "done" and row.remote_path == f"{JAV_TARGET}/verified-folder"
                 Repository(session).update_pan_offline_task(row, status="running")
-            fake.tree[TARGET] = [entry for entry in fake.tree[TARGET] if entry["name"] != "verified-folder"]
-            fake.tree.pop(f"{TARGET}/verified-folder")
+            fake.tree[JAV_TARGET] = [
+                entry for entry in fake.tree[JAV_TARGET] if entry["name"] != "verified-folder"
+            ]
+            fake.tree.pop(f"{JAV_TARGET}/verified-folder")
             monkeypatch.setattr("shadow_mdc.services.pan_poller.OPENLIST_MISSING_LIMIT", 2)
             monkeypatch.setattr("shadow_mdc.services.pan_poller.OPENLIST_RESULT_LIMIT", 2)
             assert await poller.poll_once() is True
@@ -664,7 +718,7 @@ def test_duplicate_task_exports_existing_result_without_failover(
         async with httpx.AsyncClient() as http:
             poller = _poller(database, pan, tmp_path / "data", http)
             await poller.poll_once()
-            fake.add_result("ABC-123", [("ABC-123.mp4", 5_000)])
+            fake.add_result("ABC-123", [("ABC-123.mp4", 5_000)], target=JAV_TARGET)
             await poller.poll_once()
             with database.session() as session:
                 row = Repository(session).list_pan_offline_tasks()[0]
@@ -676,7 +730,7 @@ def test_duplicate_task_exports_existing_result_without_failover(
         assert len([call for call in fake.calls if call[1] == "/api/fs/add_offline_download"]) == 1
         assert not any("/cancel" in call[1] or "/delete" in call[1] for call in fake.calls)
         # Do not re-submit a duplicate already present in OpenList history.
-        result = await pan.submit_offline_url(MAGNET, directory_id=TARGET)
+        result = await pan.submit_offline_url(MAGNET, directory_id=JAV_TARGET)
         assert result["adopted"] is True and result["already_exists"] is True
         assert len([call for call in fake.calls if call[1] == "/api/fs/add_offline_download"]) == 1
         await pan.aclose()
@@ -885,29 +939,29 @@ def test_poll_progress_completion_export_rewrite_reconcile(
             fake.finish("tid-1")
             fake.add_result(
                 "[HD] ABC-123",
-                [("ABC-123-CD2.mp4", 900), ("ABC-123-CD1.mp4", 1000), ("sample.mp4", 10)],
+                [("ABC-123-CD2.mp4", 900), ("ABC-123-CD1.mp4", 1000), ("sample.mp4", 10)], target=JAV_TARGET,
             )
-            fake.tree[TARGET].append({"name": "OTHER-999", "is_dir": True, "size": 0})
+            fake.tree[JAV_TARGET].append({"name": "OTHER-999", "is_dir": True, "size": 0})
             assert await poller.poll_once() is True
             folder = export_root / "Unknown Studio" / "ABC-123"
             cd1 = (folder / "ABC-123-cd1.strm").read_text().strip()
             cd2 = (folder / "ABC-123-cd2.strm").read_text().strip()
             assert cd1 == (
-                "http://192.168.0.5:5244/d/115/%E4%BA%91%E4%B8%8B%E8%BD%BD/%5BHD%5D%20ABC-123/ABC-123-CD1.mp4"
+                "http://192.168.0.5:5244/d/115/%E4%BA%91%E4%B8%8B%E8%BD%BD/jav/2026/09/ABC-123/%5BHD%5D%20ABC-123/ABC-123-CD1.mp4"
             )
             assert cd2.endswith("/ABC-123-CD2.mp4")
             assert not (folder / "ABC-123-cd3.strm").exists()
             assert (folder / "movie.nfo").is_file()
             entries = read_sidecar(folder)
             assert {entry.file_id for entry in entries} == {
-                f"{TARGET}/[HD] ABC-123/ABC-123-CD1.mp4",
-                f"{TARGET}/[HD] ABC-123/ABC-123-CD2.mp4",
+                f"{JAV_TARGET}/[HD] ABC-123/ABC-123-CD1.mp4",
+                f"{JAV_TARGET}/[HD] ABC-123/ABC-123-CD2.mp4",
             }
             assert poller.notifier.pending == {"/media/strm/Unknown Studio/ABC-123": "Created"}
             with database.session() as session:
                 row = Repository(session).list_pan_offline_tasks()[0]
                 assert row.status == "done"
-                assert row.remote_path == f"{TARGET}/[HD] ABC-123"
+                assert row.remote_path == f"{JAV_TARGET}/[HD] ABC-123"
                 assert row.strm_path and row.strm_path.endswith("ABC-123-cd1.strm")
 
             # Relay mode: rewrite points at our /api/strm/openlist relay (keyed by path).
@@ -917,7 +971,7 @@ def test_poll_progress_completion_export_rewrite_reconcile(
             rewritten = await poller.rewrite()
             assert len(rewritten.rewritten) == 2
             assert (folder / "ABC-123-cd1.strm").read_text().strip() == (
-                "http://nas:8700/api/strm/openlist/115/%E4%BA%91%E4%B8%8B%E8%BD%BD/"
+                "http://nas:8700/api/strm/openlist/115/%E4%BA%91%E4%B8%8B%E8%BD%BD/jav/2026/09/ABC-123/"
                 "%5BHD%5D%20ABC-123/ABC-123-CD1.mp4?token=tok"
             )
 
@@ -927,8 +981,8 @@ def test_poll_progress_completion_export_rewrite_reconcile(
             assert result.unknown == 1 and folder.exists()
             # Source deleted on 115 (OpenList says object not found) → folder removed.
             fake.storage_missing = False
-            fake.tree[f"{TARGET}/[HD] ABC-123"] = []
-            fake.tree[TARGET] = [item for item in fake.tree[TARGET] if item["name"] != "[HD] ABC-123"]
+            fake.tree[f"{JAV_TARGET}/[HD] ABC-123"] = []
+            fake.tree[JAV_TARGET] = [item for item in fake.tree[JAV_TARGET] if item["name"] != "[HD] ABC-123"]
             result = await poller.reconcile()
             assert [path.name for path in result.removed] == ["ABC-123"]
             assert not folder.exists()
@@ -950,8 +1004,12 @@ def test_signed_export_and_failed_task(tmp_path: Path, monkeypatch: pytest.Monke
     async def scenario() -> None:
         with database.session() as session:
             repo = Repository(session)
-            await enqueue_work_offline(repo, pan, work_id, url="magnet:?xt=urn:btih:" + "B" * 40)
-            await enqueue_work_offline(repo, pan, work_id, magnet_id=repo.list_work_magnets(work_id)[0].id)
+            await enqueue_work_offline(
+                repo, pan, work_id, url="magnet:?xt=urn:btih:" + "B" * 40, directory_id=TARGET
+            )
+            await enqueue_work_offline(
+                repo, pan, work_id, magnet_id=repo.list_work_magnets(work_id)[0].id, directory_id=TARGET
+            )
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(204))) as http:
             poller = _poller(database, pan, data_dir, http)
             fake.finish("tid-1", state=7, error="115: torrent invalid")

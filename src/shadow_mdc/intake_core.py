@@ -51,6 +51,7 @@ from .services.pan import PanService
 from .services.pan_offline_enqueue import (
     OfflineEnqueueError,
     check_offline_directory,
+    default_work_directory,
     enqueue_work_offline,
     resolve_offline_directory,
 )
@@ -884,6 +885,7 @@ async def intake_offline_add(payload: OfflineAddRequest, request: Request, repo:
         return OfflineAddOut(
             code=code,
             action="exists",
+            directory_id=job.directory_id if job else None,
             dry_run=payload.dry_run,
             work_id=state.work_id,
             job_id=job.job_id if job else None,
@@ -897,6 +899,7 @@ async def intake_offline_add(payload: OfflineAddRequest, request: Request, repo:
         return OfflineAddOut(
             code=code,
             action="running",
+            directory_id=running.directory_id,
             dry_run=payload.dry_run,
             work_id=state.work_id,
             job_id=running.job_id,
@@ -911,6 +914,7 @@ async def intake_offline_add(payload: OfflineAddRequest, request: Request, repo:
 
     if payload.dry_run:
         metadata = state.metadata
+        family = work.family if work else parse_catalog_code(code)[1].value
         if metadata is None:
             record = await app_runtime.discover.r18_record(code) if payload.providers is None else None
             if record is None:
@@ -928,6 +932,16 @@ async def intake_offline_add(payload: OfflineAddRequest, request: Request, repo:
                     None,
                 )
             metadata = brief_from_record(record) if record is not None else None
+            if record is not None:
+                family = record.family
+        if target and payload.directory_id is None:
+            try:
+                target = default_work_directory(
+                    target, backend=backend, family=family, code=work.primary_code if work else code,
+                    release_date=metadata.release_date if metadata else None,
+                )
+            except OfflineEnqueueError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
         chosen: MagnetBrief | None
         if payload.magnet:
             chosen = MagnetBrief(
@@ -995,6 +1009,7 @@ async def intake_offline_add(payload: OfflineAddRequest, request: Request, repo:
             code=code,
             action=result.action,
             dry_run=False,
+            directory_id=job.directory_id,
             work_id=work_id,
             job_id=job.job_id,
             job=job,
@@ -1043,7 +1058,7 @@ async def intake_offline_add(payload: OfflineAddRequest, request: Request, repo:
         job_id=job.job_id if job and action != "hunting" else None,
         job=job if action != "hunting" else None,
         metadata=brief_from_work(work),
-        directory_id=target,
+        directory_id=job.directory_id if job else target,
         message=reason,
     )
 
@@ -1243,6 +1258,8 @@ async def intake_offline_add_magnet(
     dedup = _hash_dedup_out(repo, info_hash=info_hash, magnet=magnet, dry_run=payload.dry_run, dn=dn)
     if dedup is not None:
         _check_existing_job_target(dedup.job, backend, target if payload.directory_id is not None else None)
+        if dedup.job is not None:
+            dedup.directory_id = dedup.job.directory_id
         if payload.dry_run:
             dedup.inspect = await _with_r18_magnet_metadata(inspected, app_runtime.discover)
         return dedup
@@ -1336,6 +1353,7 @@ async def intake_offline_add_magnet(
     return OfflineAddOut(
         code=None,
         action=result.action,
+        directory_id=job.directory_id,
         dry_run=False,
         work_id=work_id,
         job_id=job.job_id,

@@ -602,6 +602,11 @@ SHADOW_MDC_REQUEST_RETRIES=1
 | STRM 中的 OpenList 地址（可选） | Emby/播放器访问 OpenList 的地址，不同于上面时填写；留空则同上 | `http://192.168.0.2:5244` |
 | /d 附带 sign | OpenList 开启了签名（全局“签名所有”或存储“启用签名”）时勾选 | 关 |
 
+未指定单次目录时，新提交的有番号 JAV 按发行日期落到离线目标路径下的 `jav/年/月/番号`，例如
+`/115/云下载/jav/2025/03/ABC-123`。发行日期缺失时使用 `jav/未知/番号`。
+提交前自动建好缺失的子目录并核验，无法使用时停止提交。磁力自带的文件夹会保留在番号目录内。
+已有任务沿用原目录。非 JAV、无番号作品以及显式指定目录的任务按原设置处理。
+
 点「测试连接」会调用 `/api/me`、`/api/public/offline_download_tools`，并对目标路径做一次 `/api/fs/list`，返回用户名、目标目录是否可访问/可写以及工具是否可用（不回显任何密钥）。
 Token、用户名和密码只通过 `POST /api/pan/openlist/credentials` 写入 `data/pan/openlist-credentials.json`（chmod 600），读取接口只返回 `openlist_token_set` / `openlist_password_set`，日志中也不会出现。
 

@@ -732,6 +732,20 @@ class OpenListClient:
         data = await self._call("POST", "/api/fs/get", json_body={"path": path, "password": ""})
         return data if isinstance(data, dict) else {}
 
+    async def ensure_directory(self, path: str) -> None:
+        """Only create a missing derived target. Fail closed on other listing errors."""
+        try:
+            total, writable = await self.probe_dir(path)
+        except OpenListApiError as exc:
+            if not looks_like_not_found(str(exc)):
+                raise
+            # Concurrent creation or a lost reply: verify the exact target below.
+            with contextlib.suppress(OpenListApiError, httpx.HTTPError):
+                await self._call("POST", "/api/fs/mkdir", json_body={"path": path}, idempotent=False)
+            total, writable = await self.probe_dir(path)
+        if total is None or total < 0 or writable is False:
+            raise OpenListApiError("OpenList 无法确认离线目标目录可用")
+
     async def add_offline_download(
         self, urls: list[str], *, path: str, tool: str, delete_policy: str
     ) -> list[OpenListTask]:
@@ -889,6 +903,7 @@ class OpenListService:
         target_path: str,
         info_hash_hint: str | None = None,
         work_code: str | None = None,
+        ensure_directory: bool = False,
     ) -> dict[str, Any]:
         """Submit one URL with OpenList-side dedup/reconcile.
 
@@ -923,6 +938,8 @@ class OpenListService:
                 )
         if url.lower().startswith("ed2k://") and cfg.tool in OPENLIST_TOOLS_HINT:
             raise PanNotConfiguredError("当前 115 离线工具不支持 ed2k。请改用受支持的链接")
+        if ensure_directory:
+            await client.ensure_directory(target_path)
         try:
             tasks = await client.add_offline_download(
                 [url], path=target_path, tool=cfg.tool, delete_policy=cfg.delete_policy

@@ -1803,6 +1803,7 @@ class PanService:
         info_hash_hint: str | None = None,
         work_code: str | None = None,
         expected_backend: str | None = None,
+        ensure_directory: bool = False,
     ) -> dict[str, Any]:
         """Per-hash locked offline submit with duplicate reconcile (either backend)."""
 
@@ -1820,6 +1821,7 @@ class PanService:
                     target_path=directory_id,
                     info_hash_hint=hint or None,
                     work_code=work_code,
+                    ensure_directory=ensure_directory,
                 )
             client = self.get_client()
             return await client.submit_offline_url(
