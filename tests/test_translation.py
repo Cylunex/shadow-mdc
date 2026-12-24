@@ -1,3 +1,4 @@
+import asyncio
 import sqlite3
 from pathlib import Path
 
@@ -9,7 +10,12 @@ from shadow_mdc.db.models import SourceSnapshot
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import ProviderRecord
 from shadow_mdc.enums import ContentFamily
-from shadow_mdc.services.translation import GoogleTitleTranslator, TranslationCache, needs_translation
+from shadow_mdc.services.translation import (
+    GoogleTitleTranslator,
+    GoogleTranslateBackend,
+    TranslationCache,
+    needs_translation,
+)
 
 
 @pytest.mark.asyncio
@@ -240,3 +246,104 @@ async def test_translation_skips_when_work_deleted_mid_request(tmp_path: Path) -
             result = await translator.translate_work(repo, work)
     assert result.status == "skipped"
     assert result.detail == "work deleted during translation"
+
+
+@pytest.mark.parametrize("failure", ["503", "429", "timeout"])
+async def test_google_retries_transient_failure_once(failure: str) -> None:
+    requests = 0
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            if failure == "timeout":
+                raise httpx.ConnectTimeout("test timeout", request=request)
+            return httpx.Response(int(failure), headers={"Retry-After": "0"})
+        return httpx.Response(200, json=[[["译文"]]])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        backend = GoogleTranslateBackend(client, "https://example.com/translate")
+        assert await backend.translate("Fixture", target_language="zh-CN") == "译文"
+    assert requests == 2
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_requests", "second_detail"),
+    [(429, 1, "google:cooldown"), (403, 2, "google:HTTP 403"), (502, 4, "google:HTTP 502")],
+)
+async def test_translation_limits_retries_and_redacts_error_details(
+    tmp_path: Path, status: int, expected_requests: int, second_detail: str,
+) -> None:
+    database = Database(f"sqlite:///{tmp_path / 'retry.db'}")
+    database.initialize()
+    requests = 0
+
+    def handle(_request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        headers = {"Retry-After": "60"} if status == 429 else {}
+        return httpx.Response(status, headers=headers, text="private response")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        translator = GoogleTitleTranslator(
+            client, TranslationCache(tmp_path / "cache.db"), enabled=True,
+            endpoint="https://example.com/translate", target_language="zh-CN",
+        )
+        with database.session() as session:
+            repo = Repository(session)
+            work = repo.upsert_provider_record(ProviderRecord(
+                provider="fixture", external_id="one", title="Original title", plot="Original plot",
+                family=ContentFamily.JAV,
+            ), overwrite=True)
+            results = await translator.translate_fields(repo, work, fields=("title", "plot"))
+            assert [r.status for r in results] == ["failed", "failed"]
+            assert [r.detail for r in results] == [f"google:HTTP {status}", second_detail]
+            assert (work.title, work.plot) == ("Original title", "Original plot")
+    assert requests == expected_requests
+
+
+async def test_google_limits_inflight_requests() -> None:
+    active = peak = 0
+
+    async def handle(_request: httpx.Request) -> httpx.Response:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0)
+        active -= 1
+        return httpx.Response(200, json=[[["译文"]]])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        backend = GoogleTranslateBackend(client, "https://example.com/translate")
+        await asyncio.gather(*(backend.translate(str(i), target_language="zh-CN") for i in range(8)))
+    assert peak == 2
+
+
+async def test_translation_preserves_unlocked_manual_edit_with_same_original(tmp_path: Path) -> None:
+    database = Database(f"sqlite:///{tmp_path / 'manual.db'}")
+    database.initialize()
+
+    def handle(_request: httpx.Request) -> httpx.Response:
+        with database.session() as other:
+            editor = Repository(other)
+            current = editor.get_work(work_id)
+            assert current is not None
+            editor.update_work_fields(current, title="人工补录", lock_edited=False)
+        return httpx.Response(200, json=[[["迟到的译文"]]])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        translator = GoogleTitleTranslator(
+            client, TranslationCache(tmp_path / "cache.db"), enabled=True,
+            endpoint="https://example.com/translate", target_language="zh-CN", translate_plot=False,
+        )
+        with database.session() as session:
+            repo = Repository(session)
+            work = repo.upsert_provider_record(ProviderRecord(
+                provider="fixture", external_id="one", title="Fixture title",
+                original_title="Fixture title", family=ContentFamily.JAV,
+            ), overwrite=True)
+            work_id = work.id
+            assert (await translator.translate_work(repo, work)).status == "skipped"
+            assert not translator.work_needs_translation(work)
+            assert (await translator.translate_work(repo, work)).status == "skipped"
+            assert work.title == "人工补录"

@@ -695,6 +695,9 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                     code, family = parse_catalog_code(work.primary_code, MediaCategory(work.category))
                     if not code:
                         errors.append("unrecognized catalog code; provide verified fields with works.update")
+                    elif not is_format_equivalent(code, work.primary_code):
+                        # Filename parsing may strip a part suffix from a stored identifier.
+                        errors.append("incomplete catalog code match; use verified works.update fields")
                     else:
                         hints = IdentityHints(
                             term=code,
@@ -705,8 +708,7 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                         )
                         repo.commit()
                         batch = await app_runtime.providers.search(hints, provider_ids=selected)
-                        session.expire_all()
-                        work = repo.get_work(payload.work_id)
+                        work = repo.begin_work_update(payload.work_id)
                         if work is None:
                             raise HTTPException(404, "work not found")
                         if not work.primary_code or not is_format_equivalent(code, work.primary_code):
@@ -750,11 +752,13 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                             missing -= set(written)
                         if missing:
                             errors.append("no accepted metadata for: " + ", ".join(sorted(missing)))
+                        repo.commit()
             if "translation" in fields:
                 translate_fields = tuple(
                     key
                     for key in ("title", "plot")
                     if key not in (work.field_locks or [])
+                    and (work.field_sources or {}).get(key) not in {"manual", "local-manual", "local-path"}
                     and not (work.field_sources or {}).get(key, "").startswith("translation:")
                 )
                 results = (

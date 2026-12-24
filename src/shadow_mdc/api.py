@@ -4651,10 +4651,7 @@ def get_related_works(
 
 
 @app.patch("/api/works/{work_id}", response_model=WorkDetailOut)
-def update_work(work_id: str, payload: WorkUpdateRequest, request: Request, repo: Repo) -> WorkDetailOut:
-    work = repo.get_work(work_id)
-    if work is None:
-        raise HTTPException(status_code=404, detail="work not found")
+def update_work(work_id: str, payload: WorkUpdateRequest, request: Request) -> WorkDetailOut:
     if (
         payload.title is None
         and payload.actors is None
@@ -4666,38 +4663,50 @@ def update_work(work_id: str, payload: WorkUpdateRequest, request: Request, repo
         and payload.field_locks is None
     ):
         raise HTTPException(status_code=422, detail="no editable fields provided")
-    try:
-        repo.update_work_fields(
-            work,
-            title=payload.title,
-            actors=list(payload.actors) if payload.actors is not None else None,
-            studio=payload.studio,
-            series=payload.series,
-            tags=list(payload.tags) if payload.tags is not None else None,
-            plot=payload.plot,
-            runtime_seconds=payload.runtime_seconds,
-            only_missing=payload.only_missing,
-            lock_edited=payload.lock_edited,
-        )
-        if payload.field_locks is not None:
-            repo.set_field_locks(work, list(payload.field_locks))
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
     app_runtime = runtime(request)
-    _invalidate_library_caches(app_runtime.response_cache)
-    return _work_detail_out(repo, work, app_runtime)
+    with app_runtime.database.session() as session:
+        repo = Repository(session)
+        work = repo.begin_work_update(work_id)
+        if work is None:
+            raise HTTPException(status_code=404, detail="work not found")
+        try:
+            repo.update_work_fields(
+                work,
+                title=payload.title,
+                actors=list(payload.actors) if payload.actors is not None else None,
+                studio=payload.studio,
+                series=payload.series,
+                tags=list(payload.tags) if payload.tags is not None else None,
+                plot=payload.plot,
+                runtime_seconds=payload.runtime_seconds,
+                only_missing=payload.only_missing,
+                lock_edited=payload.lock_edited,
+            )
+            if payload.field_locks is not None:
+                repo.set_field_locks(work, list(payload.field_locks))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        # Finish on this worker. Waiting for dependency teardown can deadlock
+        # an async fill that needs SQLite's writer on the event loop.
+        repo.commit()
+        _invalidate_library_caches(app_runtime.response_cache)
+        return _work_detail_out(repo, work, app_runtime)
 
 
 @app.put("/api/works/{work_id}/locks", response_model=WorkDetailOut)
-def update_work_locks(work_id: str, payload: WorkLocksRequest, request: Request, repo: Repo) -> WorkDetailOut:
-    work = repo.get_work(work_id)
-    if work is None:
-        raise HTTPException(status_code=404, detail="work not found")
+def update_work_locks(work_id: str, payload: WorkLocksRequest, request: Request) -> WorkDetailOut:
     unknown = [field for field in payload.locks if field not in LOCKABLE_WORK_FIELDS]
     if unknown:
         raise HTTPException(status_code=422, detail=f"unsupported lock fields: {', '.join(unknown)}")
-    repo.set_field_locks(work, list(payload.locks))
-    return _work_detail_out(repo, work, runtime(request))
+    app_runtime = runtime(request)
+    with app_runtime.database.session() as session:
+        repo = Repository(session)
+        work = repo.begin_work_update(work_id)
+        if work is None:
+            raise HTTPException(status_code=404, detail="work not found")
+        repo.set_field_locks(work, list(payload.locks))
+        repo.commit()
+        return _work_detail_out(repo, work, app_runtime)
 
 
 @app.post("/api/works/{work_id}/artwork/prefer", response_model=WorkDetailOut)
@@ -4846,6 +4855,7 @@ async def translate_work_titles(
             "remaining": remaining,
         },
     )
+    repo.commit()
     if translated:
         _invalidate_library_caches(runtime(request).response_cache)
     return BulkTranslateOut(
@@ -5227,7 +5237,7 @@ async def generate_library_screenshots(
                 destination,
                 duration_seconds=duration,
             )
-            current = repo.begin_artwork_update(work_id)
+            current = repo.begin_work_update(work_id)
             current_asset = repo.get_asset(asset_id)
             if (current is None or current_asset is None or current_asset.work_id != work_id
                     or current_asset.path != input_path or "artwork" in (current.field_locks or [])

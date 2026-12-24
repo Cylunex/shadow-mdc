@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
-import json
 import re
 import sqlite3
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Protocol
@@ -17,6 +18,7 @@ from sqlalchemy.orm.exc import ObjectDeletedError
 
 from ..db.models import Work
 from ..db.repository import Repository
+from ..providers.base import retry_after_seconds
 
 _KANA = re.compile(r"[\u3040-\u30ff]")
 _HANGUL = re.compile(r"[\uac00-\ud7af]")
@@ -89,20 +91,53 @@ class TranslationBackend(Protocol):
     async def translate(self, text: str, *, target_language: str) -> str: ...
 
 
+class _TranslationCooldown(Exception):
+    """A shared Retry-After deadline exceeds the inline retry budget."""
+
+
 class GoogleTranslateBackend:
     name = "google"
 
     def __init__(self, client: httpx.AsyncClient, endpoint: str):
         self._client = client
         self._endpoint = endpoint
+        self._slots = asyncio.Semaphore(2)
+        self._retry_at = 0.0
 
     async def translate(self, text: str, *, target_language: str) -> str:
-        response = await self._client.get(
-            self._endpoint,
-            params={"client": "gtx", "sl": "auto", "tl": target_language, "dt": "t", "q": text},
-        )
-        response.raise_for_status()
-        return _google_translated_text(response.json())
+        # Only retry this idempotent GET, never a paid backend's POST.
+        async with self._slots:
+            retry = False
+            while True:
+                delay = self._retry_at - time.monotonic()
+                if delay > 2:
+                    raise _TranslationCooldown
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                    if self._retry_at > time.monotonic():
+                        raise _TranslationCooldown
+                try:
+                    response = await self._client.get(
+                        self._endpoint,
+                        params={"client": "gtx", "sl": "auto", "tl": target_language, "dt": "t", "q": text},
+                    )
+                    response.raise_for_status()
+                    return _google_translated_text(response.json())
+                except httpx.HTTPStatusError as exc:
+                    status = exc.response.status_code
+                    if status not in {408, 429, 500, 502, 503, 504}:
+                        raise
+                    wait = retry_after_seconds(exc.response.headers.get("Retry-After"))
+                    if status == 429 or wait is not None:
+                        delay = max(0.5, wait if wait is not None else 1.0)
+                        self._retry_at = max(self._retry_at, time.monotonic() + delay)
+                    if retry or self._retry_at - time.monotonic() > 2:
+                        raise
+                except (httpx.ConnectTimeout, httpx.ReadTimeout, httpx.ConnectError):
+                    if retry:
+                        raise
+                retry = True
+                await asyncio.sleep(0.5)
 
 
 class DeepLBackend:
@@ -228,7 +263,7 @@ class WorkTranslator:
             if field_name in (work.field_locks or []):
                 continue
             provider = str(sources.get(field_name, ""))
-            if provider in {"local-manual", "local-path"} or provider.startswith("translation:"):
+            if provider in {"manual", "local-manual", "local-path"} or provider.startswith("translation:"):
                 continue
             source = _field_source_text(work, field_name)
             if source and needs_translation(source, work.family):
@@ -267,7 +302,7 @@ class WorkTranslator:
                 work_id=work.id, status="skipped", source=source, field_name=field_name, detail="field locked"
             )
         sources = work.field_sources or {}
-        if sources.get(field_name) in {"local-manual", "local-path"}:
+        if sources.get(field_name) in {"manual", "local-manual", "local-path"}:
             return TranslationResult(
                 work_id=work.id,
                 status="skipped",
@@ -316,7 +351,13 @@ class WorkTranslator:
             repository.commit()
             try:
                 translated = await backend.translate(source, target_language=self._target_language)
-            except (httpx.HTTPError, ValueError, json.JSONDecodeError) as exc:
+            except _TranslationCooldown:
+                errors.append(f"{backend.name}:cooldown")
+                continue
+            except httpx.HTTPStatusError as exc:
+                errors.append(f"{backend.name}:HTTP {exc.response.status_code}")
+                continue
+            except (httpx.HTTPError, ValueError) as exc:
                 errors.append(f"{backend.name}:{type(exc).__name__}")
                 continue
             if not translated or translated.casefold() == source.casefold():
@@ -333,7 +374,7 @@ class WorkTranslator:
                 )
             if (
                 field_name in (work.field_locks or [])
-                or (work.field_sources or {}).get(field_name) in {"local-manual", "local-path"}
+                or (work.field_sources or {}).get(field_name) != sources.get(field_name)
                 or _field_source_text(work, field_name) != source
             ):
                 return TranslationResult(
