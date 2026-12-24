@@ -52,6 +52,7 @@ from .services.discover import DiscoverList
 from .skill_operations import (
     CatalogHealthInput,
     ClassificationFill,
+    CoverQuery,
     DiscardPlaceholderInput,
     FailedResult,
     FillInput,
@@ -645,6 +646,10 @@ CAPABILITIES: tuple[Capability, ...] = (
         MagnetSubmitInput,
         "POST",
         "/api/intake/v1/offline/magnet",
+    ),
+    Capability(
+        "intake.cover_candidates", "分页列出已导出且缺封面的非 JAV OpenList 作品。",
+        "read", CoverQuery, "POST", "/api/operator/v1/cover-candidates",
     ),
     Capability(
         "intake.receipts", "按完整哈希批量回查入库结果,核实 STRM 文件,不提交下载。",

@@ -128,3 +128,20 @@
 已有作品的明确下载链接用 `intake.link.submit {"work_id":"REPLACE_WORK_ID","url":"REPLACE_DOWNLOAD_URL"}`。
 直连 115 的 skill 链路不支持 ed2k，会明确拒绝；OpenList 仅转交给其实际支持的下载后端，
 结果仍需核对。不能把 ed2k 建档成功、链接保存成功或 OpenList 接收当成 115 下载成功。
+
+## 从 OpenList MP4 补缺失封面
+
+在 MDC 所在 Linux 主机使用同版本的 `python -m shadow_mdc.cover_worker`，传入
+`--config <本机回环技能配置> --data-dir <MDC数据目录> --screen <本机筛查依赖目录> --limit 3`。
+默认只预览，显式加 `--apply` 才会读取视频并调用 `works.fill_cover`。每次 1 至 3 部，执行后退出。
+需要本机 FFmpeg、FFprobe、可用的 /proc 和支持稀疏文件的临时目录。
+筛查目录用独立的 `pip install --target <目录> nudenet==3.4.2 onnxruntime==1.23.2 numpy==2.2.6 opencv-python-headless==4.12.0.88`
+准备，仅允许运行用户写入。检测在本机完成，无需向外部服务发送画面。
+
+- `intake.cover_candidates` 按任务 ID 分页。只处理已完成且唯一匹配的非 JAV，跳过番号、日区、身份不明、人工锁、已有封面、多视频目录及来源不符的 STRM。
+- 每部只沿用 OpenList 播放链接。索引和片段最多各读一次，总计不超过 2 MiB。只支持索引在文件头且能在预算内解码的 MP4。
+  在时长 20% 附近找最近关键帧，用连续 24 帧选代表图。曝光、对比度或本地画面筛查未通过即跳过。模型可能误判。
+- 单进程串行，分段和作品之间分别至少 30 秒。OpenList 302 是首次读取的一部分。最近 24 小时最多尝试 12 部。
+  离线队列活动时暂停。异常响应、超时或不确定写入会结束整批，保留至少 24 小时冷却，不自动重试。
+- `pan/frame-covers.json` 保存按磁力哈希去重的尝试和结果，已尝试的作品不会自动再次请求。写入前重新核验原任务和封面，
+  写入后回读作品，来源为 `openlist-frame`。只补 MDC 海报和列表缩略图，不改网盘文件，不触发全库同步。

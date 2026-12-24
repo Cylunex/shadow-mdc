@@ -944,3 +944,57 @@ def test_lookup_rejects_code_conflict_with_existing_provider_owner(
     }).json()
     assert not result["ok"]
     assert call(client, "works.detail", {"work_id": first["work_id"]})["title"] == "Fixture title"
+
+
+def test_frame_cover_scope_lock_and_provenance(client: TestClient, tmp_path: Path) -> None:
+    item = call(
+        client,
+        "intake.magnet.submit",
+        {
+            "magnet": f"magnet:?xt=urn:btih:{'D' * 40}&dn=Sample+clip",
+        },
+    )
+    assert call(client, "intake.cover_candidates", {})["items"] == []
+    with app.state.runtime.database.session() as session:
+        repo = Repository(session)
+        task = repo.get_pan_offline_task(str(item["job_id"]))
+        assert task is not None
+        task.status = "done"
+        task.backend = "openlist"
+        task.remote_name = "Clip.mp4"
+        task.remote_path = "/media/Clip.mp4"
+        task.strm_path = str(tmp_path / "clip.strm")
+        Path(task.strm_path).write_text("https://example.com/d/media/Clip.mp4")
+    result = call(client, "intake.cover_candidates", {})
+    assert isinstance(result["items"], list) and len(result["items"]) == 1
+    raw = BytesIO()
+    Image.new("RGB", (640, 360), "green").save(raw, "PNG")
+    args = {
+        "work_id": item["work_id"],
+        "task_id": item["job_id"],
+        "source": "openlist-frame",
+        "info_hash": "D" * 40,
+        "image_base64": base64.b64encode(raw.getvalue()).decode(),
+    }
+    for family, category, tags, locks in [
+        ("jav", "Other", ["non-jav-magnet"], []),
+        ("western", "Japan", [], []),
+        ("unknown", "Other", [], []),
+        ("western", "Europe", [], ["artwork"]),
+        ("western", "Europe", [], []),
+    ]:
+        with app.state.runtime.database.session() as session:
+            work = Repository(session).get_work(str(item["work_id"]))
+            assert work
+            work.family = family
+            work.category = category
+            work.tags = tags
+            work.field_locks = locks
+        good = family == "western" and category == "Europe" and not locks
+        assert bool(call(client, "intake.cover_candidates", {})["items"]) == good
+        assert call(client, "works.fill_cover", args)["outcome"] == ("filled" if good else "skipped")
+    assert call(client, "intake.cover_candidates", {})["items"] == []
+    assert call(client, "works.fill_cover", args)["outcome"] == "skipped"
+    detail = call(client, "works.detail", {"work_id": item["work_id"]})
+    assert isinstance(detail["field_sources"], dict)
+    assert detail["field_sources"]["artwork"] == "openlist-frame"

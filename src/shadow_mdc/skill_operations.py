@@ -145,7 +145,20 @@ class Receipt(BaseModel):
     needs_cover: bool = False
 
 
+class CoverQuery(OperationInput):
+    after: str = Field(default="", max_length=100)
+    task_id: str | None = Field(default=None, max_length=100)
+
+
+class CoverCandidate(WorkTarget):
+    task_id: str
+    info_hash: Digest
+    remote_path: str
+    strm_path: str
+
+
 class ForwardedCover(WorkTarget):
+    source: Literal["qq-forward", "openlist-frame"] = "qq-forward"
     task_id: str = Field(min_length=1, max_length=240)
     info_hash: Digest
     image_base64: str = Field(min_length=4, max_length=8 * 1024 * 1024)
@@ -156,6 +169,20 @@ def _needs_cover(work: Work) -> bool:
         not work.primary_code and work.family != ContentFamily.JAV and work.category != MediaCategory.JAPAN
         and not work.has_cover and not work.artwork_locked
     )
+
+
+def _frame_candidate(task: PanOfflineTask, work: Work) -> bool:
+    if not _needs_cover(work) or task.backend != "openlist" or task.error or not task.remote_path:
+        return False
+    if not task.strm_path or task.status != "done":
+        return False
+    if (task.recovery_json or {}).get("existing_result_pending"):
+        return False
+    if work.family == ContentFamily.UNKNOWN and MAGNET_INGEST_TAGS[1] not in (work.tags or []):
+        return False
+    return not any(parse_catalog_code(name)[1] == ContentFamily.JAV for name in (
+        work.title, task.remote_name or "", Path(task.strm_path).stem,
+    ))
 
 
 def _cover_jpeg(encoded: str, limit: int) -> bytes:
@@ -378,6 +405,26 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 ))
             return result
 
+    @router.post("/cover-candidates")
+    def cover_candidates(payload: CoverQuery, request: Request) -> dict[str, object]:
+        with runtime(request).database.session() as session:
+            stmt = select(PanOfflineTask, Work).join(Work, Work.id == PanOfflineTask.work_id).where(
+                PanOfflineTask.id > payload.after, PanOfflineTask.status == "done",
+                PanOfflineTask.backend == "openlist", PanOfflineTask.strm_path.is_not(None),
+                Work.primary_code.is_(None), Work.family != ContentFamily.JAV,
+                Work.category != MediaCategory.JAPAN, ~Work.has_cover,
+            )
+            if payload.task_id:
+                stmt = stmt.where(PanOfflineTask.id == payload.task_id)
+            page = session.execute(stmt.order_by(PanOfflineTask.id).limit(101)).all()
+            candidates = [
+                CoverCandidate(work_id=w.id, task_id=t.id, info_hash=t.info_hash,
+                               remote_path=t.remote_path, strm_path=t.strm_path)
+                for t, w in page[:100] if t.strm_path and t.remote_path and len(t.info_hash) == 40
+                and all(ch in "0123456789abcdefABCDEF" for ch in t.info_hash) and _frame_candidate(t, w)
+            ]
+            return {"items": candidates, "next": page[99][0].id if len(page) > 100 else None}
+
     @router.post("/forwarded-cover")
     def forwarded_cover(payload: ForwardedCover, request: Request) -> dict[str, str]:
         """Recheck identity and locks inside the write transaction. Never fetch a URL."""
@@ -394,6 +441,8 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             work = session.get(Work, payload.work_id)
             if not work or tasks[0].status not in {"running", "done", "completed"} or not _needs_cover(work):
                 return {"outcome": "skipped"}
+            if payload.source == "openlist-frame" and not _frame_candidate(tasks[0], work):
+                return {"outcome": "skipped"}
             root = state.settings.data_dir / "artwork"
             folder = root / work.id
             if folder.is_symlink() or folder.resolve().parent != root.resolve():
@@ -406,7 +455,7 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 stream.write(image)
                 stream.close()
                 work.artwork = [{"kind": "poster", "local_path": str(path)}, *(work.artwork or [])]
-                work.field_sources = {**(work.field_sources or {}), "artwork": "qq-forward"}
+                work.field_sources = {**(work.field_sources or {}), "artwork": payload.source}
                 session.flush()
                 try:
                     atomicfile.publish_new(Path(stream.name), path)
