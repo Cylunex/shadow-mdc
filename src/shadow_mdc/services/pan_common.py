@@ -319,3 +319,4 @@ class VideoListing(list[RemoteVideo]):
     """An otherwise usable walk that can carry a partial-directory flag."""
 
     complete = True
+    archive_result: str | None = None

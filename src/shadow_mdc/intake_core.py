@@ -44,6 +44,7 @@ from .media.magnets import (
 )
 from .media.parts import find_subtitles
 from .providers.base import ProviderRegistry, ProviderSelection, SearchBatch, normalize_provider_selection
+from .services.archive_result import archive_count, archive_stage
 from .services.discover import DiscoverService
 from .services.offline_recovery import project_offline
 from .services.openlist import magnet_display_name
@@ -133,6 +134,7 @@ class JobOut(BaseModel):
     code: str | None = None
     status: str
     stage: str
+    archive_count: int | None = None
     progress: float = 0.0
     download_state: str | None = None
     info_hash: str | None = None
@@ -627,6 +629,9 @@ def offline_stage(task: PanOfflineTask) -> str:
         return "downloading"
     if task.error and not task.strm_path and "no matching result" in task.error:
         return "result_missing"
+    if (task.status in {"done", "completed"} and not task.strm_path
+            and (archive := archive_stage(task.error or (task.recovery_json or {}).get("archive_result")))):
+        return archive
     if task.error and task.status in {"done", "completed"}:
         return "export_failed"
     if task.status in {"done", "completed"}:
@@ -649,6 +654,8 @@ def job_out(task: PanOfflineTask, work: Work | None) -> JobOut:
         code=work.primary_code if work is not None else None,
         status="failed" if stage == "result_missing" else task.status,
         stage=stage,
+        archive_count=archive_count((task.recovery_json or {}).get("archive_result"))
+        if stage.startswith("archive_") else None,
         progress=float(task.progress or 0.0),
         download_state="result_missing" if stage == "result_missing" else projection.download_state or None,
         info_hash=task.info_hash or None,
