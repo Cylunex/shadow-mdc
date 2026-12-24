@@ -223,3 +223,25 @@ it("isolates failing search filter sources and rejects corrupt browse cursors", 
   expect(filters.map(f => f.label)).toEqual(["站点", "正常站 · 年份"]);
   await expect(plugin.home.getSections({ cursor: "{not-json" }, ctx)).rejects.toMatchObject({ code: "NOT_FOUND" });
 });
+
+it("caches site directory briefly and clears caches on logout", async () => {
+  const { login, plugin, fetch } = host();
+  await login();
+  let siteCalls = 0;
+  fetch.mockImplementation(async ({ url }) => {
+    const path = new URL(url).pathname.split("/").at(-1);
+    if (path === "sites") {
+      siteCalls += 1;
+      return response({ sites: [{ id: "hpp:a", kind: "hpp", name: "A", capabilities: ["feed", "search"] }] });
+    }
+    if (path === "session") return response({ token: limited, ttlSec: 86400 });
+    throw new Error(path);
+  });
+  await plugin.catalog.getCategories({}, ctx);
+  await plugin.search.getFilters({}, ctx);
+  expect(siteCalls).toBe(1);
+  await plugin.auth.logout({}, ctx);
+  await login();
+  await plugin.catalog.getCategories({}, ctx);
+  expect(siteCalls).toBe(2);
+});

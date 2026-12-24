@@ -1,19 +1,23 @@
 """One feed for tube sources, HPP modules and verified TVBox catalogs."""
 
 import asyncio
+import json
 import logging
+import os
 import random
 import secrets
 from collections import OrderedDict
 from dataclasses import dataclass
 from hashlib import sha256
-from time import monotonic
+from pathlib import Path
+from time import monotonic, time
 from typing import Annotated, Literal
 
 import httpx
 from pydantic import BaseModel, Field, model_validator
 
 from ...config import Settings
+from ...media import atomicfile
 from ..tvbox import Card as TvCard
 from ..tvbox import TvBoxService
 from ..tvbox_http import TvBoxError
@@ -145,14 +149,71 @@ class SwipeHub:
         self.pages: OrderedDict[str, Continuation] = OrderedDict()
         self._slots = asyncio.Semaphore(12)
         self._browsing: OrderedDict[str, tuple[str, str, float]] = OrderedDict()
-        self._sessions: OrderedDict[bytes, tuple[float, bool]] = OrderedDict()
+        self._sessions_path: Path = settings.data_dir / "swipe-sessions.json"
+        self._sessions: OrderedDict[bytes, tuple[float, float, bool]] = OrderedDict()
+        self._load_sessions()
+
+    def _load_sessions(self) -> None:
+        try:
+            if not self._sessions_path.is_file() or self._sessions_path.is_symlink():
+                return
+            payload = json.loads(self._sessions_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(payload, dict):
+            return
+        now = time()
+        mono_now = monotonic()
+        for key_hex, item in payload.items():
+            if not isinstance(key_hex, str) or not isinstance(item, dict):
+                continue
+            expires = item.get("expires_at")
+            library = item.get("library")
+            if (
+                isinstance(expires, (int, float))
+                and isinstance(library, bool)
+                and expires > now
+            ):
+                try:
+                    raw = bytes.fromhex(key_hex)
+                except ValueError:
+                    continue
+                if len(raw) == 32:
+                    remaining = min(float(expires) - now, 86400.0)
+                    self._sessions[raw] = (float(expires), mono_now + remaining, library)
+        while len(self._sessions) > 64:
+            self._sessions.popitem(last=False)
+
+    def _save_sessions(self) -> None:
+        now = time()
+        mono_now = monotonic()
+        for expired in [
+            k for k, (wall, mono, _) in self._sessions.items() if wall <= now or mono <= mono_now
+        ]:
+            self._sessions.pop(expired, None)
+        data = {
+            key.hex(): {"expires_at": wall, "library": allowed}
+            for key, (wall, _, allowed) in self._sessions.items()
+        }
+        try:
+            self._sessions_path.parent.mkdir(parents=True, exist_ok=True)
+            atomicfile.write_bytes(
+                self._sessions_path,
+                json.dumps(data, separators=(",", ":")).encode("utf-8"),
+                fsync=False,
+            )
+            os.chmod(self._sessions_path, 0o600)
+        except OSError:
+            logger.debug("could not persist swipe sessions", exc_info=True)
 
     def login(self, owner: str, *, library: bool = False) -> ClientSession:
         session = ClientSession(token=secrets.token_urlsafe(32), library=library)
         key = self._session_key(owner, "Bearer " + session.token)
-        self._sessions[key] = monotonic() + session.ttlSec, library
-        if len(self._sessions) > 64:
+        self._sessions[key] = time() + session.ttlSec, monotonic() + session.ttlSec, library
+        self._sessions.move_to_end(key)
+        while len(self._sessions) > 64:
             self._sessions.popitem(last=False)
+        self._save_sessions()
         return session
 
     @staticmethod
@@ -160,11 +221,12 @@ class SwipeHub:
         return sha256((owner + "\0" + authorization).encode()).digest()
 
     def authenticated(self, owner: str, authorization: str, *, library: bool = False) -> bool:
-        expiry, allowed = self._sessions.get(self._session_key(owner, authorization), (0, False))
-        return expiry > monotonic() and (not library or allowed)
+        wall, mono, allowed = self._sessions.get(self._session_key(owner, authorization), (0.0, 0.0, False))
+        return wall > time() and mono > monotonic() and (not library or allowed)
 
     def logout(self, owner: str, authorization: str) -> None:
-        self._sessions.pop(self._session_key(owner, authorization), None)
+        if self._sessions.pop(self._session_key(owner, authorization), None) is not None:
+            self._save_sessions()
 
     async def directory(self, client: httpx.AsyncClient, tvbox: TvBoxService) -> Sources:
         async def legacy() -> tuple[list[Site], int]:

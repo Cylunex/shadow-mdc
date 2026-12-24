@@ -10,13 +10,14 @@ from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
-from time import time
+from time import monotonic, time
 from typing import Literal
 
 import httpx
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from ...config import Settings
+from ..pan_common import SingleFlight
 from ..playback import type_name_banned
 from ..tvbox_http import TvBoxError
 from ..tvbox_stream import HLS, BrowserStreams
@@ -143,20 +144,32 @@ def _digest(*parts: str) -> str:
 _PROXY_SITES = TypeAdapter(frozenset[PluginId])
 
 
-def _registrations(settings: Settings) -> tuple[list[Registration], int]:
-    path = settings.playback_sites_path or settings.data_dir / "playback-sites.local.json"
+_DESCRIBE_FAILURE_TTL = 60.0
+_FACET_CACHE_TTL = 300.0
+
+
+@lru_cache(maxsize=8)
+def _load_registrations(
+    path_str: str,
+    mtime_ns: int,
+    ctime_ns: int,
+    size: int,
+    ino: int,
+    proxy_url: str | None,
+) -> tuple[tuple[Registration, ...], int]:
+    del mtime_ns, ctime_ns, size, ino
     try:
-        content = json.loads(path.read_text(encoding="utf-8-sig"))
+        content = json.loads(Path(path_str).read_text(encoding="utf-8-sig"))
         if not isinstance(content, dict):
-            return [], 1
+            return (), 1
         entries = content.get("swipe_plugins", [])
         proxy_sites = _PROXY_SITES.validate_python(content.get("swipe_proxy_sites", []))
     except FileNotFoundError:
-        return [], 0
+        return (), 0
     except (ValueError, OSError, RecursionError):
-        return [], 1
+        return (), 1
     if not isinstance(entries, list):
-        return [], 1
+        return (), 1
     entries_by_id: dict[str, Registration] = {}
     invalid: set[str] = set()
     failed = max(0, len(entries) - 100)
@@ -164,7 +177,7 @@ def _registrations(settings: Settings) -> tuple[list[Registration], int]:
         try:
             config = Registration.model_validate(raw)
             if config.id in proxy_sites:
-                config = config.routed(settings.proxy_url)
+                config = config.routed(proxy_url)
             if config.endpoint:
                 config.address(config.endpoint)
             for url in config.read_post_urls:
@@ -176,7 +189,24 @@ def _registrations(settings: Settings) -> tuple[list[Registration], int]:
         if config.id in entries_by_id:
             invalid.add(config.id)
         entries_by_id[config.id] = config
-    return [v for k, v in entries_by_id.items() if v.enabled and k not in invalid], failed + len(invalid)
+    return (
+        tuple(v for k, v in entries_by_id.items() if v.enabled and k not in invalid),
+        failed + len(invalid),
+    )
+
+
+def _registrations(settings: Settings) -> tuple[list[Registration], int]:
+    path = settings.playback_sites_path or settings.data_dir / "playback-sites.local.json"
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return [], 0
+    except OSError:
+        return [], 1
+    items, failed = _load_registrations(
+        str(path), stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino, settings.proxy_url
+    )
+    return list(items), failed
 
 
 def _module(settings: Settings, config: Registration) -> Module:
@@ -213,7 +243,11 @@ class PluginCatalog:
         self.streams = BrowserStreams()
         self._slots = asyncio.Semaphore(4)
         self._images = asyncio.Semaphore(6)
-        self._descriptions: dict[str, Site | None] = {}
+        self._descriptions: OrderedDict[str, tuple[Site | None, float]] = OrderedDict()
+        self._categories_cache: OrderedDict[str, tuple[float, list[Category]]] = OrderedDict()
+        self._filters_cache: OrderedDict[tuple[str, str | None], tuple[float, Facets]] = OrderedDict()
+        self._categories_flight: SingleFlight[list[Category]] = SingleFlight()
+        self._filters_flight: SingleFlight[Facets] = SingleFlight()
         self._tickets: OrderedDict[str, Ticket] = OrderedDict()
         self._pictures: OrderedDict[str, tuple[str, Fetch]] = OrderedDict()
 
@@ -224,19 +258,24 @@ class PluginCatalog:
             try:
                 async with self._slots:
                     module = await asyncio.to_thread(_module, self.settings, config)
-                    if module.revision in self._descriptions:
-                        return self._descriptions[module.revision]
-                    # Cache failures by file and configuration revision too. A broken
-                    # plugin must not start another process on every pagination.
+                    now = monotonic()
+                    cached = self._descriptions.get(module.revision)
+                    if cached is not None and cached[1] > now:
+                        self._descriptions.move_to_end(module.revision)
+                        return cached[0]
+                    # Cache failures briefly so a broken plugin does not fork on every
+                    # pagination, while transient timeouts recover automatically.
                     try:
                         site = Site.model_validate(await invoke(module, "describe"))
                     except (ValueError, TimeoutError):
                         site = None
                     if site and site.id != config.id:
                         site = None
-                    if len(self._descriptions) >= 128:
-                        self._descriptions.clear()
-                    self._descriptions[module.revision] = site
+                    deadline = float("inf") if site is not None else monotonic() + _DESCRIBE_FAILURE_TTL
+                    self._descriptions[module.revision] = (site, deadline)
+                    self._descriptions.move_to_end(module.revision)
+                    while len(self._descriptions) > 128:
+                        self._descriptions.popitem(last=False)
                     return site
             except (OSError, ValueError, LookupError, TimeoutError):
                 return None
@@ -269,29 +308,60 @@ class PluginCatalog:
 
     async def categories(self, site_id: str) -> list[Category]:
         module = await asyncio.to_thread(self._get, site_id)
-        async with self._slots:
-            result = Listing.model_validate(await invoke(module, "categories"))
-        categories: list[Category] = []
-        for raw in result.items[:200]:
-            with suppress(ValidationError):
-                category = Category.model_validate(raw)
-                if not type_name_banned(category.label):
-                    categories.append(
-                        category.model_copy(
-                            update={
-                                "children": [c for c in category.children if not type_name_banned(c.label)]
-                            }
+        now = monotonic()
+        cached = self._categories_cache.get(module.revision)
+        if cached is not None and cached[0] > now:
+            self._categories_cache.move_to_end(module.revision)
+            return list(cached[1])
+
+        async def load() -> list[Category]:
+            async with self._slots:
+                result = Listing.model_validate(await invoke(module, "categories"))
+            categories: list[Category] = []
+            for raw in result.items[:200]:
+                with suppress(ValidationError):
+                    category = Category.model_validate(raw)
+                    if not type_name_banned(category.label):
+                        categories.append(
+                            category.model_copy(
+                                update={
+                                    "children": [
+                                        c for c in category.children if not type_name_banned(c.label)
+                                    ]
+                                }
+                            )
                         )
-                    )
-        if result.items and not categories:
-            raise TvBoxError("未找到可用分类")
-        return categories
+            if result.items and not categories:
+                raise TvBoxError("未找到可用分类")
+            self._categories_cache[module.revision] = (monotonic() + _FACET_CACHE_TTL, categories)
+            self._categories_cache.move_to_end(module.revision)
+            while len(self._categories_cache) > 64:
+                self._categories_cache.popitem(last=False)
+            return list(categories)
+
+        return await self._categories_flight.run(module.revision, load)
 
     async def filters(self, site_id: str, category: str | None) -> Facets:
         module = await asyncio.to_thread(self._get, site_id)
-        async with self._slots:
-            result = await invoke(module, "filters", PageParams(categoryId=category))
-        return Facets.model_validate(result)
+        key = (module.revision, category)
+        now = monotonic()
+        cached = self._filters_cache.get(key)
+        if cached is not None and cached[0] > now:
+            self._filters_cache.move_to_end(key)
+            return cached[1]
+
+        async def load() -> Facets:
+            async with self._slots:
+                result = await invoke(module, "filters", PageParams(categoryId=category))
+            facets = Facets.model_validate(result)
+            self._filters_cache[key] = (monotonic() + _FACET_CACHE_TTL, facets)
+            self._filters_cache.move_to_end(key)
+            while len(self._filters_cache) > 128:
+                self._filters_cache.popitem(last=False)
+            return facets
+
+        flight_key = f"{module.revision}\0{category or ''}"
+        return await self._filters_flight.run(flight_key, load)
 
     async def suggest(self, site_id: str, query: str) -> list[str]:
         module = await asyncio.to_thread(self._get, site_id)

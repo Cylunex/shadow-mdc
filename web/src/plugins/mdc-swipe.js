@@ -14,6 +14,8 @@ export default function (hg) {
     b => b.toString(16).padStart(2, "0")).join("");
   const profile = account => ({ id: hash(account.base), name: "MDC 刷流" });
   const headers = account => ({ Authorization: "Bearer " + account.token });
+  let siteCache = null;
+  const routeCache = new Map();
 
   async function current() {
     const account = await hg.storage.get("account");
@@ -61,6 +63,8 @@ export default function (hg) {
       if (library && !session?.library) fail("UNAVAILABLE", "请升级 MDC 后再开启片库混刷");
       if (!/^[a-zA-Z0-9_-]{43}$/.test(session?.token) || !Number.isInteger(session.ttlSec) || session.ttlSec < 1) invalid();
       const account = { base, library, seed: Math.floor(Math.random() * 1000000), token: session.token, scope: hg.crypto.randomUUID() };
+      siteCache = null;
+      routeCache.clear();
       await hg.storage.set("account", account, { ttlSec: Math.min(86400, session.ttlSec) });
       return { status: "ok", user: profile(account) };
     },
@@ -70,6 +74,8 @@ export default function (hg) {
     },
     async logout(_, ctx) {
       const account = await hg.storage.get("account");
+      siteCache = null;
+      routeCache.clear();
       await hg.storage.clear();
       if (account) await request(account, "session", ctx, undefined, "DELETE").catch(() => {});
     },
@@ -101,37 +107,49 @@ export default function (hg) {
   async function items(account, rows, article = false) {
     if (!Array.isArray(rows)) invalid();
     const result = [];
+    const writes = [];
     for (const row of rows) {
       if (!row?.id || !row.title || !row.ticket || !row.site) continue;
       const id = article ? hash(account.base, "article", row.site, row.id) : hash(account.base, row.site, row.id);
       const item = info(account, row);
       const card = { site: row.site, ticket: row.ticket, title: item.title };
-      await hg.storage.set(account.scope + ":" + id, card, { ttlSec: 3600 });
+      writes.push(hg.storage.set(account.scope + ":" + id, card, { ttlSec: 3600 }));
       if (article) {
         result.push({ id, title: item.title, tags: item.tags, summary: item.description || "",
           ...(item.cover ? { cover: item.cover } : {}), ...(item.author ? { author: item.author } : {}),
           ...(item.publishedAt ? { publishedAt: item.publishedAt } : {}) });
       } else result.push({ id, ...item, entryEpisodeId: "start" });
     }
+    if (writes.length) await Promise.all(writes);
     if (rows.length && !result.length) invalid();
     return result;
   }
 
   async function sites(account, ctx) {
+    if (siteCache && siteCache.scope === account.scope && siteCache.expires > Date.now()) {
+      return siteCache.items;
+    }
     const data = await request(account, "sites", ctx);
     if (!Array.isArray(data?.sites)) invalid();
+    siteCache = { scope: account.scope, items: data.sites, expires: Date.now() + 30000 };
     return data.sites;
   }
 
   async function route(account, params, key) {
     const id = hash(account.base, key, params.site, params.category || params.section);
-    await hg.storage.set(account.scope + ":route:" + id, params, { ttlSec: 86400 });
+    const cacheKey = account.scope + ":route:" + id;
+    if (!routeCache.has(cacheKey)) {
+      if (routeCache.size >= 512) routeCache.clear();
+      routeCache.set(cacheKey, params);
+      await hg.storage.set(cacheKey, params, { ttlSec: 86400 });
+    }
     return id;
   }
 
   async function target(account, id) {
     if (/^(tube|tvbox|hpp):/.test(id)) return { site: id };
-    return await hg.storage.get(account.scope + ":route:" + id) || expired();
+    const cacheKey = account.scope + ":route:" + id;
+    return routeCache.get(cacheKey) || await hg.storage.get(cacheKey) || expired();
   }
 
   async function list({ categoryId, sectionId, cursor, limit, query, filters = {}, sort }, ctx) {

@@ -16,6 +16,7 @@ from urllib.parse import urlencode
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationInfo, field_validator
 
+from ..pan_common import SingleFlight
 from ..tvbox_http import TvBoxError, http_url, open_remote
 from ..tvbox_proxy import connect_proxy
 
@@ -100,6 +101,7 @@ class Module:
     revision: str
     cache: dict[str, tuple[float, object]] = field(default_factory=dict, compare=False, repr=False)
     responses: dict[bytes, tuple[float, bytes]] = field(default_factory=dict, compare=False, repr=False)
+    inflight: SingleFlight[bytes] = field(default_factory=SingleFlight, compare=False, repr=False)
 
 
 class Selection(BaseModel):
@@ -310,20 +312,27 @@ async def _request(module: Module, request: Fetch, refresh: bool) -> bytes:
         cache[key] = cache.pop(key)
         return hit[1]
     cache.pop(key, None)
-    reply = await _fetch(module.config, request)
-    if len(reply) <= 512 * 1024:
-        envelope = json.loads(reply)
-        if envelope.get("status") == 200:
-            envelope["fromCache"] = True
-            cached = json.dumps(envelope, ensure_ascii=False, allow_nan=False).encode()
-            now = monotonic()
-            for expired in [k for k, (deadline, _) in cache.items() if deadline <= now]:
-                cache.pop(expired, None)
-            size = sum(len(value) for _, value in cache.values())
-            while cache and (len(cache) >= 32 or size + len(cached) > 2 * 1024 * 1024):
-                size -= len(cache.pop(next(iter(cache)))[1])
-            cache[key] = (now + min(request.cache.ttlSec, 60), cached)
-    return reply
+    ttl = min(request.cache.ttlSec, 60)
+
+    async def load() -> bytes:
+        reply = await _fetch(module.config, request)
+        if len(reply) <= 512 * 1024:
+            envelope = json.loads(reply)
+            if envelope.get("status") == 200:
+                envelope["fromCache"] = True
+                cached = json.dumps(envelope, ensure_ascii=False, allow_nan=False).encode()
+                now_inner = monotonic()
+                for expired in [k for k, (deadline, _) in cache.items() if deadline <= now_inner]:
+                    cache.pop(expired, None)
+                size = sum(len(value) for _, value in cache.values())
+                while cache and (len(cache) >= 32 or size + len(cached) > 2 * 1024 * 1024):
+                    size -= len(cache.pop(next(iter(cache)))[1])
+                cache[key] = (now_inner + ttl, cached)
+        return reply
+
+    if refresh:
+        return await load()
+    return await module.inflight.run(key.hex(), load)
 
 
 def _store(module: Module, writes: list[CacheWrite]) -> None:

@@ -863,3 +863,76 @@ def test_only_matching_station_identity_can_join_and_unlink_prevents_rematching(
     req = {"site": item["site"], "ticket": item["ticket"], "workId": "work", "unlink": True}
     assert mdc.post(BASE + "/queue/link", json=req).status_code == 200
     assert len(mdc.post(BASE + "/queue/page", json={}).json()["items"]) == 3
+
+
+def test_swipe_session_persists_across_hub_restart(tmp_path: Path) -> None:
+    from shadow_mdc.config import Settings
+    from shadow_mdc.services.swipe.feed import SwipeHub
+
+    settings = Settings(data_dir=tmp_path)
+    hub = SwipeHub(settings)
+    session = hub.login("owner-token", library=True)
+    auth = "Bearer " + session.token
+    assert hub.authenticated("owner-token", auth, library=True)
+    session_file = tmp_path / "swipe-sessions.json"
+    assert session_file.is_file() and session_file.stat().st_mode & 0o077 == 0
+    assert session.token not in session_file.read_text(encoding="utf-8")
+
+    restarted = SwipeHub(settings)
+    assert restarted.authenticated("owner-token", auth, library=True)
+    assert not restarted.authenticated("rotated-token", auth, library=True)
+    restarted.logout("owner-token", auth)
+    assert not SwipeHub(settings).authenticated("owner-token", auth, library=True)
+
+
+@pytest.mark.asyncio
+async def test_catalog_caches_facets_and_recovers_transient_describe_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from shadow_mdc.config import Settings
+    from shadow_mdc.services.swipe import catalog
+
+    install(tmp_path, **{"sample.cms": EXAMPLE.read_text()})
+    settings = Settings(
+        data_dir=tmp_path,
+        playback_sites_path=tmp_path / "playback-sites.local.json",
+    )
+    store = catalog.PluginCatalog(settings)
+    calls: list[str] = []
+    fail_describe = True
+
+    async def fake_invoke(module: host.Module, action: host.Action, params: object = None) -> object:
+        calls.append(action)
+        if action == "describe":
+            if fail_describe:
+                raise TimeoutError("transient")
+            return {"id": "sample.cms", "name": "Sample", "version": "1.0", "capabilities": ["catalog"]}
+        if action == "categories":
+            return {"items": [{"id": "1", "label": "一"}]}
+        if action == "filters":
+            return {"filters": [], "sorts": []}
+        raise AssertionError(action)
+
+    monkeypatch.setattr(catalog, "invoke", fake_invoke)
+    first = await store.directory()
+    assert first.sites == [] and first.unavailable == 1
+    assert calls == ["describe"]
+    # Cached briefly during cooldown
+    assert (await store.directory()).sites == []
+    assert calls == ["describe"]
+    # Recovers once transient failure TTL expires
+    from time import monotonic as now_monotonic
+
+    fail_describe = False
+    clock = now_monotonic() + catalog._DESCRIBE_FAILURE_TTL + 1
+    monkeypatch.setattr(catalog, "monotonic", lambda: clock)
+    recovered = await store.directory()
+    assert len(recovered.sites) == 1 and recovered.unavailable == 0
+    assert calls == ["describe", "describe"]
+
+    # Categories and filters are cached per module revision
+    assert (await store.categories("sample.cms"))[0].id == "1"
+    assert (await store.categories("sample.cms"))[0].id == "1"
+    await store.filters("sample.cms", "1")
+    await store.filters("sample.cms", "1")
+    assert calls.count("categories") == 1 and calls.count("filters") == 1
