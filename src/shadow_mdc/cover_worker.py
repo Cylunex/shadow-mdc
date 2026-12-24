@@ -21,7 +21,7 @@ from PIL import Image, ImageStat
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from .media.frame_screen import approved, prepare
-from .media.keyframe import MIN_INTERVAL, Selected, Skip, Stop, Transfer, capture
+from .media.keyframe import HEAD, MIN_INTERVAL, PREFIX, Selected, Skip, Stop, Transfer, capture
 from .services.openlist import path_within
 from .services.pan import PanSettings
 from .skill_cli import _http_call, _read_config
@@ -48,10 +48,18 @@ class Entry(BaseModel):
     frame: int | None = None
     luma: float | None = None
     elapsed: float = 0
+    version: int = 1
+    header_bytes: int = 0
+    index_mode: str = ""
+    extra_index: int = 0
+    gaps: list[float] = []
+    width: int | None = None
+    height: int | None = None
 
 
 class Journal(BaseModel):
     entries: dict[str, Entry] = {}
+    history: list[Entry] = []
     resume_at: float = 0
 
     def save(self, path: Path) -> None:
@@ -62,14 +70,28 @@ class Journal(BaseModel):
             out.close()
             os.replace(out.name, path)
 
-    def reserve(self, item: CoverCandidate, path: Path) -> Entry:
+    def retryable(self, item: CoverCandidate) -> bool:
+        previous = self.entries.get(digest(item))
+        return bool(
+            previous
+            and previous.work_id == item.work_id
+            and previous.version == 1
+            and previous.status in {"over_budget", "index_not_in_head"}
+        )
+
+    def reserve(self, item: CoverCandidate, path: Path, *, retry: bool = False) -> Entry:
         now = time.time()
-        if now < self.resume_at or sum(e.started > now - DAY for e in self.entries.values()) >= DAILY_LIMIT:
+        recent = sum(e.started > now - DAY for e in (*self.entries.values(), *self.history))
+        if now < self.resume_at or recent >= DAILY_LIMIT:
             raise Stop("cooldown_or_quota")
         key = digest(item)
-        if key in self.entries:
+        if retry:
+            if not self.retryable(item):
+                raise Skip("not_retryable")
+            self.history.append(self.entries[key])
+        elif key in self.entries:
             raise Skip("already_attempted")
-        self.entries[key] = e = Entry(work_id=item.work_id, started=now)
+        self.entries[key] = e = Entry(work_id=item.work_id, started=now, version=2)
         # A crash cannot release the cooldown or make this attempt eligible again.
         self.resume_at = now + DAY
         self.save(path)
@@ -206,7 +228,9 @@ def encode(frame: Selected, screen: Path) -> bytes:
         return out.getvalue()
 
 
-def batch(client: Client, data: Path, screen: Path, limit: int, apply: bool) -> None:
+def batch(
+    client: Client, data: Path, screen: Path, limit: int, apply: bool, retry_ids: frozenset[str] = frozenset()
+) -> None:
     path = data / "pan" / "frame-covers.json"
     cfg = PanSettings.model_validate_json((data / "pan" / "config.json").read_bytes())
     journal = Journal.model_validate_json(path.read_bytes()) if path.exists() else Journal()
@@ -216,9 +240,14 @@ def batch(client: Client, data: Path, screen: Path, limit: int, apply: bool) -> 
 
         prepare(screen)
     attempts = 0
-    seen = {e.work_id for e in journal.entries.values()}
+    seen = {e.work_id for e in journal.entries.values()} - retry_ids
     for item in client.candidates():
-        if item.work_id in seen or digest(item) in journal.entries or not locator(item, cfg, data):
+        if retry_ids:
+            if item.work_id not in retry_ids or not journal.retryable(item):
+                continue
+        elif digest(item) in journal.entries:
+            continue
+        if item.work_id in seen or not locator(item, cfg, data):
             continue
         if not client.ready(item):
             continue
@@ -235,8 +264,11 @@ def batch(client: Client, data: Path, screen: Path, limit: int, apply: bool) -> 
             url = locator(item, cfg, data)
             if not url or not client.ready(item):
                 continue
-            transfer = Transfer(url)
-            entry = journal.reserve(item, path)
+            prior = journal.entries.get(digest(item))
+            # Missing moov in the previous prefix: use only the box headers to locate mdat's end.
+            header = PREFIX if prior and prior.status == "index_not_in_head" else HEAD
+            transfer = Transfer(url, size=prior.source_size if prior else 0, header_bytes=header)
+            entry = journal.reserve(item, path, retry=bool(retry_ids))
             print(json.dumps({"reserved": item.work_id}), flush=True)
             try:
 
@@ -246,6 +278,7 @@ def batch(client: Client, data: Path, screen: Path, limit: int, apply: bool) -> 
                         raise Skip("changed")
 
                 frame = capture(transfer, before_segment)
+                entry.width, entry.height = frame.width, frame.height
                 entry.key_time = frame.key_time
                 entry.selected_time = frame.selected_time
                 entry.frame = frame.frame
@@ -263,6 +296,10 @@ def batch(client: Client, data: Path, screen: Path, limit: int, apply: bool) -> 
             finally:
                 entry.received = transfer.received
                 entry.requests = transfer.requests
+                entry.header_bytes = min(transfer.received, transfer.header_bytes)
+                entry.index_mode = transfer.index_mode
+                entry.extra_index = transfer.extra_index
+                entry.gaps = transfer.gaps
                 entry.source_size = transfer.size
                 entry.elapsed = round(time.time() - entry.started, 3)
                 journal.save(path)
@@ -282,12 +319,24 @@ def main() -> int:
     parser.add_argument("--screen", type=Path, required=True)
     parser.add_argument("--limit", type=int, choices=range(1, 4), default=1)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument(
+        "--retry-work-id", action="append", default=[], help="Retry a named legacy index/budget skip once"
+    )
     args = parser.parse_args()
+    if len(args.retry_work_id) > args.limit or any(not s.strip() for s in args.retry_work_id):
+        parser.error("provide at most --limit nonempty work IDs")
     os.umask(0o077)
     try:
         with (args.data_dir / "pan" / "frame-covers.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            batch(Client(args.config), args.data_dir, args.screen, args.limit, args.apply)
+            batch(
+                Client(args.config),
+                args.data_dir,
+                args.screen,
+                args.limit,
+                args.apply,
+                frozenset(args.retry_work_id),
+            )
         return 0
     except Exception as exc:
         print(
