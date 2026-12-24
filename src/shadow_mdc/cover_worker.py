@@ -20,7 +20,6 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from PIL import Image, ImageStat
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
-from .media.frame_screen import approved, prepare
 from .media.keyframe import HEAD, MIN_INTERVAL, PREFIX, Selected, Skip, Stop, Transfer, capture
 from .services.openlist import path_within
 from .services.pan import PanSettings
@@ -215,10 +214,7 @@ def locator(item: CoverCandidate, cfg: PanSettings, data: Path) -> str | None:
     return text
 
 
-def encode(frame: Selected, screen: Path) -> bytes:
-
-    if not approved(frame, screen):
-        raise Skip("screened_out")
+def encode(frame: Selected) -> bytes:
     image = Image.frombytes("RGB", (frame.width, frame.height), frame.pixels, "raw", "BGR")
     if ImageStat.Stat(image.convert("L")).stddev[0] < 20:
         raise Skip("flat")
@@ -229,16 +225,13 @@ def encode(frame: Selected, screen: Path) -> bytes:
 
 
 def batch(
-    client: Client, data: Path, screen: Path, limit: int, apply: bool, retry_ids: frozenset[str] = frozenset()
+    client: Client, data: Path, limit: int, apply: bool, retry_ids: frozenset[str] = frozenset()
 ) -> None:
     path = data / "pan" / "frame-covers.json"
     cfg = PanSettings.model_validate_json((data / "pan" / "config.json").read_bytes())
     journal = Journal.model_validate_json(path.read_bytes()) if path.exists() else Journal()
-    if apply:
-        if not shutil.which("ffprobe") or not shutil.which("ffmpeg"):
-            raise Stop("missing_decoder")
-
-        prepare(screen)
+    if apply and (not shutil.which("ffprobe") or not shutil.which("ffmpeg")):
+        raise Stop("missing_decoder")
     attempts = 0
     seen = {e.work_id for e in journal.entries.values()} - retry_ids
     for item in client.candidates():
@@ -283,7 +276,7 @@ def batch(
                 entry.selected_time = frame.selected_time
                 entry.frame = frame.frame
                 entry.luma = frame.luma
-                jpeg = encode(frame, screen)
+                jpeg = encode(frame)
                 if locator(item, cfg, data) != url or not client.ready(item):
                     raise Skip("changed")
                 entry.status = client.fill(item, jpeg)
@@ -316,7 +309,6 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--data-dir", type=Path, required=True)
-    parser.add_argument("--screen", type=Path, required=True)
     parser.add_argument("--limit", type=int, choices=range(1, 4), default=1)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument(
@@ -332,7 +324,6 @@ def main() -> int:
             batch(
                 Client(args.config),
                 args.data_dir,
-                args.screen,
                 args.limit,
                 args.apply,
                 frozenset(args.retry_work_id),

@@ -138,18 +138,17 @@ def test_risk_stops_entire_batch(tmp_path: Path) -> None:
     client.candidates.return_value = [item, item.model_copy(update={"work_id": "3", "info_hash": "A" * 40})]
     client.ready.return_value = True
     with (
-        patch("shadow_mdc.cover_worker.prepare"),
         patch("shadow_mdc.cover_worker.shutil.which", return_value="/bin"),
         patch("shadow_mdc.cover_worker.capture", side_effect=Stop("http_429")) as capture,
     ):
-        batch(client, tmp_path, tmp_path, 3, False)
+        batch(client, tmp_path, 3, False)
         capture.assert_not_called()
         with pytest.raises(Stop, match="http_429"):
-            batch(client, tmp_path, tmp_path, 3, True)
+            batch(client, tmp_path, 3, True)
         state = Journal.model_validate_json((pan / "frame-covers.json").read_bytes())
         assert state.resume_at >= state.entries[digest(item)].started + DAY
         with pytest.raises(Stop, match="cooldown"):
-            batch(client, tmp_path, tmp_path, 3, True)
+            batch(client, tmp_path, 3, True)
         capture.assert_called_once()
         client.fill.assert_not_called()
 
@@ -269,5 +268,5 @@ def test_retry_never_substitutes_another_work(tmp_path: Path) -> None:
     (pan / "config.json").write_text(config(tmp_path).model_dump_json())
     client = Mock(spec=Client)
     client.candidates.return_value = [clip(tmp_path)]
-    batch(client, tmp_path, tmp_path, 3, False, frozenset({"other"}))
+    batch(client, tmp_path, 3, False, frozenset({"other"}))
     client.ready.assert_not_called()
