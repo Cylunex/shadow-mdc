@@ -347,3 +347,52 @@ async def test_translation_preserves_unlocked_manual_edit_with_same_original(tmp
             assert not translator.work_needs_translation(work)
             assert (await translator.translate_work(repo, work)).status == "skipped"
             assert work.title == "人工补录"
+
+
+async def test_google_splits_long_encoded_query_at_sentences_and_keeps_paragraphs() -> None:
+    chunks: list[str] = []
+    sentence = "あ" * 540 + "。"
+    source = sentence + "\n" + sentence + sentence + "🌍" * 700
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert len(request.url.query) < 7000
+        chunks.append(request.url.params["q"])
+        return httpx.Response(200, json=[[[f"译文{len(chunks)}"]]])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        backend = GoogleTranslateBackend(client, "https://example.com/translate")
+        translated = await backend.translate(source, target_language="zh-CN")
+    assert "".join(chunks) == source.replace("\n", "")
+    assert chunks[:2] == [sentence, sentence]
+    assert translated.startswith("译文1\n译文2")
+    assert translated.endswith(f"译文{len(chunks)}")
+
+
+async def test_google_failed_chunk_does_not_cache_or_apply_partial_plot(tmp_path: Path) -> None:
+    database = Database(f"sqlite:///{tmp_path / 'long.db'}")
+    database.initialize()
+    cache = TranslationCache(tmp_path / "cache.db")
+    source = "あ" * 2500
+    requests = 0
+
+    def handle(_request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        if requests == 2:
+            return httpx.Response(400)
+        return httpx.Response(200, json=[[["译文"]]])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        translator = GoogleTitleTranslator(
+            client, cache, enabled=True, endpoint="https://example.com/translate", target_language="zh-CN"
+        )
+        with database.session() as session:
+            repo = Repository(session)
+            work = repo.upsert_provider_record(ProviderRecord(
+                provider="fixture", external_id="one", title="标题", plot=source, family=ContentFamily.JAV,
+            ), overwrite=True)
+            result = await translator.translate_work(repo, work)
+            assert result.status == "failed" and result.detail == "google:HTTP 400"
+            assert work.plot == source
+            assert cache.get(source, "zh-CN", "plot") is None
+    assert requests == 2
