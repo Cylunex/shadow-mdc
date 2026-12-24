@@ -290,7 +290,20 @@ python scripts/export_catalog_bundle.py \
 
 增量依据 `data/export-manifest.json` 中的逐项指纹：演员资料哈希、作品字段/海报文件 sha、`actor-images/` 与 `artwork/` 文件 sha。完整导出与增量导出成功后都会刷新该基线（可用 `--no-update-state` 跳过）。旧脚本 `scripts/export_nas_catalog.py` 仍可用，等同于完整导出。
 
-导出目录可直接交给 `scripts/import_catalog_bundle.py` 在另一台机器合并导入。`scripts/sync_catalog_to_nas.sh` 在推送增量包之外，还会把本地 `data/category-covers/` rsync 到 NAS `shared/data/category-covers/`（不加 `--delete`；源端无 manifest/文件时跳过，避免清空 NAS）。
+导出目录可直接交给 `scripts/import_catalog_bundle.py` 在另一台机器合并导入。已有有效导出基线的榜单、热门和 VR 任务，可在源数据目录创建权限为 0600 的 `catalog-sync.local.json`，让 `scripts/sync_catalog_to_nas.sh` 和播种脚本的 `--sync-nas` 改用 HTTP。
+
+```json
+{
+  "catalog_base_url": "https://example.com/mdc",
+  "skill_config": "../skills/mdc-operator/skill.local.json",
+  "target_data_dir": "/REPLACE_TARGET_DATA_DIR"
+}
+```
+
+- 目录地址须为受信任的项目内网入口，允许调用 `POST /api/catalog/import/upload`。回读用独立的 HTTP skill 配置，相对路径按同步配置所在目录解析。只向 skill 入口传递它的凭据。
+- 用 `scripts/sync_catalog_to_nas.sh --dry-run` 上传增量并在服务端预检。正式同步会核对导入快照数，并通过 `works.resolve_codes` 逐号核验。失败保留原基线，先查服务端收录情况再决定是否重试。已选择 HTTP 时，连接失败不会改走 SSH。
+- 此模式只合并带来源快照和唯一番号的作品及其配图，单次最多 500 个番号，压缩包还受入口大小限制。独立演员、词典、单独变更的图片需另行处理。播种请同时传 `--no-auto-offline`，离线操作另走已有技能。
+- 未配置此文件时保留原 SSH 流程，包含分类封面同步和旧版离线步骤。
 
 
 ## 浏览作品库

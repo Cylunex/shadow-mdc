@@ -23,6 +23,11 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOURCE_DATA_DIR="${SOURCE_DATA_DIR:-$ROOT/data}"
 SOURCE_DB="${SOURCE_DATABASE:-$SOURCE_DATA_DIR/shadow-mdc.db}"
+# HTTP seed sync runs independently of remote shells and download scheduling.
+if [[ -e "$SOURCE_DATA_DIR/catalog-sync.local.json" ]]; then
+  PYTHONPATH="$ROOT/src" exec "${PYTHON_BIN:-$ROOT/.venv/bin/python}" "$ROOT/scripts/sync_catalog_http.py" \
+    --data "$SOURCE_DATA_DIR" --database "$SOURCE_DB" "$@"
+fi
 EXPORTS_ROOT="${EXPORTS_ROOT:-/workspace/exports}"
 NAS_HOST="${NAS_HOST:-nas}"
 NAS_PROJECT="${NAS_PROJECT:-/data/project/shadow-mdc}"
