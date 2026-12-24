@@ -7,6 +7,7 @@ import hashlib
 import re
 import sqlite3
 import time
+from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 from typing import Protocol
@@ -95,6 +96,30 @@ class _TranslationCooldown(Exception):
     """A shared Retry-After deadline exceeds the inline retry budget."""
 
 
+def _google_chunks(text: str) -> Iterator[str]:
+    # One UTF-8 byte can expand to three ASCII characters in the GET query.
+    # Leave room for the path, other parameters and proxy request-line limits.
+    start = 0
+    while start < len(text):
+        end = start
+        size = 0
+        boundary = 0
+        word_end = 0
+        while end < len(text):
+            size += len(text[end].encode("utf-8"))
+            if size > 2000:
+                break
+            if text[end] in "。\uff01\uff1f.!?\n":
+                boundary = end + 1
+            elif text[end].isspace():
+                word_end = end + 1
+            end += 1
+        if end < len(text):
+            end = boundary or word_end or end
+        yield text[start:end]
+        start = end
+
+
 class GoogleTranslateBackend:
     name = "google"
 
@@ -105,6 +130,18 @@ class GoogleTranslateBackend:
         self._retry_at = 0.0
 
     async def translate(self, text: str, *, target_language: str) -> str:
+        # Return only a complete translation, so a later failure cannot cache a prefix.
+        parts: list[str] = []
+        for chunk in _google_chunks(text):
+            body = chunk.strip()
+            if not body:
+                parts.append(chunk)
+                continue
+            translated = await self._translate_chunk(body, target_language=target_language)
+            parts.append(chunk.replace(body, translated, 1))
+        return "".join(parts).strip()
+
+    async def _translate_chunk(self, text: str, *, target_language: str) -> str:
         # Only retry this idempotent GET, never a paid backend's POST.
         async with self._slots:
             retry = False
