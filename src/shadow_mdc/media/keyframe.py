@@ -78,24 +78,29 @@ class Transfer:
                     if self.requests == 1 or reply.status != 206:
                         raise Stop(f"http_{reply.status}")
                     match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", reply.getheader("Content-Range") or "")
+                    if not match:
+                        raise Stop("invalid_range")
+                    total = int(match[3])
+                    expected_end = min(end, total - 1) if self.size == 0 and start == 0 else end
+                    expected_len = expected_end - start + 1
                     if (
-                        not match
+                        expected_len <= 0
                         or int(match[1]) != start
-                        or int(match[2]) != end
-                        or int(match[3]) <= end
-                        or reply.getheader("Content-Length") != str(length)
+                        or int(match[2]) != expected_end
+                        or total <= expected_end
+                        or reply.getheader("Content-Length") != str(expected_len)
                         or reply.getheader("Content-Encoding", "identity") != "identity"
                         or not reply.headers.get_content_type().startswith(
                             ("video/", "application/octet-stream", "binary/")
                         )
                     ):
                         raise Stop("invalid_range")
-                    if self.size and self.size != int(match[3]):
+                    if self.size and self.size != total:
                         raise Stop("file_changed")
-                    self.size = int(match[3])
-                    data = reply.read(length)
+                    self.size = total
+                    data = reply.read(expected_len)
                     self.received += len(data)
-                    if len(data) != length:
+                    if len(data) != expected_len:
                         raise Stop("incomplete")
                     return data
             finally:
@@ -177,22 +182,29 @@ class Segment:
     pts: float
 
 
-def nearest(packets: list[Packet], target: float, size: int, *, consumed: int = HEAD) -> Segment:
+def nearest(
+    packets: list[Packet],
+    target: float,
+    size: int,
+    *,
+    consumed: int = HEAD,
+    covered_end: int = 0,
+) -> Segment:
     indices = [i for i, p in enumerate(packets) if "K" in p.flags]
     if not indices:
         raise Skip("no_keyframe")
     i = min(indices, key=lambda j: abs(packets[j].pts_time - target))
     first = packets[i]
-    group = [p for p in packets[i:] if p.dts_time <= first.pts_time + 1.45]
+    group = packets[i : i + FRAMES + 4]
     if (
         abs(first.pts_time - target) > 10
-        or first.pos < HEAD
         or len(group) < FRAMES + 4
         or any(q.pos < p.pos + p.size for p, q in pairwise(group))
     ):
         raise Skip("unsuitable_index")
     end = group[-1].pos + group[-1].size
-    if end > size or end - first.pos + consumed > BUDGET:
+    extra = 0 if end <= covered_end else end - first.pos
+    if end > size or extra + consumed > BUDGET:
         raise Skip("over_budget")
     return Segment(first.pos, end - first.pos, first.pts_time)
 
@@ -243,7 +255,7 @@ def _probe(file: BinaryIO, args: list[str]) -> Probe:
 
 @dataclass(frozen=True)
 class Selected:
-    pixels: bytes
+    image: bytes
     width: int
     height: int
     key_time: float
@@ -317,24 +329,29 @@ def _select(file: BinaryIO, stream: Stream, segment: Segment) -> Selected:
     pts, luma = chosen[0]
     if not 40 <= luma <= 215:
         raise Skip("exposure")
-    pixels = _run(
+    png = _run(
         file,
         [
             *args,
             "-vf",
-            pick + "format=bgr24",
+            pick[:-1],
             "-frames:v",
             "1",
             "-fps_mode",
             "passthrough",
             "-f",
-            "rawvideo",
+            "image2pipe",
+            "-vcodec",
+            "png",
             "pipe:1",
         ],
     )
-    if len(pixels) != stream.width * stream.height * 3:
+    if len(png) < 24 or png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR":
         raise Skip("frame_shape")
-    return Selected(pixels, stream.width, stream.height, segment.pts, pts, frames.index(chosen[0]) + 1, luma)
+    width, height = struct.unpack_from(">II", png, 16)
+    if not (0 < width <= 4096 and 0 < height <= 4096):
+        raise Skip("frame_shape")
+    return Selected(png, width, height, segment.pts, pts, frames.index(chosen[0]) + 1, luma)
 
 
 def capture(transfer: Transfer, check_idle: Callable[[], None]) -> Selected:
@@ -375,8 +392,15 @@ def capture(transfer: Transfer, check_idle: Callable[[], None]) -> Selected:
                 "packet=pts_time,dts_time,pos,size,flags",
             ],
         )
-        segment = nearest(packets.packets, target, transfer.size, consumed=transfer.received)
-        file.seek(segment.offset)
-        file.write(_followup(transfer, segment.offset, segment.length, check_idle))
-        file.flush()
+        segment = nearest(
+            packets.packets,
+            target,
+            transfer.size,
+            consumed=transfer.received,
+            covered_end=len(head),
+        )
+        if segment.offset + segment.length > len(head):
+            file.seek(segment.offset)
+            file.write(_followup(transfer, segment.offset, segment.length, check_idle))
+            file.flush()
         return _select(file, stream, segment)

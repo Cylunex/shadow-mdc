@@ -1,12 +1,14 @@
 import struct
 import time
 from http.client import HTTPMessage
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 import pytest
+from PIL import Image
 
-from shadow_mdc.cover_worker import DAY, Client, Entry, Journal, batch, digest, locator
+from shadow_mdc.cover_worker import DAY, Client, Entry, Journal, batch, digest, encode, locator
 from shadow_mdc.media.keyframe import (
     BUDGET,
     HEAD,
@@ -16,6 +18,7 @@ from shadow_mdc.media.keyframe import (
     Packet,
     Probe,
     Segment,
+    Selected,
     Skip,
     Stop,
     Stream,
@@ -78,7 +81,7 @@ def test_closest_key_and_max_transfer() -> None:
     seg = nearest(packets, 8, 10000000)
     assert seg.pts == 10 and seg.offset == HEAD + 2400000
     for packet in packets:
-        packet.pos *= 24
+        packet.pos *= 30
     with pytest.raises(Skip, match="over_budget"):
         nearest(packets, 8, 300000000)
     with pytest.raises(Skip, match="no_keyframe"):
@@ -270,3 +273,101 @@ def test_retry_never_substitutes_another_work(tmp_path: Path) -> None:
     client.candidates.return_value = [clip(tmp_path)]
     batch(client, tmp_path, 3, False, frozenset({"other"}))
     client.ready.assert_not_called()
+
+
+def test_locator_uses_strm_base_url_and_rewrites_to_openlist_base(tmp_path: Path) -> None:
+    source = clip(tmp_path)
+    Path(source.strm_path).write_text("http://emby-openlist:5244/d/storage/one/a.mp4?sign=tok")
+    cfg = config(tmp_path).model_copy(
+        update={
+            "openlist_base_url": "http://127.0.0.1:5244",
+            "openlist_strm_base_url": "http://emby-openlist:5244",
+        }
+    )
+    assert locator(source, cfg, tmp_path) == "http://127.0.0.1:5244/d/storage/one/a.mp4?sign=tok"
+
+
+def test_partial_response_allows_small_initial_file() -> None:
+    with patch("http.client.HTTPSConnection") as conn:
+        resp = conn.return_value.getresponse.return_value.__enter__.return_value
+        resp.status = 206
+        resp.headers = HTTPMessage()
+        resp.headers["Content-Type"] = "video/mp4"
+        resp.headers["Content-Length"] = "9"
+        resp.headers["Content-Range"] = "bytes 0-8/9"
+        resp.getheader.side_effect = resp.headers.get
+        resp.read.return_value = b"123456789"
+        conn.return_value.sock.getpeername.return_value = ("93.184.216.34", 443)
+        transfer = Transfer("https://example.com", requests=1)
+        assert transfer.read(0, HEAD) == b"123456789"
+        assert transfer.size == 9 and transfer.received == 9
+
+
+def test_nearest_low_fps_and_small_offset_and_skip_redundant_read() -> None:
+    packets = [
+        Packet(
+            pts_time=i / 15,
+            dts_time=i / 15,
+            pos=PREFIX + i * 1000,
+            size=500,
+            flags="K" if not i % 30 else "_",
+        )
+        for i in range(180)
+    ]
+    seg = nearest(packets, 4.0, 500000, consumed=PREFIX, covered_end=PREFIX)
+    assert seg.pts == 4.0 and seg.offset == PREFIX + 60000
+    head = box(b"ftyp") + box(b"moov") + b"\x00" * 500
+    data = Mock(spec=Transfer)
+    data.header_bytes = HEAD
+    data.received = len(head)
+    data.size = len(head)
+    data.gaps = []
+    data.read.return_value = head
+    stream = Stream(width=640, height=360, duration=100, codec_name="h264")
+    check = Mock()
+    with (
+        patch("shadow_mdc.media.keyframe._probe", return_value=Probe(streams=[stream])),
+        patch("shadow_mdc.media.keyframe.nearest", return_value=Segment(32, 64, 20)),
+        patch("shadow_mdc.media.keyframe._select") as select,
+        patch("shadow_mdc.media.keyframe.time.sleep") as sleep,
+    ):
+        capture(data, check)
+    data.read.assert_called_once_with(0, HEAD)
+    sleep.assert_not_called()
+    check.assert_not_called()
+    select.assert_called_once()
+
+
+def test_encode_preserves_rotated_png_dimensions_and_rejects_flat() -> None:
+    img = Image.new("RGB", (120, 240))
+    for y in range(240):
+        for x in range(120):
+            img.putpixel((x, y), (x * 2, y, 128))
+    buf = BytesIO()
+    img.save(buf, "PNG")
+    frame = Selected(buf.getvalue(), 120, 240, 20.0, 20.5, 1, 120.0)
+    jpeg = encode(frame)
+    with Image.open(BytesIO(jpeg)) as out:
+        assert out.size == (120, 240)
+    flat_buf = BytesIO()
+    Image.new("RGB", (120, 240), (100, 100, 100)).save(flat_buf, "PNG")
+    with pytest.raises(Skip, match="flat"):
+        encode(Selected(flat_buf.getvalue(), 120, 240, 20.0, 20.5, 1, 100.0))
+
+
+def test_retryable_allows_screened_out(tmp_path: Path) -> None:
+    item = clip(tmp_path)
+    key = digest(item)
+    state = Journal.model_validate(
+        {
+            "entries": {
+                key: {
+                    "work_id": item.work_id,
+                    "started": time.time(),
+                    "status": "screened_out",
+                    "version": 2,
+                }
+            }
+        }
+    )
+    assert state.retryable(item)

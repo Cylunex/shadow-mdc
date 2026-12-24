@@ -74,8 +74,10 @@ class Journal(BaseModel):
         return bool(
             previous
             and previous.work_id == item.work_id
-            and previous.version == 1
-            and previous.status in {"over_budget", "index_not_in_head"}
+            and (
+                (previous.version == 1 and previous.status in {"over_budget", "index_not_in_head"})
+                or previous.status == "screened_out"
+            )
         )
 
     def reserve(self, item: CoverCandidate, path: Path, *, retry: bool = False) -> Entry:
@@ -165,11 +167,13 @@ class Client:
 
 def locator(item: CoverCandidate, cfg: PanSettings, data: Path) -> str | None:
     path = Path(item.strm_path)
+    strm_base = cfg.openlist_strm_base_url or cfg.openlist_base_url
     if (
         not cfg.strm_enabled
         or cfg.pan_backend != "openlist"
         or not cfg.strm_output_root
         or not cfg.openlist_base_url
+        or not strm_base
         or not cfg.openlist_offline_path
         or not path.is_file()
         or path.is_symlink()
@@ -191,7 +195,7 @@ def locator(item: CoverCandidate, cfg: PanSettings, data: Path) -> str | None:
     text = path.read_text().strip()
     if not text or not text.isascii() or len(text.splitlines()) != 1:
         return None
-    base = urlsplit(cfg.openlist_base_url)
+    base = urlsplit(strm_base)
     parsed = urlsplit(text)
     prefix = base.path.rstrip("/") + "/d"
     if (
@@ -202,7 +206,8 @@ def locator(item: CoverCandidate, cfg: PanSettings, data: Path) -> str | None:
         or set(parse_qs(parsed.query)) - {"sign"}
     ):
         return None
-    remote = unquote(parsed.path[len(prefix) :])
+    suffix = parsed.path[len(prefix) :]
+    remote = unquote(suffix)
     if (
         not remote.lower().endswith(".mp4")
         or ".." in remote.split("/")
@@ -211,11 +216,13 @@ def locator(item: CoverCandidate, cfg: PanSettings, data: Path) -> str | None:
         or not path_within(remote, cfg.openlist_offline_path)
     ):
         return None
-    return text
+    fetch_base = cfg.openlist_base_url.rstrip("/")
+    return f"{fetch_base}/d{suffix}" + (f"?{parsed.query}" if parsed.query else "")
 
 
 def encode(frame: Selected) -> bytes:
-    image = Image.frombytes("RGB", (frame.width, frame.height), frame.pixels, "raw", "BGR")
+    with Image.open(BytesIO(frame.image), formats=["PNG"]) as decoded:
+        image = decoded.convert("RGB")
     if ImageStat.Stat(image.convert("L")).stddev[0] < 20:
         raise Skip("flat")
     image.thumbnail((1280, 1280))
@@ -249,7 +256,7 @@ def batch(
             print(json.dumps({"planned": item.work_id}), flush=True)
         else:
             delay = journal.resume_at - time.time()
-            if delay > MIN_INTERVAL:
+            if delay > MIN_INTERVAL + 5:
                 raise Stop("cooldown")
             if delay > 0:
                 time.sleep(delay + 0.1)
