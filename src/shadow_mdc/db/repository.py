@@ -679,10 +679,13 @@ class Repository:
     def rollback(self) -> None:
         self._session.rollback()
 
-    def begin_artwork_update(self, work_id: str) -> Work | None:
+    def begin_work_update(self, work_id: str) -> Work | None:
+        """Lock before re-reading fields in a fresh, short write transaction."""
         self._session.expire_all()
-        self._session.execute(text("BEGIN IMMEDIATE"))
-        return self.get_work(work_id)
+        if self._session.get_bind().dialect.name == "sqlite":
+            self._session.execute(text("BEGIN IMMEDIATE"))
+            return self.get_work(work_id)
+        return self._session.get(Work, work_id, with_for_update=True)
 
     def is_task_cancel_requested(self, task_id: str) -> bool:
         statement = select(TaskRun.status, TaskRun.summary).where(TaskRun.id == task_id)

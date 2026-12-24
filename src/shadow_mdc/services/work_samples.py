@@ -60,7 +60,7 @@ async def acquire_work_artwork(
     repo.commit()
     result, local_paths = await store.acquire(snapshot)
     if local_paths:
-        latest = repo.begin_artwork_update(work_id)
+        latest = repo.begin_work_update(work_id)
         if latest is None:
             repo.rollback()
             raise ValueError("作品已被移除")
@@ -198,7 +198,7 @@ async def enrich_work_samples(
         }
         for frame in frames
     ]
-    latest = repo.begin_artwork_update(work_id)
+    latest = repo.begin_work_update(work_id)
     current_asset = repo.get_asset(asset_id)
     if (
         not latest or not current_asset or current_asset.work_id != work_id

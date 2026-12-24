@@ -1,8 +1,10 @@
 """Exercise the skill's real intake flow using temporary media and fake remote services."""
 
 import base64
+import sqlite3
 import time
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import replace
 from datetime import date
 from io import BytesIO
@@ -998,3 +1000,67 @@ def test_frame_cover_scope_lock_and_provenance(client: TestClient, tmp_path: Pat
     detail = call(client, "works.detail", {"work_id": item["work_id"]})
     assert isinstance(detail["field_sources"], dict)
     assert detail["field_sources"]["artwork"] == "openlist-frame"
+
+
+def test_update_releases_writer_before_cache_invalidation(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    work_id = str(call(client, "intake.item", {"code": "SSIS-123"})["work_id"])
+    observed: list[int] = []
+
+    def invalidate(_cache: object) -> None:
+        # A second writer must not depend on the response finishing on the event loop.
+        with closing(sqlite3.connect(tmp_path / "skill.db", timeout=0.05)) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            observed.append(connection.execute(
+                "SELECT runtime_seconds FROM works WHERE id = ?", (work_id,)
+            ).fetchone()[0])
+
+    monkeypatch.setattr("shadow_mdc.api._invalidate_library_caches", invalidate)
+    call(client, "works.update", {
+        "work_id": work_id, "runtime_seconds": 123, "only_missing": True, "lock_edited": False,
+    })
+    assert observed == [123]
+
+
+def test_fill_rejects_truncated_code_before_lookup(client: TestClient) -> None:
+    work_id = str(call(client, "intake.item", {"code": "SSIS-123"})["work_id"])
+    with app.state.runtime.database.session() as session:
+        work = Repository(session).get_work(work_id)
+        assert work is not None
+        work.primary_code = "SSIS-123-1"
+    app.state.runtime.providers.search.reset_mock()
+    result = client.post("/api/skill/v1/call", json={
+        "name": "works.fill", "arguments": {"work_id": work_id, "fields": ["plot"]},
+    }).json()
+    assert result["status"] == 200 and not result["ok"]
+    assert result["result"]["changed"] == []
+    assert "incomplete" in result["result"]["errors"][0]
+    app.state.runtime.providers.search.assert_not_awaited()
+
+
+@pytest.mark.parametrize("change_code", [True, False])
+def test_fill_rechecks_identity_and_manual_edits_after_lookup(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, change_code: bool,
+) -> None:
+    work_id = str(call(client, "intake.item", {"code": "SSIS-123"})["work_id"])
+
+    async def search(*args: object, **kwargs: object) -> SearchBatch:
+        with app.state.runtime.database.session() as session:
+            repo = Repository(session)
+            work = repo.get_work(work_id)
+            assert work is not None
+            if change_code:
+                work.primary_code = "SSIS-124"
+            else:
+                repo.update_work_fields(work, plot="Manual edit")
+        return SearchBatch(records=(record().model_copy(update={"plot": "Remote plot"}),), failures=())
+
+    monkeypatch.setattr(app.state.runtime.providers, "search", search)
+    result = client.post("/api/skill/v1/call", json={
+        "name": "works.fill", "arguments": {"work_id": work_id, "fields": ["plot"]},
+    }).json()
+    assert result["status"] == (409 if change_code else 200)
+    assert call(client, "works.detail", {"work_id": work_id})["plot"] == (
+        None if change_code else "Manual edit"
+    )
