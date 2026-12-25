@@ -905,6 +905,54 @@ async def test_idle_poll_resumes_one_pending_action_only_on_connected_backend(
         assert [row.backend for row in failed] == [other]
 
 
+@pytest.mark.parametrize("locked", [True, False])
+def test_archive_keeps_original_and_replaces_only_an_unlocked_placeholder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, locked: bool,
+) -> None:
+    _no_pacing(monkeypatch)
+    fake = FakeOpenList()
+    fake.add_error = "failed to add offline download task: 任务已存在"
+    export = tmp_path / "output"
+    pan = _pan(tmp_path, fake, strm_enabled=True, strm_output_root=str(export),
+               strm_emby_root="/media/strm", openlist_strm_base_url="https://example.com")
+    database, _ = _database(tmp_path)
+    digest = "F" * 40
+    placeholder = "magnet-" + digest[:12].lower()
+
+    async def inspect(url: str, name: str, size: int | None) -> str:
+        assert name == "Holiday.zip" and size == 1234 and "/d/" in url
+        return "archive_images:87"
+
+    monkeypatch.setattr("shadow_mdc.services.openlist.inspect_archive", inspect)
+
+    async def scenario() -> None:
+        with database.session() as session:
+            repo = Repository(session)
+            work = repo.upsert_provider_record(ProviderRecord(
+                provider="magnet-ingest", external_id=digest, title=placeholder,
+                family=ContentFamily.UNKNOWN, category=MediaCategory.OTHER,
+            ), overwrite=False)
+            if locked:
+                work.field_locks = ["title"]
+            work_id = work.id
+            result = await enqueue_work_offline(repo, pan, work_id, url=f"magnet:?xt=urn:btih:{digest}")
+            state = {**(result.task.recovery_json or {}), "verified_result_name": "Holiday"}
+            repo.update_pan_offline_task(result.task, status="running", recovery_json=state)
+        fake.add_result("Holiday", [("Holiday.zip", 1234)])
+        async with httpx.AsyncClient() as http:
+            assert await _poller(database, pan, tmp_path / "data", http).poll_once()
+        with database.session() as session:
+            row = Repository(session).list_pan_offline_tasks()[0]
+            assert row.status == "done" and not row.error and not row.strm_path
+            assert (row.recovery_json or {})["archive_result"] == "archive_images:87"
+            updated = Repository(session).get_work(work_id)
+            assert updated and updated.title == (placeholder if locked else "Holiday")
+        assert not list(export.rglob("*.strm"))
+        await pan.aclose()
+
+    asyncio.run(scenario())
+
+
 def test_poll_progress_completion_export_rewrite_reconcile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

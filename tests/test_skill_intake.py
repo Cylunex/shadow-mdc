@@ -300,6 +300,46 @@ def test_custom_directory_without_magnet_does_not_queue_default_watch(
     runtime.pan_service.submit_offline_url.assert_not_called()
 
 
+def test_receipt_reuses_only_a_unique_export_and_distinguishes_photos(
+    client: TestClient, tmp_path: Path,
+) -> None:
+    item = call(client, "intake.magnet.submit", {"magnet": MAGNET})
+    digest = "E" * 40
+    query = {"name": "intake.receipts", "arguments": {"info_hashes": [HASH, digest]}}
+    path = tmp_path / "movie.strm"
+    with app.state.runtime.database.session() as session:
+        repo = Repository(session)
+        row = repo.get_pan_offline_task(str(item["job_id"]))
+        work = repo.get_work(str(item["work_id"]))
+        assert row and work
+        repo.save_work_magnets(work, [{"uri": f"magnet:?xt=urn:btih:{digest}", "info_hash": digest}],
+                               provider="fixture")
+        row.status, row.strm_path = "done", str(path)
+    assert client.post("/api/skill/v1/call", json=query).json()["result"][1]["stage"] == "not_found"
+    path.write_text("https://example.com/demo")
+    rows = client.post("/api/skill/v1/call", json=query).json()["result"]
+    assert [r["stage"] for r in rows] == ["in_library", "existing_work"]
+    assert rows[1]["work_id"] == item["work_id"] and not rows[1]["exported"] and not rows[1]["needs_cover"]
+    hinted = {"name": "intake.receipts", "arguments": {
+        "info_hashes": ["F" * 40, digest], "code_hints": {"F" * 40: "SSIS-123", digest: "OTHER-123"},
+    }}
+    rows = client.post("/api/skill/v1/call", json=hinted).json()["result"]
+    assert [r["stage"] for r in rows] == ["existing_code", "existing_work"]
+    assert rows[0]["work_id"] == item["work_id"] and not rows[0]["exported"]
+    assert client.post("/api/skill/v1/call", json={
+        "name": "intake.receipts", "arguments": {"info_hashes": ["F" * 40]},
+    }).json()["result"][0]["stage"] == "not_found"
+    with app.state.runtime.database.session() as session:
+        row = Repository(session).get_pan_offline_task(str(item["job_id"]))
+        assert row
+        row.strm_path, row.recovery_json = None, {"archive_result": "archive_images:87"}
+    assert call(client, "intake.recover", {"task_id": item["job_id"]})["outcome"] == "skipped"
+    assert call(client, "catalog.health", {"work_id": item["work_id"]})["offline_without_export"] == []
+    rows = client.post("/api/skill/v1/call", json=query).json()["result"]
+    assert rows[0]["stage"] == "archive_images" and rows[0]["archive_count"] == 87 and not rows[0]["exported"]
+    assert rows[1]["stage"] == "not_found"
+
+
 def test_batch_receipts_and_verified_remote_failure(client: TestClient) -> None:
     item = call(client, "intake.magnet.submit", {"magnet": MAGNET})
     args = {"task_id": item["job_id"], "info_hash": HASH, "provider_status": -1, "progress": 99}

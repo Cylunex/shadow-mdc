@@ -46,6 +46,8 @@
 `work_id`、`info_hash` 和 `image_base64`。不要把临时链接或图片内容写进命令参数、对话或日志。
 服务会复核身份、字段锁及已有图片。只有 `outcome=filled` 表示本次已补片库封面。
 配图过期、归属不清或已有封面时跳过，不重复提交下载。
+转发者昵称不作为作品名。原本只有系统占位标题的无番号作品，OpenList 确认落盘后会尝试使用文件或目录名。
+手动标题、字段锁和已有封面均保留。跨发送者的候选图只在用户明确指定使用且对应唯一时补入。
 
 ## 只建档或重新刮削
 
@@ -83,6 +85,14 @@
 
 ## 核对执行结果
 
+- 批次优先用 `intake.receipts` 按完整哈希回查。仅当原磁力的 `dn` 开头有唯一明确番号时，
+  可用 `code_hints` 传大写哈希到番号的映射。不要从转发昵称或其他消息猜番号。
+- `in_library` 且 `exported=true` 才证明该磁力已有非空 STRM。
+  `existing_work` 表示该作品其他版本已有 STRM，`existing_code` 表示同番号唯一作品已有 STRM。
+  两者均不能当作本磁力已导出，不用返回的其他任务编号改名、补图或重新下载。
+- `archive_images` 表示 ZIP 文件目录仅包含图片，`archive_count` 是目录中的图片数。
+  保留原包，不等待视频导出、不报告可播放。`archive_videos`、`archive_locked`、`archive_other`、`archive_unverified`
+  分别表示含视频、加密、其他内容和未确认内容。不要自动解压或反复调用恢复。
 - 番号入库用 `intake.status`；有无番号的下载任务都可用 `intake.job {"job_id":"REPLACE_JOB_ID"}`。
   最近离线任务用 `intake.jobs {"limit":20}`，可按 `status` 筛选。
 - `action=planned` 是预览，`submitted/running` 是已提交或进行中，`hunting` 是等待资源，`exists` 是复用已有媒体。

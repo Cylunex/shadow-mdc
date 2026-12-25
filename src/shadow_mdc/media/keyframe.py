@@ -42,6 +42,7 @@ class Transfer:
     index_mode: str = ""
     extra_index: int = 0
     gaps: list[float] = field(default_factory=list)
+    archive: bool = False
 
     def read(self, start: int, length: int) -> bytes:
         if start < 0 or length <= 0 or self.received + length > BUDGET:
@@ -86,7 +87,8 @@ class Transfer:
                         or reply.getheader("Content-Length") != str(length)
                         or reply.getheader("Content-Encoding", "identity") != "identity"
                         or not reply.headers.get_content_type().startswith(
-                            ("video/", "application/octet-stream", "binary/")
+                            ("application/zip", "application/x-zip", "application/octet-stream", "binary/")
+                            if self.archive else ("video/", "application/octet-stream", "binary/")
                         )
                     ):
                         raise Stop("invalid_range")

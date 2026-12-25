@@ -39,6 +39,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict
 
 from ..media.magnets import info_hash_from_uri
+from .archive_result import ARCHIVES, inspect_archive
 from .pan_common import (
     AuthRejectionStore,
     BackoffGate,
@@ -1058,12 +1059,14 @@ class OpenListService:
             )
         else:
             root_entry = root
-        if not root_entry.is_dir:
-            if not is_video_name(root_entry.name):
-                return []
-            return [_video(root_entry)]
         found = VideoListing()
-        queue: list[tuple[str, int]] = [(root_entry.path, 0)]
+        archives: list[OpenListEntry] = []
+        if not root_entry.is_dir:
+            if is_video_name(root_entry.name):
+                return [_video(root_entry)]
+            if PurePosixPath(root_entry.name).suffix.lower() in ARCHIVES:
+                archives.append(root_entry)
+        queue: list[tuple[str, int]] = [(root_entry.path, 0)] if root_entry.is_dir else []
         seen = 0
         while queue:
             folder, depth = queue.pop(0)
@@ -1080,6 +1083,14 @@ class OpenListService:
                     continue
                 if is_video_name(entry.name):
                     found.append(_video(entry))
+                elif PurePosixPath(entry.name).suffix.lower() in ARCHIVES:
+                    archives.append(entry)
+        if not found and archives:
+            found.archive_result = "archive_unverified"
+            if len(archives) == 1 and found.complete:
+                item = archives[0]
+                url = build_openlist_d_url(self.client().base_url, item.path, item.sign)
+                found.archive_result = await inspect_archive(url, item.name, item.size)
         return found
 
     async def exists(self, path: str) -> bool | None:

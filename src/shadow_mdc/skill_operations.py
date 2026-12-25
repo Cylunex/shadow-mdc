@@ -63,6 +63,7 @@ from .media.artwork import ArtworkStore, ensure_list_thumbnail
 from .media.nfo_import import read_movie_element, resolve_sidecar_nfo
 from .normalize_code import is_format_equivalent
 from .providers.base import ProviderSelection
+from .services.archive_result import archive_count, archive_stage
 from .services.catalog_classifications import validate_selection, work_classifications
 from .services.offline_recovery import load_recovery
 from .services.pan_offline_enqueue import OfflineEnqueueError, enqueue_work_offline
@@ -134,6 +135,9 @@ Digest = Annotated[str, Field(pattern=r"^[0-9A-Fa-f]{40}$")]
 
 class ReceiptsInput(OperationInput):
     info_hashes: list[Digest] = Field(min_length=1, max_length=200)
+    code_hints: dict[Digest, Annotated[str, Field(pattern=r"^[A-Z]{2,10}-[0-9]{2,6}$")]] = Field(
+        default_factory=dict, max_length=200,
+    )
 
 
 class Receipt(BaseModel):
@@ -143,6 +147,7 @@ class Receipt(BaseModel):
     work_id: str | None = None
     exported: bool = False
     needs_cover: bool = False
+    archive_count: int | None = None
 
 
 class CoverQuery(OperationInput):
@@ -337,18 +342,19 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             ).all()
             tasks = [
                 {"task_id": task_id, "work_id": work_id, "status": status}
-                for task_id, work_id, status, strm_path in session.execute(
+                for task_id, work_id, status, strm_path, archive in session.execute(
                     select(
                         PanOfflineTask.id,
                         PanOfflineTask.work_id,
                         PanOfflineTask.status,
                         PanOfflineTask.strm_path,
+                        PanOfflineTask.recovery_json["archive_result"].as_string(),
                     ).where(
                         PanOfflineTask.work_id.in_(ids),
                         PanOfflineTask.status.in_(("done", "completed")),
                     )
                 )
-                if not has_valid_strm(strm_path)
+                if archive_stage(archive) != "archive_images" and not has_valid_strm(strm_path)
             ]
         malformed = []
         for asset_id, work_id, location in assets:
@@ -391,17 +397,61 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 buckets.setdefault(row.info_hash.upper(), []).append(row)
                 if row.status in {"running", "done", "completed"} and _needs_cover(work):
                     missing.add(row.id)
+            # Only an unambiguous catalog association can reuse another version.
+            # Never attribute its STRM, cover or download to the requested hash.
+            links: dict[str, set[str]] = {}
+            unknown = set(digests).difference(buckets)
+            if unknown:
+                for digest_key, work_id in session.execute(select(
+                    func.upper(WorkMagnet.info_hash), WorkMagnet.work_id
+                ).where(func.upper(WorkMagnet.info_hash).in_(unknown))):
+                    links.setdefault(digest_key, set()).add(work_id)
+            # A code explicitly embedded in dn is weaker than a hash link.
+            # It is only a lookup hint, never persisted as an association.
+            hints = {
+                key: code for key, code in payload.code_hints.items() if key in unknown and key not in links
+            }
+            if hints:
+                by_code: dict[str, set[str]] = {}
+                for code_key, identity in session.execute(select(Work.primary_code, Work.id).where(
+                    Work.primary_code.in_(set(hints.values()))
+                )):
+                    if code_key:
+                        by_code.setdefault(code_key, set()).add(identity)
+                for key, code in hints.items():
+                    links[key] = by_code.get(code, set())
+            unique = {key: next(iter(ids)) for key, ids in links.items() if len(ids) == 1}
+            verified: dict[str, str] = {}
+            if unique:
+                for other in session.scalars(select(PanOfflineTask).where(
+                    PanOfflineTask.work_id.in_(set(unique.values())),
+                    PanOfflineTask.status.in_(("done", "completed")),
+                    PanOfflineTask.strm_path.is_not(None),
+                ).order_by(PanOfflineTask.updated_at.desc(), PanOfflineTask.id)):
+                    if (other.work_id and other.work_id not in verified
+                            and offline_stage(other) == "in_library"):
+                        verified[other.work_id] = other.id
             result: list[Receipt] = []
             for digest in digests:
                 rows = buckets.get(digest, [])
+                linked = unique.get(digest)
+                if linked and linked in verified:
+                    result.append(Receipt(
+                        info_hash=digest, stage="existing_code" if digest in hints else "existing_work",
+                        work_id=linked, job_id=verified[linked],
+                    ))
+                    continue
                 if len(rows) != 1:
-                    result.append(Receipt(info_hash=digest, stage="ambiguous" if rows else "not_found"))
+                    ambiguous = rows or len(links.get(digest, set())) > 1
+                    result.append(Receipt(info_hash=digest, stage="ambiguous" if ambiguous else "not_found"))
                     continue
                 row = rows[0]
                 stage = offline_stage(row)
+                archive = (row.recovery_json or {}).get("archive_result")
                 result.append(Receipt(
                     info_hash=digest, job_id=row.id, work_id=row.work_id, stage=stage,
                     exported=stage == "in_library", needs_cover=row.id in missing,
+                    archive_count=archive_count(archive) if stage.startswith("archive_") else None,
                 ))
             return result
 
@@ -829,7 +879,7 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 if other is not None:
                     raise HTTPException(409, "result already belongs to another offline task")
                 state.verified_result_name = payload.result_name
-            if has_valid_strm(task.strm_path):
+            if has_valid_strm(task.strm_path) or offline_stage(task) == "archive_images":
                 return {"outcome": "skipped", "job": job_out(task, repo.get_work(task.work_id)).model_dump()}
             task.strm_path = None
             if payload.result_name is None:

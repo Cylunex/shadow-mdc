@@ -100,6 +100,7 @@ class RecoveryCheckpoint:
     manual: bool = False
     existing_result_pending: bool = False
     verified_result_name: str | None = None
+    archive_result: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
@@ -136,6 +137,7 @@ class RecoveryCheckpoint:
             manual=bool(raw.get("manual")),
             existing_result_pending=bool(raw.get("existing_result_pending")),
             verified_result_name=_opt_str(raw.get("verified_result_name")),
+            archive_result=_opt_str(raw.get("archive_result")),
         )
 
 

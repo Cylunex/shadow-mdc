@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 from ..db.models import ExternalIdentity, Work
 from ..db.repository import Database, Repository
 from ..media.artwork import ArtworkStore
+from .archive_result import content_title
 from .emby_notify import EmbyNotifier
 from .media_server import MediaServerStore
 from .obsolete_exports import ObsoleteExportDrainResult, ObsoleteExportQueue
@@ -690,6 +691,7 @@ class PanOfflinePoller:
             sign = info.get("sign")
             entry = (
                 OpenListEntry(name=verified_name, path=path, is_dir=bool(info.get("is_dir")),
+                              size=info.get("size") if isinstance(info.get("size"), int) else None,
                               sign=sign if isinstance(sign, str) else None)
                 if info.get("name") == verified_name else None
             )
@@ -743,6 +745,7 @@ class PanOfflinePoller:
             return
         self._openlist_misses.pop(task_id, None)
 
+        archive: str | None = None
         strm_path: str | None = None
         export_result: ExportResult | None = None
         error: str | None = None
@@ -789,7 +792,9 @@ class PanOfflinePoller:
                     logger.warning("STRM export failed: %s: %s", type(exc).__name__, exc)
                     error = f"STRM export failed: {exc}"[:500]
             elif error is None:
-                error = f"no video files found under {entry.path}"
+                archive = videos.archive_result if isinstance(videos, VideoListing) else None
+                if not archive:
+                    error = f"no video files found under {entry.path}"
 
         with self._database.session() as session:
             repo = Repository(session)
@@ -800,6 +805,17 @@ class PanOfflinePoller:
                     return
                 state.existing_result_pending = False
                 state.exhausted = False
+                state.archive_result = archive
+                current = repo.get_work(row.work_id) if row.work_id and row.work_id == work_id else None
+                if (
+                    current and row.info_hash and not current.primary_code
+                    and current.title == f"magnet-{row.info_hash[:12].lower()}"
+                    and "title" not in (current.field_locks or [])
+                    and (current.field_sources or {}).get("title") == "magnet-ingest"
+                    and (name := content_title(entry.name, row.info_hash))
+                ):
+                    current.title = name
+                    current.field_sources = {**current.field_sources, "title": "openlist"}
                 repo.update_pan_offline_task(
                     row,
                     status="done",
