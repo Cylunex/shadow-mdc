@@ -46,5 +46,22 @@ it("shows status and local settings without requesting downloads or waiting for 
   expect(container.textContent).toContain("fixture-user");
   expect(api.panOfflineTasks).not.toHaveBeenCalled();
   expect(container.textContent).toContain("fixture · 可用");
+  expect(container.textContent).toContain("正在读取管线状态");
   expect([...container.querySelectorAll("input")].some((input) => input.value === "fixture-client")).toBe(true);
+});
+
+it("shows a failed pipeline read separately from the saved settings", async () => {
+  vi.mocked(api.panStatus).mockResolvedValue(panStatusSchema.parse({
+    provider: "fixture", configured: true, available: true, reason: "ready",
+  }));
+  vi.mocked(api.panSettings).mockResolvedValue(panSettingsSchema.parse({
+    offline_directory_id: null, strm_enabled: false, strm_output_root: null,
+    strm_url_prefix: "/media", use_proxy: false, client_id: "preserved", client_secret_set: false,
+  }));
+  vi.mocked(api.panPipeline).mockRejectedValue(new Error("timeout"));
+  vi.mocked(api.mediaServer).mockRejectedValue(new Error("not configured"));
+  await act(async () => root.render(<SettingsView navigate={vi.fn()} busy={null} run={async () => undefined} report={() => undefined} />));
+  expect(container.textContent).toContain("管线状态读取失败");
+  expect(container.textContent).not.toContain("正在读取管线状态");
+  expect([...container.querySelectorAll("input")].some((input) => input.value === "preserved")).toBe(true);
 });

@@ -23,6 +23,7 @@ from .subscription_watch import SubscriptionWatchStatus
 
 # Cap filesystem walks so the status endpoint stays cheap on large libraries.
 _EXPORT_SAMPLE_CAP = 500
+_EXPORT_SCAN_SECONDS = 2.0
 
 
 def _count_offline_by_status(repo: Repository) -> dict[str, int]:
@@ -44,43 +45,43 @@ def _scan_export_tree(root: Path | None) -> dict[str, Any]:
         "sampled": False,
         "truncated": False,
     }
-    if not root or not Path(root).is_dir():
+    if not root:
         return empty
-    path = Path(root)
+    deadline = time.monotonic() + _EXPORT_SCAN_SECONDS
     export_dirs = 0
     with_strm = 0
     with_nfo = 0
     missing_nfo = 0
     orphan_strm = 0
-    managed_parents: set[Path] = set()
-    truncated = False
-    for sidecar in path.rglob(SIDECAR_NAME):
-        if export_dirs >= _EXPORT_SAMPLE_CAP:
-            truncated = True
-            break
-        directory = sidecar.parent
-        export_dirs += 1
-        managed_parents.add(directory)
-        has_strm = any(directory.glob("*.strm"))
-        has_nfo = (directory / "movie.nfo").is_file() or any(directory.glob("*.nfo"))
-        if has_strm:
-            with_strm += 1
-        if has_nfo:
-            with_nfo += 1
-        elif has_strm:
-            missing_nfo += 1
-    # Orphan .strm = file whose parent has no sidecar (not managed by shadow-mdc).
     scanned_strm = 0
-    for strm in path.rglob("*.strm"):
-        scanned_strm += 1
-        if scanned_strm > _EXPORT_SAMPLE_CAP * 4:
+    truncated = False
+    def mark_partial(_error: OSError) -> None:
+        nonlocal truncated
+        truncated = True
+
+    # One listing per directory. Even a stat per STRM can stall a busy NAS.
+    # Keep the directory and its NFO in the same sample, including at the cap.
+    for _, _, files in root.walk(on_error=mark_partial):
+        managed = SIDECAR_NAME in files
+        count = sum(name.endswith(".strm") for name in files)
+        if (managed and export_dirs >= _EXPORT_SAMPLE_CAP) or (
+            scanned_strm + count > _EXPORT_SAMPLE_CAP * 4
+        ):
             truncated = True
             break
-        if strm.parent in managed_parents:
-            continue
-        if (strm.parent / SIDECAR_NAME).is_file():
-            continue
-        orphan_strm += 1
+        scanned_strm += count
+        if managed:
+            export_dirs += 1
+            with_strm += int(count > 0)
+            if any(name.endswith(".nfo") for name in files):
+                with_nfo += 1
+            elif count:
+                missing_nfo += 1
+        else:
+            orphan_strm += count
+        if time.monotonic() >= deadline:
+            truncated = True
+            break
     return {
         "export_dirs": export_dirs,
         "with_strm": with_strm,
