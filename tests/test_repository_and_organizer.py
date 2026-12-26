@@ -704,6 +704,7 @@ def test_organize_plan_shortens_long_windows_paths_deterministically(
 
     assert first.token == second.token
     assert len(media_destination.encode("utf-16-le")) // 2 <= 240
+    assert all(len(part.encode("utf-8")) <= 255 for part in Path(media_destination).parts)
     assert "~" in media_destination
     organizer.execute(
         asset=asset,
