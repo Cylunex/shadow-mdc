@@ -47,8 +47,9 @@ from ..db.models import ExternalIdentity, Work
 from ..media.artwork import artwork_dir_for_work, package_portrait
 from ..media.nfo import build_nfo, merge_export_nfo, nfo_export_fields, write_nfo
 from ..media.strm import write_strm
-from .openlist import build_openlist_d_url
+from .openlist import build_openlist_d_url, code_pattern
 from .pan import PanSettings, RemoteVideo, SourceFingerprint
+from .path_filter import IGNORED_DIRECTORY_NAMES, MediaPathFilter, default_filter_words
 
 SIDECAR_NAME = ".shadow-strm.json"
 _RECONCILE_MAX_MISSING = 100
@@ -337,18 +338,35 @@ def detect_part_number(name: str) -> int | None:
     from ..media.parts import parse_letter_volume
 
     volume = parse_letter_volume(stem)
-    return volume.index if volume is not None else None
+    if volume is None or (volume.prefix and volume.prefix[-1].isalpha()):
+        return None  # e.g. the X of LTX is not part 24
+    return volume.index
+
+
+def excluded_video(path: str, rules: MediaPathFilter) -> bool:
+    """Apply scanner rules to relative paths, never to a URL or its signature."""
+    relative = Path(path.replace("\\", "/").lstrip("/"))
+    return (
+        any(part.casefold() in IGNORED_DIRECTORY_NAMES for part in relative.parts[:-1])
+        or bool(_SAMPLE_RE.search(relative.stem))
+        or rules.match(relative, Path(".")) is not None
+    )
 
 
 def plan_strm_entries(
     code: str, videos: Sequence[RemoteVideo], *, folder_name: str | None = None,
+    path_filter: MediaPathFilter | None = None,
 ) -> list[StrmEntry]:
     """Group by explicit part markers and by the release name around each marker."""
     stem = safe_stem(folder_name or code)
-    items = sorted({item.file_id: item for item in videos}.values(),
-                   key=lambda item: (item.name.casefold(), item.file_id))
-    if any(not _SAMPLE_RE.search(Path(item.name).stem) for item in items):
-        items = [item for item in items if not _SAMPLE_RE.search(Path(item.name).stem)]
+    rules = path_filter or MediaPathFilter(default_filter_words())
+    pattern = code_pattern(code)
+    unique = {v.file_id: v for v in videos if not excluded_video(v.relative_path or v.name, rules)}
+    # The first published stream is also the playback, subtitle and receipt default.
+    # Never drop a release solely for being small. Keep explicit parts in sequence.
+    items = sorted(unique.values(), key=lambda item: (
+        not (pattern and pattern.search(item.name)), -(item.size or 0), item.name.casefold(), item.file_id,
+    ))
     groups: dict[str, list[tuple[RemoteVideo, int | None]]] = {}
     for item in items:
         name = Path(item.name).stem
@@ -690,6 +708,7 @@ def export_work(
     series_names: tuple[str, ...] | None = None,
     source_scope: str | None = None,
     complete: bool = True,
+    path_filter: MediaPathFilter | None = None,
 ) -> ExportResult:
     """Write ``{root}/{studio}/{CODE}/``: artwork → movie.nfo → sidecar → ``.strm`` last.
 
@@ -702,9 +721,9 @@ def export_work(
     root = settings.strm_output_root
     assert root  # guaranteed by require_strm_config
     relative = export_relative_dir(code, work, template=settings.strm_layout_template)
-    entries = plan_strm_entries(code, videos, folder_name=relative.name)
+    entries = plan_strm_entries(code, videos, folder_name=relative.name, path_filter=path_filter)
     if not entries:
-        raise ValueError("no video files to export")
+        raise ValueError("所有候选视频均被过滤 · 未导出 STRM" if videos else "no video files to export")
     # Resolve every locator before touching disk so a bad config writes nothing.
     locators = [(entry, locator_for(settings, entry)) for entry in entries]
     directory = Path(root) / relative

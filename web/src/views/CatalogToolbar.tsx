@@ -35,12 +35,13 @@ function newSeed(seed = 0) {
 export function QuickFilters({ filters, patch }: Props) {
   const availability = effectiveAvailability(filters);
   const wanted = effectiveWanted(filters);
-  const select = (value: "files" | "metadata") =>
+  const select = (value: "files" | "strm" | "metadata") =>
     patch({ status: "all", wanted, availability: availability === value ? "all" : value });
   return <div role="group" aria-label="快捷筛选" className="library-quick">
     <button type="button" aria-pressed={availability === "all" && wanted === undefined}
       onClick={() => patch({ status: "all", availability: "all", wanted: undefined })}><Icon name="works" size={16} />全部媒体</button>
-    <button type="button" aria-pressed={availability === "files"} onClick={() => select("files")}><Icon name="folder" size={16} />有文件</button>
+    <button type="button" title="本地文件或已导出 STRM" aria-pressed={availability === "files"} onClick={() => select("files")}><Icon name="folder" size={16} />有文件</button>
+    <button type="button" title="有导出记录，播放可用性以实际解析为准" aria-pressed={availability === "strm"} onClick={() => select("strm")}>已导出 STRM</button>
     <button type="button" aria-pressed={availability === "metadata"} onClick={() => select("metadata")}><Icon name="document" size={16} />仅资料</button>
     <button type="button" aria-pressed={wanted === true}
       onClick={() => patch({ status: "all", availability, wanted: wanted ? undefined : true })}>

@@ -87,6 +87,7 @@ export const WorkCard = memo(function WorkCard({
           {work.has_local_media && <span className="file-indicator" title="有关联文件">
             <Icon name="folder" size={15} /><span className="visually-hidden">有文件</span>
           </span>}
+          {row.has_strm && <span className="file-indicator" title="已导出网盘 STRM">STRM</span>}
           {position ? <span className="viewed-time"><Icon name="play" filled size={12} />已看 {playbackTime(position.seconds)}</span>
             : work.runtime_seconds && work.runtime_seconds > 0 ? <span>{playbackTime(work.runtime_seconds)}</span> : null}
         </div>

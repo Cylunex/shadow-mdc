@@ -16,7 +16,7 @@ it("opens the latest populated year and restores the chosen year without loading
   ].map(row => ({ ...row, title: row.slug, id: row.slug }));
   vi.mocked(api.javrankingSections).mockResolvedValue({ sections });
   vi.mocked(api.javrankingList).mockImplementation(async slug => ({
-    section: sections.find(row => row.slug === slug)!, items: [{ title: slug, position: 1 }],
+    section: sections.find(row => row.slug === slug)!, items: [{ title: slug, position: 1, state: "catalog_only", work_id: "local" }],
   }));
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("sessionStorage", memoryStorage());
@@ -25,6 +25,7 @@ it("opens the latest populated year and restores the chosen year without loading
   const render = () => root.render(<DiscoverPanel busy={null} report={vi.fn()} onSeeded={vi.fn()} />);
   try {
     await act(async () => render());
+    expect(el.querySelector(".dense-rank-card")?.textContent?.match(/已入库/g)).toHaveLength(1);
     await act(async () => [...el.querySelectorAll("button")].find(node => node.textContent === "年榜 TOP250")!.click());
     expect(el.querySelector(".dense-rank-card h2")?.textContent).toBe("last");
     await act(async () => el.querySelector<HTMLButtonElement>('[title="old"]')!.click());

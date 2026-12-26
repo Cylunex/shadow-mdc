@@ -117,6 +117,8 @@ class MediaAvailability(StrEnum):
 
     ALL = "all"
     FILES = "files"
+    LOCAL = "local"
+    STRM = "strm"
     EMBY = "emby"
     METADATA = "metadata"
     UNDOWNLOADED = "undownloaded"

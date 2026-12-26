@@ -66,3 +66,21 @@ def test_build_pipeline_status_counts_export_and_emby_needs(tmp_path: Path) -> N
     assert snap["stages"]["emby"]["ready"] is False
     assert any("api_key" in item for item in snap["stages"]["emby"]["needs"])
     assert snap["stages"]["offline"]["auto_export_on_complete"] is True
+
+
+def test_exact_export_cap_is_not_truncated(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from shadow_mdc.services.pipeline_status import _scan_export_tree
+
+    def add(name: str) -> None:
+        path = tmp_path / name
+        path.mkdir()
+        (path / ".shadow-strm.json").write_text("{}")
+        (path / "movie.strm").write_text("test")
+
+    with patch("shadow_mdc.services.pipeline_status._EXPORT_SAMPLE_CAP", 1):
+        add("first")
+        assert not _scan_export_tree(tmp_path)["truncated"]
+        add("second")
+        assert _scan_export_tree(tmp_path)["truncated"]

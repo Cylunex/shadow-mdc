@@ -23,6 +23,7 @@ export function offlineDirectoryLabel(task: PanOfflineTask): string {
 
 export function offlineTaskLabel(task: PanOfflineTask): string {
   switch (task.download_state) {
+    case "result_missing": return "未匹配到远端文件";
     case "verifying": return "下载完成 · 正在核对文件";
     case "cancelling": return "正在取消";
     case "switching":

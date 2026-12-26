@@ -46,6 +46,7 @@ from .pan import (
     write_offline_strm_changed,
 )
 from .pan_common import VideoListing
+from .path_filter import FilterWordsStore, MediaPathFilter, default_filter_words
 from .strm_export import (
     ExportResult,
     MigrateResult,
@@ -53,6 +54,7 @@ from .strm_export import (
     RematerializeResult,
     RewriteResult,
     StrmConfigError,
+    excluded_video,
     export_source_scope,
     export_work,
     map_to_emby_path,
@@ -126,6 +128,7 @@ class PanOfflinePoller:
         data_dir: Path | None = None,
         artwork_max_bytes: int = 25 * 1024 * 1024,
         subtitles: SubtitleCatFetcher | None = None,
+        filter_words_store: FilterWordsStore | None = None,
     ):
         self._database = database
         self._pan = pan
@@ -140,6 +143,7 @@ class PanOfflinePoller:
         self._owns_notifier = notifier is None
         self._data_dir = data_dir
         self._subtitles = subtitles
+        self._filter_words_store = filter_words_store
         self._artwork_max_bytes = artwork_max_bytes
         self._task: asyncio.Task[None] | None = None
         # Delete reconcile walks every export folder; it runs on its own task so a
@@ -159,6 +163,10 @@ class PanOfflinePoller:
     @property
     def notifier(self) -> EmbyNotifier:
         return self._notifier
+
+    def _path_filter(self) -> MediaPathFilter:
+        store = self._filter_words_store
+        return MediaPathFilter(store.load().words if store else default_filter_words())
 
     def _load_state(self) -> None:
         if self._state_path is None or not self._state_path.is_file():
@@ -480,6 +488,7 @@ class PanOfflinePoller:
                             settings=cfg,
                             code=code,
                             videos=videos,
+                            path_filter=self._path_filter(),
                             work=work,
                             identities=identities,
                             series_names=repo.series_names_for_work(work.id) if work is not None else None,
@@ -492,6 +501,8 @@ class PanOfflinePoller:
                 except Exception as exc:
                     logger.warning("STRM export failed: %s: %s", type(exc).__name__, exc)
                     error = f"STRM export failed: {exc}"[:500]
+            elif remote_name and excluded_video(remote_path or remote_name, self._path_filter()):
+                error = "候选视频已被过滤 · 未导出 STRM"
             elif cfg.strm_mode != "relay":
                 # Legacy OpenList single-locator path when the walk found nothing.
                 try:
@@ -780,6 +791,7 @@ class PanOfflinePoller:
                             settings=cfg,
                             code=code,
                             videos=videos,
+                            path_filter=self._path_filter(),
                             work=work,
                             identities=identities,
                             series_names=repo.series_names_for_work(work.id) if work is not None else None,

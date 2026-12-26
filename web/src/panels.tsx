@@ -849,7 +849,7 @@ export function FilterWordsEditor() {
     void api.filterWords()
       .then((rules) => {
         setValue(rules.words.join("\n"));
-        setStatus("每行一个普通关键词；匹配相对路径，不支持正则，空行会被忽略。");
+        setStatus("扫描和离线导出 STRM 时按相对路径匹配。每行一个关键词，忽略空行，不支持正则表达式。");
       })
       .catch((error: unknown) => setStatus(errorMessage(error)));
   }, []);
@@ -860,7 +860,7 @@ export function FilterWordsEditor() {
       const words = value.split(/\r?\n/).map((word) => word.trim()).filter(Boolean);
       const saved = await api.saveFilterWords({ words });
       setValue(saved.words.join("\n"));
-      setStatus(`已保存 ${saved.words.length} 条规则，下一次扫描时生效。`);
+      setStatus(`已保存 ${saved.words.length} 条规则，下次扫描和离线导出 STRM 时生效。`);
     } catch (error) {
       setStatus(errorMessage(error));
     } finally {

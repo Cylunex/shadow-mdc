@@ -55,6 +55,9 @@ def _scan_export_tree(root: Path | None) -> dict[str, Any]:
     managed_parents: set[Path] = set()
     truncated = False
     for sidecar in path.rglob(SIDECAR_NAME):
+        if export_dirs >= _EXPORT_SAMPLE_CAP:
+            truncated = True
+            break
         directory = sidecar.parent
         export_dirs += 1
         managed_parents.add(directory)
@@ -66,9 +69,6 @@ def _scan_export_tree(root: Path | None) -> dict[str, Any]:
             with_nfo += 1
         elif has_strm:
             missing_nfo += 1
-        if export_dirs >= _EXPORT_SAMPLE_CAP:
-            truncated = True
-            break
     # Orphan .strm = file whose parent has no sidecar (not managed by shadow-mdc).
     scanned_strm = 0
     for strm in path.rglob("*.strm"):
@@ -110,6 +110,13 @@ def build_pipeline_status(
     cfg = pan.config_store.load()
     pan_status = pan.status()
     offline_counts = _count_offline_by_status(repo)
+    # Failover can leave many attempts for one work, including works later exported.
+    exported = select(PanOfflineTask.work_id).where(
+        PanOfflineTask.status.in_(("done", "completed")), PanOfflineTask.strm_path != "",
+    )
+    failed_without_export = repo._session.scalar(select(func.count(
+        func.distinct(PanOfflineTask.work_id),
+    )).where(PanOfflineTask.status == "failed", ~PanOfflineTask.work_id.in_(exported)))
     recent = [
         {
             "id": row.id,
@@ -170,6 +177,7 @@ def build_pipeline_status(
                 "running": offline_counts.get("running", 0),
                 "done": offline_counts.get("done", 0),
                 "failed": offline_counts.get("failed", 0),
+                "failed_without_export": failed_without_export,
                 "other": sum(
                     count
                     for status, count in offline_counts.items()
@@ -189,6 +197,7 @@ def build_pipeline_status(
             "with_strm": export["with_strm"],
             "orphan_strm_files": export["orphan_strm_files"],
             "truncated": export["truncated"],
+            "directory_limit": _EXPORT_SAMPLE_CAP,
             "maintenance_running": maintenance.running,
             "last_reconcile_at": maintenance.last_reconcile_at,
             "last_reconcile": maintenance.last_reconcile,

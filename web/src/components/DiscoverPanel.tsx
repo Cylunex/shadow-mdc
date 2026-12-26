@@ -72,6 +72,7 @@ export function DiscoverPanel({ busy, report, onSeeded, onOpenWork, onFilterByCo
   const [jrList, setJrList] = useState<JavRankingList | null>(null);
   const [jrSeeding, setJrSeeding] = useState(false);
   const requestRef = useRef<AbortController | null>(null);
+  const checkedRevision = useRef<string | null>(null);
   const blocked = loading || busy === "discover" || jrSeeding;
 
   useEffect(() => () => requestRef.current?.abort(), []);
@@ -127,6 +128,19 @@ export function DiscoverPanel({ busy, report, onSeeded, onOpenWork, onFilterByCo
     setJrList(detail);
     setJrSections(current => current.map(section => section.slug === selected.slug ? detail.section : section));
     report(`「${detail.section.title}」${detail.items.length} 条`);
+    // Keep the cached page interactive. Only recheck the incomplete list, once per revision.
+    const revision = detail.revision ?? String(detail.section.fetched_at);
+    if (!refresh && selected.slug === "most-awarded-videos" && detail.items.length < 100 &&
+        checkedRevision.current !== revision && detail.section.fetched_at &&
+        Date.now() / 1000 - detail.section.fetched_at > 12 * 3600) {
+      checkedRevision.current = revision;
+      void api.javrankingList(selected.slug, true, signal).then(fresh => {
+        if (signal.aborted || fresh.items.length <= detail.items.length) return;
+        setJrList(fresh);
+        setJrSections(current => current.map(section => section.slug === selected.slug ? fresh.section : section));
+        report(`「${fresh.section.title}」已更新，共 ${fresh.items.length} 条`);
+      }).catch(() => { /* The partial list and its refresh hint remain available. */ });
+    }
   }
 
   async function searchCode(value: string, signal: AbortSignal) {
@@ -267,6 +281,8 @@ export function DiscoverPanel({ busy, report, onSeeded, onOpenWork, onFilterByCo
             {jrList && (
               <span className="muted">
                 {jrList.section.title} · {jrList.items.length} 条
+                {jrList.section.slug === "most-awarded-videos" && jrList.items.length < 100 &&
+                  " · 当前榜单数据不完整，可刷新缓存"}
                 {jrList.revision ? ` · rev ${jrList.revision.slice(0, 8)}` : ""}
               </span>
             )}
@@ -344,14 +360,14 @@ export function DiscoverPanel({ busy, report, onSeeded, onOpenWork, onFilterByCo
                       <div className="poster-fallback" aria-hidden />
                     )}
                     <span className="rank-badge overlay-rank">#{item.position}</span>
-                    {cataloged && <span className="in-library-badge">已入库</span>}
+                    {cataloged && <span className="in-library-badge">{stateLabel(item.state ?? "catalog_only")}</span>}
                     {linked && item.work_id && wantSet.has(item.work_id) && (
                       <span className="want-badge">想看</span>
                     )}
                   </div>
                   <div>
-                    {item.state && (
-                      <span className={`pill${cataloged ? " pill-in-library" : ""}`}>
+                    {item.state && !cataloged && (
+                      <span className="pill">
                         {stateLabel(item.state)}
                       </span>
                     )}

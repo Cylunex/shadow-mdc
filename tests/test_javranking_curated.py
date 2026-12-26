@@ -200,3 +200,20 @@ def test_enrich_curated_videos_with_covers_from_search_index() -> None:
     # Idempotent when covers already present
     again = enrich_curated_videos_with_covers(enriched, index.videos)
     assert again[0].cover_url == enriched[0].cover_url
+
+
+async def test_incomplete_awards_cache_revalidates_without_losing_entries(tmp_path: Path) -> None:
+    slug = "most-awarded-videos"
+    md = (FIXTURES / "most-awarded-videos.md").read_text(encoding="utf-8")
+    responses = [md, md + md, md]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(".md"):
+            return httpx.Response(200, text=responses.pop(0))
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        cache = JavRankingIndexCache(tmp_path, client=client, soft_revalidate_s=-1)
+        assert len((await cache.load_curated_list(slug)).videos) == 5
+        assert len((await cache.load_curated_list(slug)).videos) == 10
+        assert len((await cache.load_curated_list(slug, force_refresh=True)).videos) == 10

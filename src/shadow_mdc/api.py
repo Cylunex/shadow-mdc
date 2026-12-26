@@ -634,6 +634,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     task_events = TaskEventHub()
     pan_poller = PanOfflinePoller(
         database=database,
+        filter_words_store=filter_words_store,
         pan=pan_service,
         media_server_store=media_server_store,
         http=client,

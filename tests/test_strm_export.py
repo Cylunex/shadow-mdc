@@ -34,6 +34,7 @@ from shadow_mdc.services.pan import (
     build_strm_locator,
     is_file_gone_error,
 )
+from shadow_mdc.services.path_filter import MediaPathFilter
 from shadow_mdc.services.strm_export import (
     build_relay_locator,
     export_work,
@@ -855,3 +856,22 @@ def test_reconcile_preserves_unlisted_strm(tmp_path: Path) -> None:
     assert ghost.exists()
     assert (folder / "KEEP-1-cd1.strm").is_file()
     assert (folder / "KEEP-1-cd2.strm").is_file()
+
+
+def test_export_applies_scan_rules_and_preserves_real_parts(tmp_path: Path) -> None:
+    ads = [_video("a", "下载APP.mp4"), _video("b", "18+游戏大全.mp4")]
+    main = _video("m", "ABC-123-LTX.mp4", 4000)
+    assert [e.file_id for e in plan_strm_entries("ABC-123", [*ads, main])] == ["m"]
+    assert not plan_strm_entries("ABC-123", ads)
+    assert strm_export.detect_part_number(main.name) is None
+    rules = MediaPathFilter(["custom"])
+    videos = [_video("1", "ABC-123.mp4", 4, "/pack/custom/ABC-123.mp4"),
+              _video("2", "intro.mp4", 50), main, _video("3", "preview.mp4")]
+    cfg = _relay_settings(tmp_path)
+    result = export_work(settings=cfg, code="ABC-123", videos=videos, path_filter=rules)
+    assert [e.file_id for e in read_sidecar(result.directory)] == ["m", "2"]
+    with pytest.raises(ValueError, match="过滤"):
+        export_work(settings=cfg, code="ABC-123", videos=ads)
+    assert all(p.exists() for p in result.strm_paths)
+    parts = [_video("2", "ABC-123-part2.mp4", 300), _video("1", "ABC-123-part1.mp4", 5)]
+    assert [e.file_id for e in plan_strm_entries("ABC-123", parts)] == ["1", "2"]
