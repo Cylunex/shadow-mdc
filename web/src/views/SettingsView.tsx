@@ -46,7 +46,22 @@ export function SettingsView({ navigate, busy, run, report }: Props) {
   const [olBrowseItems, setOlBrowseItems] = useState<Array<{ name: string; path: string }>>([]);
   const [browseItems, setBrowseItems] = useState<Array<{ id: string; name: string; is_directory: boolean }>>([]);
   const [pipeline, setPipeline] = useState<PanPipeline | null>(null);
+  const [pipelineError, setPipelineError] = useState(false);
+  const pipelineRead = useRef(0);
   const panRead = useRef(0);
+
+  const reloadPipeline = async () => {
+    const generation = ++pipelineRead.current;
+    setPipelineError(false);
+    try {
+      const value = await queryClient.fetchQuery(resources.pipeline());
+      if (generation === pipelineRead.current) setPipeline(value);
+    } catch {
+      if (generation !== pipelineRead.current) return;
+      setPipelineError(true);
+      throw new Error("管线状态读取失败，请稍后重试");
+    }
+  };
 
   const reloadPan = async () => {
     const generation = ++panRead.current;
@@ -71,9 +86,7 @@ export function SettingsView({ navigate, busy, run, report }: Props) {
         setOlUserDraft(settings.openlist_username ?? "");
         if (settings.openlist_offline_path) setOlBrowsePath(settings.openlist_offline_path);
       }).catch(() => undefined),
-      queryClient.fetchQuery(resources.pipeline()).then((value) => {
-        if (generation === panRead.current) setPipeline(value);
-      }).catch(() => undefined),
+      reloadPipeline().catch(() => undefined),
     ]);
   };
 
@@ -106,7 +119,7 @@ export function SettingsView({ navigate, busy, run, report }: Props) {
           setMediaError(error instanceof Error ? error.message : String(error));
         }
       });
-    return () => { active = false; ++panRead.current; };
+    return () => { active = false; ++panRead.current; ++pipelineRead.current; };
   }, []);
 
   useEffect(() => {
@@ -774,7 +787,7 @@ export function SettingsView({ navigate, busy, run, report }: Props) {
               disabled={busy === "pipeline-refresh"}
               onClick={() => {
                 void run("pipeline-refresh", async () => {
-                  await reloadPan();
+                  await reloadPipeline();
                   report("管线状态已刷新");
                 }, "none");
               }}
@@ -792,6 +805,7 @@ export function SettingsView({ navigate, busy, run, report }: Props) {
               }}
             >增量对账 / 清孤儿 STRM</button>
           </div>
+          {pipelineError && <p role="alert">管线状态读取失败，请稍后重试。{pipeline && "下方为上次读取的结果。"}</p>}
           {pipeline ? (
             <div className="magnet-list">
               <div className="magnet-row">
@@ -811,9 +825,9 @@ export function SettingsView({ navigate, busy, run, report }: Props) {
                 <small className="muted">
                   {pipeline.stages.strm.enabled ? "开启" : "关闭"}
                   {pipeline.stages.strm.truncated && <> · 抽样统计（最多 {pipeline.stages.strm.directory_limit ?? pipeline.stages.strm.export_dirs} 个目录，非全量）</>}
-                  {" · "}目录 {pipeline.stages.strm.export_dirs}
-                  {" · "}有 STRM {pipeline.stages.strm.with_strm}
-                  {" · "}孤儿 {pipeline.stages.strm.orphan_strm_files}
+                  {pipeline.stages.strm.truncated && !pipeline.stages.strm.export_dirs ?
+                    " · 暂未读到导出目录，请稍后刷新" :
+                    <> · 目录 {pipeline.stages.strm.export_dirs} · 有 STRM {pipeline.stages.strm.with_strm} · 孤儿 {pipeline.stages.strm.orphan_strm_files}</>}
                   {pipeline.stages.strm.maintenance_running ? ` · 维护中 ${pipeline.stages.strm.maintenance_running}` : ""}
                   {pipeline.stages.strm.config_errors.length > 0 ? ` · 配置问题 ${pipeline.stages.strm.config_errors.length}` : ""}
                   {!!pipeline.stages.strm.last_reconcile?.deferred &&
@@ -823,9 +837,9 @@ export function SettingsView({ navigate, busy, run, report }: Props) {
               <div className="magnet-row">
                 <span>③ NFO</span>
                 <small className="muted">
-                  {pipeline.stages.strm.truncated && "同批抽样 · "}
-                  有 NFO {pipeline.stages.nfo.with_nfo}
-                  {" · "}缺 NFO {pipeline.stages.nfo.missing_nfo}
+                  {pipeline.stages.strm.truncated && !pipeline.stages.strm.export_dirs ?
+                    "暂无抽样结果" :
+                    <>{pipeline.stages.strm.truncated && "同批抽样 · "}有 NFO {pipeline.stages.nfo.with_nfo} · 缺 NFO {pipeline.stages.nfo.missing_nfo}</>}
                 </small>
               </div>
               <div className="magnet-row">
@@ -842,8 +856,8 @@ export function SettingsView({ navigate, busy, run, report }: Props) {
                 </p>
               )}
             </div>
-          ) : (
-            <p className="muted">管线状态尚未加载。</p>
+          ) : !pipelineError && (
+            <p className="muted" role="status">正在读取管线状态和导出目录…</p>
           )}
         </article>
 

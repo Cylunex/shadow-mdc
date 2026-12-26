@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from shadow_mdc.services.media_server import MediaServerSettings
 from shadow_mdc.services.pan import PanSettings, RemoteVideo
-from shadow_mdc.services.pipeline_status import build_pipeline_status
+from shadow_mdc.services.pipeline_status import _scan_export_tree, build_pipeline_status
 from shadow_mdc.services.strm_export import export_work
 
 
@@ -69,10 +69,6 @@ def test_build_pipeline_status_counts_export_and_emby_needs(tmp_path: Path) -> N
 
 
 def test_exact_export_cap_is_not_truncated(tmp_path: Path) -> None:
-    from unittest.mock import patch
-
-    from shadow_mdc.services.pipeline_status import _scan_export_tree
-
     def add(name: str) -> None:
         path = tmp_path / name
         path.mkdir()
@@ -84,3 +80,26 @@ def test_exact_export_cap_is_not_truncated(tmp_path: Path) -> None:
         assert not _scan_export_tree(tmp_path)["truncated"]
         add("second")
         assert _scan_export_tree(tmp_path)["truncated"]
+
+
+def test_slow_scan_stops_at_directory_boundary(tmp_path: Path) -> None:
+    (tmp_path / ".shadow-strm.json").write_text("{}")
+    (tmp_path / "one.strm").touch()
+    (tmp_path / "two.strm").touch()
+    (tmp_path / "meta.nfo").touch()
+    child = tmp_path / "more"
+    child.mkdir()
+    (child / "other.strm").touch()
+    with patch("shadow_mdc.services.pipeline_status.time.monotonic", side_effect=[0.0, 10.0]):
+        partial = _scan_export_tree(tmp_path)
+    assert partial["truncated"]
+    assert partial["with_nfo"] == partial["with_strm"] == partial["export_dirs"] == 1
+    assert partial["orphan_strm_files"] == partial["missing_nfo"] == 0
+    complete = _scan_export_tree(tmp_path)
+    assert complete["orphan_strm_files"] == 1
+    assert not complete["truncated"]
+
+
+def test_unreadable_root_cannot_report_complete_empty_library(tmp_path: Path) -> None:
+    assert _scan_export_tree(tmp_path / "unmounted")["truncated"]
+    assert not _scan_export_tree(None)["truncated"]
