@@ -72,6 +72,7 @@ from .db.models import (
     Collection,
     MediaAsset,
     MediaEmbyBinding,
+    PanOfflineTask,
     Work,
     WorkActor,
     WorkClassification,
@@ -189,6 +190,7 @@ class CatalogCard(BaseModel):
     category: str = "Other"
     release_date: str | None = None
     has_local_media: bool = False
+    has_strm: bool = False
     rating_value: float | None = None
     rating_max: float | None = None
     javranking_rank: int | None = None
@@ -768,7 +770,10 @@ def build_catalog_router(
             statement = statement.where(year >= filters.year_from)
         if filters.year_to is not None:
             statement = statement.where(year <= filters.year_to)
-        files = exists(select(1).where(MediaAsset.work_id == Work.id, MediaAsset.visible))
+        local = exists(select(1).where(MediaAsset.work_id == Work.id, MediaAsset.visible))
+        # A finished export is a file receipt, not proof of Emby indexing or playback.
+        exported = Work.id.in_(select(PanOfflineTask.work_id).where(*_export_conditions()))
+        files = or_(local, exported)
         emby = exists(select(1).where(MediaEmbyBinding.work_id == Work.id))
         if filters.wanted_filter is not None:
             wanted = Work.id.in_(runtime(request).library_prefs_store.load().want_list)
@@ -777,6 +782,10 @@ def build_catalog_router(
             statement = statement.where(~files)
         elif filters.media_availability == "files":
             statement = statement.where(files)
+        elif filters.media_availability == "local":
+            statement = statement.where(local)
+        elif filters.media_availability == "strm":
+            statement = statement.where(exported)
         elif filters.media_availability == "emby":
             statement = statement.where(emby)
         elif filters.media_availability == "metadata":
@@ -893,6 +902,13 @@ def build_catalog_router(
         cards = work_cards(request, session, [work for work, _ in rows[:filters.limit]], order.honors)
         return CatalogPage(items=cards, next_cursor=next_cursor, total=total)
 
+    def _export_conditions() -> tuple[ColumnElement[bool], ...]:
+        return (
+            PanOfflineTask.status.in_(("done", "completed")),
+            PanOfflineTask.strm_path.is_not(None),
+            PanOfflineTask.strm_path != "",
+        )
+
     def work_cards(
         request: Request, session: Session, rows: list[Work],
         honors: dict[str, WorkJavRankingInfo] | None = None,
@@ -911,7 +927,10 @@ def build_catalog_router(
         images = resolve_work_display_images(rows, data_dir=data_dir) if web else {}
         local_ids = set(session.scalars(select(MediaAsset.work_id).where(
             MediaAsset.work_id.in_(work_ids), MediaAsset.visible,
-        ))) if web else set()
+        )))
+        exported_ids = set(session.scalars(select(PanOfflineTask.work_id).where(
+            PanOfflineTask.work_id.in_(work_ids), *_export_conditions(),
+        )))
         if web and honors is None:
             honors = JavRankingIndexCache(data_dir / "javranking").read_honors_map()
         cards: list[CatalogCard] = []
@@ -920,6 +939,7 @@ def build_catalog_router(
             card = _card(work, year=years.get(work.id), actors=names.get(work.id, work.actors), poster=poster)
             card.classification_refs.update(refs[work.id].items())
             card.has_local_media = work.id in local_ids
+            card.has_strm = work.id in exported_ids
             if web and honors and (honor := honors.get(ranking_code_key(card.code))):
                 card.javranking_rank, card.javranking_score = honor.rank, honor.score
             cards.append(card)

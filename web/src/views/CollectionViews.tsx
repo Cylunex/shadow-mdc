@@ -122,7 +122,7 @@ export function DownloadsView({ onOpenWork, navigate, report }: Actions & { repo
             <button type="button" className="ghost" onClick={() => onOpenWork(task.work_id)}>作品详情</button>
             {task.can_switch && <button type="button" className="ghost" disabled={offlineAction !== null}
               onClick={() => void controlOffline(task.id, "next")}>换磁力</button>}
-            {task.can_cancel && !["cancelling", "switching", "submitting"].includes(task.download_state ?? "") && (
+            {task.can_cancel && task.status === "running" && !["cancelling", "switching", "submitting"].includes(task.download_state ?? "") && (
               <button type="button" className="ghost" disabled={offlineAction !== null}
                 onClick={() => void controlOffline(task.id, "cancel")}>取消下载</button>
             )}

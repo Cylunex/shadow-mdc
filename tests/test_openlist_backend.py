@@ -32,6 +32,7 @@ from shadow_mdc.services.offline_recovery import (
     seed_recovery,
 )
 from shadow_mdc.services.openlist import (
+    OpenListEntry,
     build_openlist_d_url,
     code_pattern,
     looks_like_exists_error,
@@ -1191,3 +1192,23 @@ def test_settings_credentials_test_and_relay_endpoints(
         back = client.put("/api/pan/settings", json={"pan_backend": "115_open"})
         assert back.json()["pan_backend"] == "115_open"
         assert client.get("/api/pan/status").json()["provider"] == "115"
+
+
+async def test_fc2_result_alias_requires_an_unambiguous_serial(tmp_path: Path) -> None:
+    pan = _pan(tmp_path, FakeOpenList())
+    service = pan.openlist
+    names = ["FC2-PPV-1234567", "FC2-PPV-12345678", "XFC2-1234567", "FC2-1234567A"]
+    items = [OpenListEntry(name, TARGET + "/" + name, True) for name in names]
+
+    async def lookup(code: str, name: str | None = None) -> OpenListEntry | None:
+        return await service.find_result(TARGET, work_code=code, display_name=name, since=None, entries=items)
+
+    try:
+        assert await lookup("FC2-1234567") == items[0]
+        assert await lookup("FC2-PPV-1234567") == items[0]
+        assert await lookup("FC2-123456") is None
+        items.append(OpenListEntry("fc2_1234567", TARGET + "/fc2_1234567", True))
+        assert await lookup("FC2-1234567") is None
+        assert await lookup("FC2-1234567", names[0]) == items[0]
+    finally:
+        await pan.aclose()

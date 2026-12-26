@@ -965,13 +965,16 @@ class JavRankingIndexCache:
             raise ValueError(f"unsupported curated list slug: {slug}")
         now = time.time()
         cached = self.read_curated_list(slug)
-        if (
-            not force_refresh
-            and cached is not None
-            and cached.locale == self.locale
-            and (now - cached.fetched_at) <= self.hard_ttl_s
-        ):
-            return self.enrich_curated_list_covers(cached)
+        if not force_refresh and cached and cached.locale == self.locale:
+            age = now - cached.fetched_at
+            partial = slug == "most-awarded-videos" and len(cached.videos) < 100
+            if age <= (self.soft_revalidate_s if partial else self.hard_ttl_s):
+                return self.enrich_curated_list_covers(cached)
+            try:
+                return await self.fetch_curated_list(slug)
+            except (httpx.HTTPError, OSError, ValueError):
+                logger.warning("Keeping cached ranking after refresh failure: %s", slug)
+                return self.enrich_curated_list_covers(cached)
         return await self.fetch_curated_list(slug)
 
     async def load_curated_lists(
@@ -1046,6 +1049,23 @@ class JavRankingIndexCache:
                     raw_for_revision = ""
         except Exception as exc:
             logger.warning("javranking markdown list fetch failed (%s): %s", slug, exc)
+
+        if slug == "most-awarded-videos" and 0 < len(videos) < 100:
+            # Prefer a complete list from a single revision. Never synthesize ranks.
+            try:
+                alt = await self._get_with_fallback(html_path)
+                alt.raise_for_status()
+                url, candidates, _ = parse_item_list_json_ld(alt.text, kind="videos")
+                if (len(candidates) == 100 and len({v.code for v in candidates if v.code}) == 100
+                        and [v.position for v in candidates] == list(range(1, 101))):
+                    canonical, videos = url, candidates
+                    raw_for_revision, source_format = alt.text, "html-jsonld"
+            except (httpx.HTTPError, OSError, ValueError):
+                logger.warning("Could not verify the partial awards list against HTML")
+            if len(videos) < 100:
+                previous = self.read_curated_list(slug)
+                if previous and previous.locale == self.locale and len(previous.videos) > len(videos):
+                    return self.enrich_curated_list_covers(previous)
 
         if not videos and not actors:
             html_res = await self._get_with_fallback(html_path)

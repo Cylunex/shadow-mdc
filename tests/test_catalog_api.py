@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from shadow_mdc.api import app
-from shadow_mdc.db.models import Actor, Collection, Work, WorkActor, WorkCollection
+from shadow_mdc.db.models import Actor, Collection, PanOfflineTask, Work, WorkActor, WorkCollection
 from shadow_mdc.services.media_server import MediaServerSettings
 from shadow_mdc.services.non_jav_actor_catalog import NonJavActorProfile
 from shadow_mdc.services.playback import (
@@ -623,3 +623,27 @@ def test_people_page_and_revision_share_the_same_sqlite_snapshot(
                 assert _card_snapshot(runtime, fresh) > revision
                 assert {card.id for card in page_cards(fresh, "", "name", 0, 10)} == {"old", "new"}
             assert [card.id for card in page_cards(reader, "", "name", 0, 10)] == ["old"]
+
+
+def test_catalog_separates_export_receipts_from_local_assets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'catalog.db'}")
+    with TestClient(app) as client:
+        with app.state.runtime.database.session() as session:
+            session.add_all([Work(id="a", title="Cloud"), Work(id="b", title="Metadata")])
+            session.flush()
+            for i, (work_id, status, path) in enumerate((
+                ("a", "done", "a.strm"), ("a", "completed", "b.strm"),
+                ("b", "failed", "c.strm"), ("b", "done", ""),
+            )):
+                session.add(PanOfflineTask(work_id=work_id, directory_id="d", status=status,
+                                           info_hash=str(i), strm_path=path))
+        for key, expected in (("local", []), ("files", ["a"]), ("strm", ["a"]),
+                              ("metadata", ["b"]), ("undownloaded", ["b"])):
+            result = client.post("/api/catalog/works/query", json={"availability": key}).json()
+            assert [item["id"] for item in result["items"]] == expected
+            if expected:
+                assert result["items"][0]["has_local_media"] is False
+                assert result["items"][0]["has_strm"] == (expected == ["a"])

@@ -16,7 +16,7 @@ export type CatalogStatus = z.infer<typeof catalogStatusSchema>;
 /** The retired local grid has no Emby binding data; keep its supported preset subset explicit. */
 export const legacyWorkStatusSchema = catalogStatusSchema.extract(["all", "undownloaded", "want", "downloaded"]);
 export type LegacyWorkStatus = z.infer<typeof legacyWorkStatusSchema>;
-export const mediaAvailabilitySchema = z.enum(["all", "files", "emby", "metadata", "undownloaded"]);
+export const mediaAvailabilitySchema = z.enum(["all", "files", "local", "strm", "emby", "metadata", "undownloaded"]);
 export type MediaAvailability = z.infer<typeof mediaAvailabilitySchema>;
 export const libraryPresenceSchema = z.enum(["absent", "catalog_only", "in_library"]);
 export const organizationKindSchema = z.enum(["organization", "studio", "label", "platform"]);

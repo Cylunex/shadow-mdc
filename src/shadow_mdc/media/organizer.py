@@ -438,6 +438,12 @@ def _fit_relative_path(root: Path, relative: Path, *, max_path_units: int) -> Pa
     parts = list(relative.parts)
     if not parts:
         raise ValueError("organize template rendered empty")
+    # SMB clients measure UTF-16 units, but the NAS also enforces a byte limit
+    # for every path component, including directories under a short root.
+    parts = [
+        _shorten_segment(part, _utf16_units(part), preserve_extension=i == len(parts) - 1)
+        for i, part in enumerate(parts)
+    ]
     root_units = _utf16_units(str(root))
     separator_units = len(parts)
     available_units = max_path_units - root_units - separator_units
@@ -466,28 +472,24 @@ def _fit_relative_path(root: Path, relative: Path, *, max_path_units: int) -> Pa
 
 
 def _shorten_segment(value: str, max_units: int, *, preserve_extension: bool) -> str:
-    if _utf16_units(value) <= max_units:
+    if _utf16_units(value) <= max_units and len(value.encode("utf-8")) <= 255:
         return value
     extension = Path(value).suffix if preserve_extension else ""
     stem = value[: -len(extension)] if extension else value
     digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:8]
     marker = f"~{digest}"
     prefix_units = max_units - _utf16_units(marker) - _utf16_units(extension)
-    if prefix_units < 1:
-        raise ValueError("organize path segment cannot be shortened safely")
-    return f"{_truncate_utf16(stem, prefix_units).rstrip(' .')}{marker}{extension}"
-
-
-def _truncate_utf16(value: str, max_units: int) -> str:
-    result: list[str] = []
-    used = 0
-    for character in value:
-        units = _utf16_units(character)
-        if used + units > max_units:
+    prefix_bytes = 255 - len((marker + extension).encode("utf-8"))
+    prefix: list[str] = []
+    for character in stem:
+        prefix_units -= _utf16_units(character)
+        prefix_bytes -= len(character.encode("utf-8"))
+        if prefix_units < 0 or prefix_bytes < 0:
             break
-        result.append(character)
-        used += units
-    return "".join(result)
+        prefix.append(character)
+    if not prefix:
+        raise ValueError("organize path segment cannot be shortened safely")
+    return "".join(prefix).rstrip(" .") + marker + extension
 
 
 def _utf16_units(value: str) -> int:

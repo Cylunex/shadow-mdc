@@ -973,6 +973,7 @@ export const panPipelineSchema = z.object({
         running: z.number(),
         done: z.number(),
         failed: z.number(),
+        failed_without_export: z.number().optional(),
         other: z.number().optional().default(0)
       }),
       auto_export_on_complete: z.boolean().optional(),
@@ -988,6 +989,7 @@ export const panPipelineSchema = z.object({
       with_strm: z.number().optional().default(0),
       orphan_strm_files: z.number().optional().default(0),
       truncated: z.boolean().optional(),
+      directory_limit: z.number().optional(),
       maintenance_running: z.string().nullable().optional(),
       last_reconcile_at: z.string().nullable().optional(),
       last_reconcile: z.object({ deferred: z.number().optional() }).passthrough().optional().nullable(),

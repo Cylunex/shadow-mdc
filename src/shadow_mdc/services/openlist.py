@@ -39,6 +39,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict
 
 from ..media.magnets import info_hash_from_uri
+from ..normalize_code import normalize_code
 from .archive_result import ARCHIVES, inspect_archive
 from .pan_common import (
     AuthRejectionStore,
@@ -206,6 +207,14 @@ def code_pattern(code: str | None) -> re.Pattern[str] | None:
 
     if not code:
         return None
+    # Catalog identities omit PPV, while 115 commonly retains it in folder names.
+    # Keep the serial intact and disallow neighbouring codes and edition letters.
+    fc2 = re.fullmatch(r"FC2-?(\d+)", normalize_code(code))
+    if fc2:
+        return re.compile(
+            rf"(?<![A-Za-z0-9])FC2[-_ .]*(?:PPV[-_ .]*)?{fc2[1]}(?![A-Za-z0-9])",
+            re.IGNORECASE,
+        )
     chunks = re.findall(r"[A-Za-z]+|\d+", code)
     if not chunks:
         return None
@@ -1024,6 +1033,10 @@ class OpenListService:
         pattern = code_pattern(work_code)
         if pattern is not None:
             matches = [entry for entry in entries if pattern.search(entry.name)]
+            if len(matches) > 1 and normalize_code(work_code).startswith("FC2"):
+                # No exact display-name match above. The newest edition may belong
+                # to a different attempt in a shared target.
+                return None
             if matches:
                 return max(matches, key=lambda item: item.modified or datetime.min.replace(tzinfo=UTC))
             return None

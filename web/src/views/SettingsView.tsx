@@ -800,7 +800,9 @@ export function SettingsView({ navigate, busy, run, report }: Props) {
                   {pipeline.stages.offline.connected ? "已连接" : "未就绪"}
                   {" · "}运行 {pipeline.stages.offline.counts.running}
                   {" / "}完成 {pipeline.stages.offline.counts.done}
-                  {" / "}失败 {pipeline.stages.offline.counts.failed}
+                  {" / "}历史失败 {pipeline.stages.offline.counts.failed} 次
+                  {pipeline.stages.offline.counts.failed_without_export != null &&
+                    <> · 失败且无导出记录 {pipeline.stages.offline.counts.failed_without_export} 部</>}
                   {pipeline.stages.offline.auto_export_on_complete ? " · 完成后自动导出" : ""}
                 </small>
               </div>
@@ -808,8 +810,9 @@ export function SettingsView({ navigate, busy, run, report }: Props) {
                 <span>② STRM</span>
                 <small className="muted">
                   {pipeline.stages.strm.enabled ? "开启" : "关闭"}
+                  {pipeline.stages.strm.truncated && <> · 抽样统计（最多 {pipeline.stages.strm.directory_limit ?? pipeline.stages.strm.export_dirs} 个目录，非全量）</>}
                   {" · "}目录 {pipeline.stages.strm.export_dirs}
-                  {" · "}有 strm {pipeline.stages.strm.with_strm}
+                  {" · "}有 STRM {pipeline.stages.strm.with_strm}
                   {" · "}孤儿 {pipeline.stages.strm.orphan_strm_files}
                   {pipeline.stages.strm.maintenance_running ? ` · 维护中 ${pipeline.stages.strm.maintenance_running}` : ""}
                   {pipeline.stages.strm.config_errors.length > 0 ? ` · 配置问题 ${pipeline.stages.strm.config_errors.length}` : ""}
@@ -820,8 +823,9 @@ export function SettingsView({ navigate, busy, run, report }: Props) {
               <div className="magnet-row">
                 <span>③ NFO</span>
                 <small className="muted">
-                  有 nfo {pipeline.stages.nfo.with_nfo}
-                  {" · "}缺 nfo {pipeline.stages.nfo.missing_nfo}
+                  {pipeline.stages.strm.truncated && "同批抽样 · "}
+                  有 NFO {pipeline.stages.nfo.with_nfo}
+                  {" · "}缺 NFO {pipeline.stages.nfo.missing_nfo}
                 </small>
               </div>
               <div className="magnet-row">

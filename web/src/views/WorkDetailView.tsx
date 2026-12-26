@@ -517,7 +517,9 @@ export function WorkDetailView(props: {
           )}
             </div>
             <div className="work-resources" aria-label="作品资源">
-              <button type="button" className="ghost" onClick={() => jumpTo("work-assets")}>关联文件 {work.assets.length}</button>
+              <button type="button" className="ghost" onClick={() => jumpTo("work-assets")}>本地文件 {work.assets.length}</button>
+              {offlineTasks.some(t => t.strm_path && ["done", "completed"].includes(t.status)) &&
+                <button type="button" className="ghost" onClick={() => jumpTo("work-offline")}>已导出 STRM</button>}
               <button type="button" className="ghost" onClick={() => jumpTo("work-magnets")}>磁力 {work.magnets.length}</button>
               {offlineTasks.length > 0 && <button type="button" className="ghost"
                 onClick={() => jumpTo("work-offline")}>离线任务 {offlineTasks.length}</button>}

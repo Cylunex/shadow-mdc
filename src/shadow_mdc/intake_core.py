@@ -632,7 +632,9 @@ def offline_stage(task: PanOfflineTask) -> str:
     if (task.status in {"done", "completed"} and not task.strm_path
             and (archive := archive_stage(task.error or (task.recovery_json or {}).get("archive_result")))):
         return archive
-    if task.error and task.status in {"done", "completed"}:
+    if task.error and task.status in {"done", "completed"} and not (
+        task.strm_path and task.error.startswith("reused existing (")
+    ):
         return "export_failed"
     if task.status in {"done", "completed"}:
         if not task.strm_path:

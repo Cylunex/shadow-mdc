@@ -5,7 +5,7 @@ export type CatalogCard = {
   id: string; title: string; code: string | null; year: number | null; duration_ms: number | null;
   actors: string[]; tags: string[]; poster: string; studio: string | null; category: string;
   release_date: string | null; has_local_media: boolean; rating_value: number | null; rating_max: number | null;
-  javranking_rank: number | null; javranking_score: number | null;
+  javranking_rank: number | null; javranking_score: number | null; has_strm?: boolean;
 };
 export type CatalogPage = { items: CatalogCard[]; next_cursor: string | null; total: number };
 
