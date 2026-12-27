@@ -36,11 +36,11 @@
   display: flex;
   align-items: center;
   flex: none;
-  gap: clamp(18px, 3vw, 54px);
+  gap: clamp(12px, 1.6vw, 30px);
   min-height: var(--top-nav-offset);
   padding: 0 var(--gutter);
   margin: 0;
-  background: rgb(16 17 21 / 94%);
+  background: rgb(15 19 25 / 96%);
   backdrop-filter: blur(18px);
   border-bottom: 1px solid #ffffff12;
 }
@@ -103,6 +103,7 @@ button.back-to-catalog {
 .top-nav-item:hover,
 .top-nav-item.active {
   color: white;
+  background: linear-gradient(0deg, #6ce8c414, transparent 92%);
 }
 .top-nav-item.active b {
   font-weight: 650;
@@ -114,7 +115,7 @@ button.back-to-catalog {
   content: "";
   position: absolute;
   bottom: 0;
-  width: 24px;
+  width: 56%;
   height: 3px;
   border-radius: 3px 3px 0 0;
   background: var(--mint);
@@ -624,6 +625,11 @@ button.menu-toggle {
   border-radius: 12px;
   overflow: hidden;
   box-shadow: inset 0 0 0 1px #ffffff0d;
+}
+.work-tile:is(:hover, :focus-within) .poster {
+  box-shadow:
+    0 0 0 2px #6ce8c483,
+    0 10px 24px #03090855;
 }
 .work-tile .poster-fallback,
 .work-page-poster.fallback,

@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import heapq
+import logging
 import re
+import tempfile
 import threading
 from dataclasses import dataclass
 from functools import lru_cache
+from hashlib import sha256
+from pathlib import Path
+from time import monotonic
 from typing import Any
 
+from pydantic import TypeAdapter
 from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
@@ -267,10 +273,62 @@ class _RelatedSnapshot:
     entries: dict[str, _RelatedEntry]
 
 
+_RELATED_ROWS = TypeAdapter(list[_RelatedEntry])
+_MAX_BYTES = 32 * 1024 * 1024
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class _RelatedFile:
+    """One disposable, non-executable snapshot. Never store artwork, plots or source URLs."""
+
+    path: Path
+    key: bytes
+
+    def read(self, limit: int) -> dict[str, _RelatedEntry] | None:
+        try:
+            with self.path.open("rb") as stream:
+                if stream.readline(256) != self.key:
+                    return None
+                checksum = stream.readline(66)
+                payload = stream.read(_MAX_BYTES + 1)
+            if len(payload) > _MAX_BYTES or sha256(payload).hexdigest().encode() + b"\n" != checksum:
+                return None
+            rows = _RELATED_ROWS.validate_json(payload)
+            if not rows or len(rows) > limit:
+                return None
+            entries = {row.id: row for row in rows}
+            return entries if len(entries) == len(rows) else None
+        except (OSError, ValueError):
+            return None
+
+    def write(self, entries: dict[str, _RelatedEntry]) -> None:
+        if not entries:
+            return
+        payload = _RELATED_ROWS.dump_json(list(entries.values()))
+        if len(payload) > _MAX_BYTES:
+            return
+        try:
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as stream:
+                tmp = Path(stream.name)
+                try:
+                    stream.write(self.key)
+                    stream.write(sha256(payload).hexdigest().encode() + b"\n")
+                    stream.write(payload)
+                    stream.close()
+                    tmp.replace(self.path)
+                finally:
+                    tmp.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Related index cache unavailable, using memory only")
+
+
 class LibrarySearchIndex:
     """Share one lightweight search projection per runtime, never whole work cards."""
 
-    def __init__(self, *, max_entries: int = 25_000) -> None:
+    def __init__(self, *, max_entries: int = 25_000, related_path: Path | None = None) -> None:
+        self._related_path = related_path
         self._snapshot: _Snapshot | None = None
         self._related: _RelatedSnapshot | None = None
         self._lock = threading.Lock()
@@ -441,6 +499,22 @@ class LibrarySearchIndex:
             if cached is not None and cached.version == version and cached.registry is registry:
                 return cached.entries
 
+            started = monotonic()
+            saved = None
+            if self._related_path is not None:
+                # The database revision includes its unique library ID. The format
+                # prefix also covers normalization and stable tie-break semantics.
+                saved = _RelatedFile(self._related_path, f"v1:{version}:{registry.fingerprint()}\n".encode())
+                restored = saved.read(self._max_entries)
+                if restored is not None:
+                    self._related = _RelatedSnapshot(version, registry, restored)
+                    logger.info(
+                        "Related index restored rows=%d elapsed_ms=%.0f",
+                        len(restored),
+                        (monotonic() - started) * 1000,
+                    )
+                    return restored
+
             # Most individual tags repeat across works, whereas entire tag
             # lists rarely do. No search fields or chip formatting are needed.
             tag = lru_cache(maxsize=16384)(resolve_tag)
@@ -469,7 +543,16 @@ class LibrarySearchIndex:
                 )
             if len(entries) <= self._max_entries:
                 self._related = _RelatedSnapshot(version, registry, entries)
+                if saved is not None:
+                    saved.write(entries)
+            logger.info(
+                "Related index built rows=%d elapsed_ms=%.0f", len(entries), (monotonic() - started) * 1000
+            )
             return entries
+
+    def prepare_related(self, session: Session) -> None:
+        """Populate the same revision-guarded projection used by detail requests."""
+        self._related_entries(session)
 
     def related(
         self,

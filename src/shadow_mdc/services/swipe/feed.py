@@ -384,6 +384,12 @@ class SwipeHub:
                 raise LookupError
             return await self.tube.categories(client, key)
 
+    def _remember_refusal(self, identity: tuple[str, str]) -> None:
+        self._refusals[identity] = monotonic() + 120
+        self._refusals.move_to_end(identity)
+        if len(self._refusals) > 128:
+            self._refusals.popitem(last=False)
+
     async def browse(
         self, request: BrowseRequest, prefix: str, *, articles: bool, owner: str = ""
     ) -> Home | Page:
@@ -402,7 +408,15 @@ class SwipeHub:
         if articles:
             page = await self.plugins.page(request.key, params, prefix=namespace, article=True)
         else:
-            page = await self.plugins.home(request.key, params, prefix=namespace)
+            identity = (request.site, module.revision)
+            try:
+                page = await self.plugins.home(request.key, params, prefix=namespace)
+            except SourceRefused:
+                if not cursor:
+                    self._remember_refusal(identity)
+                raise
+            if not cursor:
+                self._refusals.pop(identity, None)
         progress, stop = progress.advance(cursor, page.nextCursor, bool(page.items), request.site)
         if stop:
             page.nextCursor = None
@@ -507,10 +521,7 @@ class SwipeHub:
                         plugin_page = await self.plugins.page(key, params, prefix=prefix + "/plugins")
                     except SourceRefused:
                         if homepage:
-                            self._refusals[identity] = monotonic() + 120
-                            self._refusals.move_to_end(identity)
-                            if len(self._refusals) > 128:
-                                self._refusals.popitem(last=False)
+                            self._remember_refusal(identity)
                         raise
                     if homepage:
                         self._refusals.pop(identity, None)
@@ -768,7 +779,12 @@ class SwipeHub:
             except ExternalPlayback:
                 self._external_only[request.site] = monotonic() + 120
                 raise
-            self._external_only.pop(request.site, None)
+            if resolved.official_page:
+                # The default feed prefers automatic playback. An explicitly
+                # selected provider still offers its own opt-in player.
+                self._external_only[request.site] = monotonic() + 120
+            else:
+                self._external_only.pop(request.site, None)
             return resolved
         if kind == "hpp":
             if request.recovery and request.reason != "preload":

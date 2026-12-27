@@ -493,6 +493,11 @@ apiRouter.post('/api/resolve', async (req, res) => {
     try {
       const stream = await src.resolve(card);
       const ms = Date.now() - t0;
+      if (stream?.officialEmbed === true) {
+        // The browser may choose to load the provider player. No stream
+        // address, browser state or cross-site session is relayed.
+        return res.json({ officialEmbed: true });
+      }
       if (stream?.externalPlayback) {
         return res.status(422).set('X-Swipe-Playback', 'external').json({ error: 'external_playback' });
       }

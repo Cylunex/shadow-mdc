@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
+from hashlib import sha256
 from urllib.parse import quote, unquote
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
 from .runtime_data import data_directories, read_data, reference_path
 
@@ -37,6 +39,9 @@ class TagRedirect(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     source_id: str
     target_id: str
+
+
+_DEFINITIONS = TypeAdapter(tuple[TagDefinition, ...])
 
 
 class TagRegistry:
@@ -127,6 +132,13 @@ class TagRegistry:
         self.noise_exact = frozenset(fold_tag(value) for value in self.rules.noise_exact)
         self.noise_prefixes = tuple(fold_tag(value) for value in self.rules.noise_prefixes)
         self._cached_resolve = lru_cache(maxsize=16_384)(self._resolve)
+
+    def fingerprint(self) -> str:
+        """Include redirect and filtering changes even if a document revision is reused."""
+        digest = sha256(_DEFINITIONS.dump_json(self.definitions))
+        digest.update(self.rules.model_dump_json().encode())
+        digest.update(json.dumps(self._redirects, sort_keys=True).encode())
+        return digest.hexdigest()
 
     def resolve(self, raw: str) -> TagDefinition | None:
         """Resolve an ID, name or alias; keep unknown tags in a separate namespace."""

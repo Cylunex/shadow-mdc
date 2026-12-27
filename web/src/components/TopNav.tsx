@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 
 import { ActionMenu } from "./ActionMenu";
 import { Icon, type IconName } from "./Icon";
@@ -76,6 +76,107 @@ type Props = {
   badges?: Partial<Record<AppView, number>>;
 };
 
+function PageDirectory({ page, onChange }: { page: PageView; onChange: Props["onChange"] }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const [term, setTerm] = useState("");
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    dialog.current?.showModal();
+    input.current?.focus();
+  }, [open]);
+  const needle = term.trim().toLowerCase();
+  const groups = ITEMS.map((group) => ({
+    ...group,
+    matches: group.pages.filter(([id, label]) =>
+      [group.label, label, id].some((name) => name.toLowerCase().includes(needle)),
+    ),
+  })).filter((group) => group.matches.length);
+  function go(id: PageView) {
+    dialog.current?.close();
+    onChange(id);
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="ghost directory-trigger"
+        aria-label="页面速览"
+        title="页面速览"
+        onClick={() => setOpen(true)}
+      >
+        <Icon name="categories" size={18} />
+      </button>
+      {open && (
+        <dialog
+          ref={dialog}
+          className="page-directory"
+          aria-label="页面速览"
+          onClose={() => {
+            setOpen(false);
+            setTerm("");
+          }}
+        >
+          <div className="directory-head">
+            <h2>页面速览</h2>
+            <button
+              className="ghost"
+              aria-label="关闭速览"
+              type="button"
+              onClick={() => dialog.current?.close()}
+            >
+              <Icon name="close" size={18} />
+            </button>
+          </div>
+          <label className="directory-field">
+            <Icon name="search" size={17} />
+            <input
+              ref={input}
+              type="search"
+              aria-label="查找页面"
+              placeholder="输入页面名称"
+              value={term}
+              onChange={(e) => setTerm(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing && needle && groups[0]?.matches[0])
+                  go(groups[0].matches[0][0]);
+              }}
+            />
+          </label>
+          <div className="directory-grid">
+            {groups.map((group) => (
+              <div key={group.id}>
+                <h3>
+                  <Icon name={group.icon} size={16} />
+                  {group.label}
+                </h3>
+                {group.matches.map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className="ghost"
+                    aria-current={page === id ? "page" : undefined}
+                    onClick={() => go(id)}
+                  >
+                    {label}
+                    <Icon name="next" size={15} />
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+          {!groups.length && (
+            <p role="status" className="muted">
+              没有匹配的页面，试试其他名称。
+            </p>
+          )}
+        </dialog>
+      )}
+    </>
+  );
+}
+
 export const TopNav = memo(function TopNav({
   view,
   onChange,
@@ -91,15 +192,17 @@ export const TopNav = memo(function TopNav({
   const moreItems = ITEMS.slice(5);
   const activeExtra = moreItems.find((item) => item.id === current);
   const nav = useRef<HTMLElement>(null);
+  const secondary = useRef<HTMLElement>(null);
   useEffect(() => {
-    const bar = nav.current;
-    const item = bar?.querySelector<HTMLElement>('[aria-current="page"]');
-    if (!bar || !item || bar.scrollWidth <= bar.clientWidth) return;
-    const bounds = bar.getBoundingClientRect();
-    const active = item.getBoundingClientRect();
-    if (active.left < bounds.left) bar.scrollLeft += active.left - bounds.left;
-    else if (active.right > bounds.right) bar.scrollLeft += active.right - bounds.right;
-  }, [current]);
+    for (const bar of [nav.current, secondary.current]) {
+      const item = bar?.querySelector<HTMLElement>('[aria-current="page"]');
+      if (!bar || !item || !item.offsetWidth || bar.scrollWidth <= bar.clientWidth) continue;
+      const bounds = bar.getBoundingClientRect();
+      const active = item.getBoundingClientRect();
+      if (active.left < bounds.left) bar.scrollLeft += active.left - bounds.left;
+      else if (active.right > bounds.right) bar.scrollLeft += active.right - bounds.right;
+    }
+  }, [page]);
   return (
     <>
       <header className="top-nav">
@@ -155,6 +258,7 @@ export const TopNav = memo(function TopNav({
             </button>
           </ActionMenu>
         </div>
+        <PageDirectory page={page} onChange={onChange} />
         <div className="nav-sync" data-error={error}>
           <span role="status" className="nav-sync-status" title={status}>
             {status}
@@ -166,7 +270,7 @@ export const TopNav = memo(function TopNav({
         </div>
       </header>
       {section.pages.length > 1 && (
-        <nav className="section-nav" aria-label={section.label + "导航"}>
+        <nav ref={secondary} className="section-nav" aria-label={section.label + "导航"}>
           {section.pages.map(([id, label]) => (
             <button
               type="button"

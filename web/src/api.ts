@@ -1133,6 +1133,7 @@ export const api = {
     request(
       z.object({
         episodes: z.array(swipeEpisode),
+        official_page: z.string().nullish(),
         chosen: swipeEpisode,
         expiresAt: z.number().nullable(),
         actual_source_id: z.string().nullish(),

@@ -523,6 +523,15 @@ def _http_client(settings: Settings, *, max_connections: int) -> httpx.AsyncClie
     )
 
 
+def _prepare_related(runtime: Runtime) -> None:
+    try:
+        with use_registry(runtime.tag_dictionary.registry()), runtime.database.session() as session:
+            runtime.library_search.prepare_related(session)
+    except Exception:
+        # A background read must never prevent startup. The next read retries.
+        logger.exception("Related index warm-up failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = Settings()
@@ -688,6 +697,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
     )
     app.state.runtime = Runtime(
+        library_search=LibrarySearchIndex(related_path=settings.data_dir / "cache" / "related-v1.idx"),
         tag_dictionary=tag_dictionary,
         settings=settings,
         database=database,
@@ -748,10 +758,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     access_log = logging.getLogger("uvicorn.access")
     tvbox_log_filter = TvBoxFeedLogFilter()
     access_log.addFilter(tvbox_log_filter)
+    # Avoid a second connection to a private in-memory database. Empty libraries
+    # need no prefetch. Startup never waits for the projection to finish.
+    with database.session() as session:
+        populated = session.scalar(select(Work.id).limit(1)) is not None
+    related_warmup = (
+        asyncio.create_task(asyncio.to_thread(_prepare_related, app_runtime), name="mdc-related")
+        if populated and database.engine.url.database not in (None, "", ":memory:")
+        else None
+    )
     try:
         yield
     finally:
         access_log.removeFilter(tvbox_log_filter)
+        if related_warmup is not None:
+            await related_warmup
         schedule_poller.cancel()
         tvbox_schedule.cancel()
         await asyncio.gather(schedule_poller, tvbox_schedule, return_exceptions=True)
@@ -4889,11 +4910,21 @@ def get_related_works(
     """Same-actor and same-genre works for the dedicated detail page strips."""
 
     app_runtime = runtime(request)
+    started = monotonic()
     related = app_runtime.library_search.related(repo._session, work_id, limit)
+    ranked = monotonic()
     if related is None:
         raise HTTPException(status_code=404, detail="work not found")
     actors, tags = related
     cards = _cards_by_id(repo, [*actors, *tags], app_runtime)
+    finished = monotonic()
+    if finished - started >= 0.5:
+        logger.warning(
+            "Slow related lookup rank_ms=%.0f cards_ms=%.0f count=%d",
+            (ranked - started) * 1000,
+            (finished - ranked) * 1000,
+            len(cards),
+        )
     return WorkRelatedOut(
         by_actor=[cards[key] for key in actors if key in cards],
         by_tag=[cards[key] for key in tags if key in cards],

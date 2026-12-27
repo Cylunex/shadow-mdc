@@ -79,16 +79,61 @@ function RelatedStrip(props: {
   works: Work[];
   onOpenWork: (workId: string) => void;
 }) {
+  const rail = useRef<HTMLDivElement>(null);
+  const [range, setRange] = useState({ previous: false, next: false });
+  useEffect(() => {
+    const el = rail.current;
+    if (!el) return;
+    const refresh = () => {
+      const previous = el.scrollLeft > 2;
+      const next = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+      setRange((old) => (old.previous === previous && old.next === next ? old : { previous, next }));
+    };
+    refresh();
+    el.addEventListener("scroll", refresh, { passive: true });
+    const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(refresh) : null;
+    resize?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", refresh);
+      resize?.disconnect();
+    };
+  }, [props.works]);
+  function move(direction: number) {
+    const el = rail.current;
+    if (el) el.scrollBy({ left: direction * el.clientWidth * 0.9 });
+  }
   return (
     <section className="work-page-section work-related-strip">
       <div className="work-related-head">
         <h2>{props.title}</h2>
-        {props.works.length > 0 && <span className="muted">{props.works.length}</span>}
+        {props.works.length > 0 && <span className="related-count">{props.works.length}</span>}
+        {(range.next || range.previous) && (
+          <div className="rail-actions">
+            <button
+              type="button"
+              className="ghost"
+              disabled={!range.previous}
+              aria-label={props.title + "上一组"}
+              onClick={() => move(-1)}
+            >
+              <Icon name="prev" size={17} />
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              disabled={!range.next}
+              aria-label={props.title + "下一组"}
+              onClick={() => move(1)}
+            >
+              <Icon name="next" size={17} />
+            </button>
+          </div>
+        )}
       </div>
       {props.works.length === 0 ? (
         <p className="muted">{props.empty}</p>
       ) : (
-        <div className="work-related-rail" role="list">
+        <div ref={rail} className="work-related-rail" role="list" aria-label={props.title}>
           {props.works.map((item) => {
             const thumb = mediaUrl(item.image_url);
             return (
@@ -166,9 +211,18 @@ export function WorkDetailView(props: {
   onOpenActor?: (name: string) => void;
   report?: (message: string) => void;
 }) {
-  const { detail, related, offlineTasks, setOfflineTasks, loadError, loading, reload } = useWorkPage(
-    props.workId,
-  );
+  const {
+    detail,
+    related,
+    relatedLoading,
+    relatedError,
+    retryRelated,
+    offlineTasks,
+    setOfflineTasks,
+    loadError,
+    loading,
+    reload,
+  } = useWorkPage(props.workId);
   const [editOpen, setEditOpen] = useState(false);
   const editHeading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -1048,18 +1102,39 @@ export function WorkDetailView(props: {
             </section>
           )}
 
-          <RelatedStrip
-            title="同演员作品"
-            empty="库中暂无其他同演员作品"
-            works={related.by_actor}
-            onOpenWork={props.onOpenWork}
-          />
-          <RelatedStrip
-            title="同类型作品"
-            empty="库中暂无其他同类型作品"
-            works={related.by_tag}
-            onOpenWork={props.onOpenWork}
-          />
+          {relatedLoading ? (
+            <section className="work-page-section related-loading" role="status" aria-busy="true">
+              <h2>正在查找关联作品…</h2>
+              <div aria-hidden="true">
+                <i />
+                <i />
+                <i />
+                <i />
+              </div>
+            </section>
+          ) : relatedError ? (
+            <div className="work-page-section related-error" role="alert">
+              <span>暂时无法读取关联作品</span>
+              <button type="button" className="ghost" onClick={() => void retryRelated()}>
+                重新加载关联作品
+              </button>
+            </div>
+          ) : (
+            <>
+              <RelatedStrip
+                title="同演员作品"
+                empty="库中暂无其他同演员作品"
+                works={related.by_actor}
+                onOpenWork={props.onOpenWork}
+              />
+              <RelatedStrip
+                title="同类型作品"
+                empty="库中暂无其他同类型作品"
+                works={related.by_tag}
+                onOpenWork={props.onOpenWork}
+              />
+            </>
+          )}
 
           {editOpen && (
             <section className="work-page-section work-page-edit">

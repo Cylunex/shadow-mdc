@@ -1099,6 +1099,7 @@ def test_refused_plugin_reports_retry_and_preserves_explicit_access(
     response = mdc.post(BASE + "/home", json={"site": site})
     assert response.status_code == 503 and response.headers["retry-after"] == "120"
     assert "403" in response.json()["detail"]
+    assert any(key[0] == site for key in app.state.runtime.swipe._refusals)
     assert mdc.post(BASE + "/feed", json={"sites": [site], "category": "1"}).status_code == 503
     retry = (
         mdc.post(BASE + "/feed", json={"sites": [site], "retryPages": True})
@@ -1108,6 +1109,7 @@ def test_refused_plugin_reports_retry_and_preserves_explicit_access(
     assert "403" in retry["message"]
     status = 200
     assert not mdc.post(BASE + "/feed", json={"sites": [site]}).raise_for_status().json()["retries"]
+    assert not app.state.runtime.swipe._refusals
 
 
 def test_external_playback_uses_only_original_safe_card() -> None:
@@ -1132,6 +1134,36 @@ def test_external_playback_uses_only_original_safe_card() -> None:
                     assert error.value.url == original
                 else:
                     with pytest.raises(httpx.HTTPStatusError):
+                        await tube.resolve(client, "sample", request, "")
+
+    asyncio.run(run())
+
+
+def test_original_player_cannot_change_card_id_and_origin() -> None:
+    async def run() -> None:
+        tube = Tube("http://example.com")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200, json={"officialEmbed": True, "url": "https://other.example.com/embed/evil"}
+            )
+
+        original = "https://example.com/videos/one"
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            for url in (
+                original,
+                original + "?k=v",
+                "https://example.com/videos/other",
+                "https://user@example.com/videos/one",
+                "http://example.com/videos/one",
+            ):
+                tube.cards["issued"] = (playback_account.get(), "sample", TubeItem(id="one", pageUrl=url))
+                request = PlayRequest(ticket="issued")
+                if url == original:
+                    result = await tube.resolve(client, "sample", request, "")
+                    assert not result.qualities and result.official_page == original
+                else:
+                    with pytest.raises(tvbox_http.TvBoxError):
                         await tube.resolve(client, "sample", request, "")
 
     asyncio.run(run())

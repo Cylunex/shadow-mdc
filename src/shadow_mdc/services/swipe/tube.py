@@ -1,6 +1,7 @@
 """Convert sidecar results to swipe cards without accepting client-supplied upstream URLs."""
 
 import json
+import re
 import secrets
 from collections import OrderedDict
 from collections.abc import AsyncIterator
@@ -29,6 +30,7 @@ class ExternalPlayback(TvBoxError):
 
 
 class TubeResponse(BaseModel):
+    officialEmbed: bool = False
     sites: list[object] = Field(default_factory=list)
     categories: list[object] = Field(default_factory=list)
     items: list[object] = Field(default_factory=list)
@@ -226,6 +228,23 @@ class Tube:
                 ):
                     raise ExternalPlayback(item.pageUrl) from exc
             raise
+        chosen = Episode(id="main", title="正片")
+        if payload.officialEmbed:
+            # The adapter verifies the registered origin. Bind its capability
+            # to the already issued ticket, never to a URL in a response body.
+            page = urlsplit(item.pageUrl or "")
+            if (
+                not item.pageUrl
+                or page.scheme != "https"
+                or not page.hostname
+                or page.netloc != page.hostname
+                or not re.fullmatch(r"[a-zA-Z0-9_-]+", item.id)
+                or item.pageUrl != f"https://{page.hostname}/videos/{item.id}"
+            ):
+                raise TvBoxError("原站播放器地址不匹配")
+            return Resolved(
+                episodes=[chosen], chosen=chosen, qualities=[], expiresAt=None, official_page=item.pageUrl
+            )
         rows = payload.qualities or []
         seen: set[str] = set()
         qualities: list[Quality] = []
@@ -247,7 +266,6 @@ class Tube:
             )
         if not qualities:
             raise TvBoxError("站点未返回可播放的线路")
-        chosen = Episode(id="main", title="正片")
         return Resolved(episodes=[chosen], chosen=chosen, qualities=qualities, expiresAt=None)
 
     async def stream(

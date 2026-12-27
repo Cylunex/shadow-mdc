@@ -43,6 +43,15 @@ export function xhParseWatch(html) {
   return { url: qualities[0].url, type: qualities[0].type, qualities };
 }
 
+// Only a provider-published link for this exact watch page may opt in.
+// Do not infer availability from the URL convention alone.
+export function publishedPlayer(html, card) {
+  const url = new URL(xhWatchPage(card));
+  if (!/^[a-zA-Z0-9_-]+$/.test(card.id)) return false;
+  const target = url.origin + '/embed/' + card.id;
+  return html.includes('href="' + target + '"') || html.includes("href='" + target + "'");
+}
+
 export function xhWatchPage(card) {
   if (!card.pageUrl) throw new Error('Missing watch page');
   const page = new URL(card.pageUrl, XH_BASE);
@@ -104,7 +113,10 @@ export const xhamster = {
     if (status !== 200) throw Object.assign(new Error('Watch page unavailable'), { status });
     const stream = xhParseWatch(body);
     if (stream) return stream;
-    if (body.includes('xplayerSettings')) return { externalPlayback: true };
+    if (body.includes('xplayerSettings')) {
+      if (publishedPlayer(body, card)) return { officialEmbed: true };
+      return { externalPlayback: true };
+    }
     throw new Error('Unrecognized watch page');
   },
 };

@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { OriginalPlayer } from "../components/OriginalPlayer";
 import { InAppPlayer, type PlayerSource } from "../components/InAppPlayer";
 import { mostRecentVersion } from "../components/playbackProgress";
 import type { TvBoxEpisode, TvBoxPolicy } from "./tvboxApi";
 
-type WatchResult = { sources: PlayerSource[]; chosen?: TvBoxEpisode };
+type WatchResult = { officialPage?: string | null; sources: PlayerSource[]; chosen?: TvBoxEpisode };
 type Playing = {
+  officialPage?: string | null;
   episode: TvBoxEpisode;
   sources: PlayerSource[];
   verified: boolean;
@@ -208,7 +210,8 @@ export function TvBoxPlayer({
       const result = await resolve(episode, request.signal, false, intent);
       if (request.signal.aborted) return;
       const { sources, chosen } = Array.isArray(result) ? { sources: result, chosen: episode } : result;
-      if (!sources.length) throw new Error("线路暂时无法播放");
+      const officialPage = Array.isArray(result) ? null : result.officialPage;
+      if (!sources.length && !officialPage) throw new Error("线路暂时无法播放");
       if (intent === "locked" && !chosen) {
         throw new Error("服务端无法确认指定线路，请更新服务端或恢复自动选择");
       }
@@ -233,6 +236,7 @@ export function TvBoxPlayer({
       const session: Playing = {
         episode: actual,
         sources,
+        officialPage,
         verified: Boolean(chosen),
         policy: intent,
         generation: ++generation.current,
@@ -299,62 +303,66 @@ export function TvBoxPlayer({
                     : "等待备选线路 " + (playing.episode.line || "默认线路") + " 的首帧"}
                 </p>
               )}
-              <InAppPlayer
-                key={playing.generation}
-                title={`${title} · ${playing.episode.title}`}
-                confirmOnFirstFrame
-                initialPosition={playing.position}
-                autoPlay={!playing.paused}
-                playbackKey={playing.verified ? playbackKey : undefined}
-                sources={playing.sources}
-                onClose={() => {
-                  cancelPending();
-                  current.current = lastConfirmed.current = undefined;
-                  lastPosition.current = undefined;
-                  setPlaying(undefined);
-                  setConfirmed(undefined);
-                }}
-                onRefreshSource={async (source, signal) => {
-                  const result = await resolve(playing.episode, signal, true, "locked");
-                  if (
-                    signal.aborted ||
-                    current.current !== playing ||
-                    (!Array.isArray(result) && result.chosen?.id !== playing.episode.id)
-                  )
-                    return null;
-                  const fresh = Array.isArray(result) ? result : result.sources;
-                  return fresh.find((row) => row.source_id === source.source_id) ?? fresh[0] ?? null;
-                }}
-                onPlaybackStarted={() => {
-                  if (current.current !== playing) return;
-                  ended.current = undefined;
-                  confirmFrame(playing);
-                }}
-                onPlaybackError={(reason) => {
-                  if (current.current !== playing) return;
-                  deferredFrame.current = undefined;
-                  if (controller.current) return;
-                  const canRestore = lastConfirmed.current && lastConfirmed.current !== playing;
-                  if (canRestore) restoreConfirmed();
-                  setFailed({ episode: playing.requested, policy: playing.policy });
-                  setError(canRestore ? `${reason}，已恢复上次播放` : reason);
-                }}
-                onEnded={() => {
-                  if (current.current !== playing || ended.current === playing) return;
-                  ended.current = playing;
-                  if (
-                    autoNext &&
-                    playing.verified &&
-                    lastConfirmed.current === playing &&
-                    !controller.current &&
-                    !failed &&
-                    index >= 0 &&
-                    chosenLine === playing.episode.line
-                  ) {
-                    void play(nextTarget(queue[index + 1]), policy);
-                  }
-                }}
-              />
+              {playing.officialPage ? (
+                <OriginalPlayer key={playing.generation} page={playing.officialPage} />
+              ) : (
+                <InAppPlayer
+                  key={playing.generation}
+                  title={`${title} · ${playing.episode.title}`}
+                  confirmOnFirstFrame
+                  initialPosition={playing.position}
+                  autoPlay={!playing.paused}
+                  playbackKey={playing.verified ? playbackKey : undefined}
+                  sources={playing.sources}
+                  onClose={() => {
+                    cancelPending();
+                    current.current = lastConfirmed.current = undefined;
+                    lastPosition.current = undefined;
+                    setPlaying(undefined);
+                    setConfirmed(undefined);
+                  }}
+                  onRefreshSource={async (source, signal) => {
+                    const result = await resolve(playing.episode, signal, true, "locked");
+                    if (
+                      signal.aborted ||
+                      current.current !== playing ||
+                      (!Array.isArray(result) && result.chosen?.id !== playing.episode.id)
+                    )
+                      return null;
+                    const fresh = Array.isArray(result) ? result : result.sources;
+                    return fresh.find((row) => row.source_id === source.source_id) ?? fresh[0] ?? null;
+                  }}
+                  onPlaybackStarted={() => {
+                    if (current.current !== playing) return;
+                    ended.current = undefined;
+                    confirmFrame(playing);
+                  }}
+                  onPlaybackError={(reason) => {
+                    if (current.current !== playing) return;
+                    deferredFrame.current = undefined;
+                    if (controller.current) return;
+                    const canRestore = lastConfirmed.current && lastConfirmed.current !== playing;
+                    if (canRestore) restoreConfirmed();
+                    setFailed({ episode: playing.requested, policy: playing.policy });
+                    setError(canRestore ? `${reason}，已恢复上次播放` : reason);
+                  }}
+                  onEnded={() => {
+                    if (current.current !== playing || ended.current === playing) return;
+                    ended.current = playing;
+                    if (
+                      autoNext &&
+                      playing.verified &&
+                      lastConfirmed.current === playing &&
+                      !controller.current &&
+                      !failed &&
+                      index >= 0 &&
+                      chosenLine === playing.episode.line
+                    ) {
+                      void play(nextTarget(queue[index + 1]), policy);
+                    }
+                  }}
+                />
+              )}
               {confirmed && confirmed !== playing && (
                 <button className="ghost" onClick={restoreConfirmed}>
                   恢复上次播放
