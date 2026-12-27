@@ -47,5 +47,5 @@ def normalize_xml(body: bytes) -> dict[str, object]:
     return {
         "class": [{"type_id": cat.get("id", ""), "type_name": cat.text or ""} for cat in categories[:200]],
         "list": records,
-        "pagecount": listing.get("pagecount", "1") if listing is not None else "1",
+        "pagecount": listing.get("pagecount") if listing is not None else "1",
     }

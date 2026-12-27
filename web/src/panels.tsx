@@ -91,7 +91,7 @@ export function Inbox(props: {
   candidates: Record<string, Candidate[]>;
   busy: string | null;
   identify: (asset: Asset, payload: { title?: string; source_url?: string }) => Promise<void>;
-  createManualCandidate: (asset: Asset, title: string | undefined) => Promise<void>;
+  createManualCandidate: (asset: Asset, title: string | undefined, independent?: boolean) => Promise<void>;
   loadCandidates: (assetId: string) => Promise<void>;
   accept: (candidate: Candidate) => Promise<void>;
   assignDirectoryActor: (
@@ -245,7 +245,7 @@ function AssetDirectoryGroup(props: {
   selected: Record<string, boolean>;
   setSelected: (value: Record<string, boolean> | ((current: Record<string, boolean>) => Record<string, boolean>)) => void;
   identify: (asset: Asset, payload: { title?: string; source_url?: string }) => Promise<void>;
-  createManualCandidate: (asset: Asset, title: string | undefined) => Promise<void>;
+  createManualCandidate: (asset: Asset, title: string | undefined, independent?: boolean) => Promise<void>;
   loadCandidates: (assetId: string) => Promise<void>;
   accept: (candidate: Candidate) => Promise<void>;
   assignDirectoryActor: (
@@ -328,6 +328,15 @@ function AssetDirectoryGroup(props: {
   </section>;
 }
 
+const reviewReasons: Record<string, string> = {
+  ambiguous_edition: "尾字母可能是版本号或分卷标记",
+  ambiguous_move: "有多个旧文件可能对应此文件，无法自动沿用旧记录",
+  identity_conflict: "来源提供的作品信息有冲突",
+  external_id_conflict: "来源编号与指定编号不同",
+  manual_independent: "单独建档，不使用原编号",
+  code_format: "编号格式相似，需要其他证据",
+};
+
 function AssetReview(props: {
   asset: Asset;
   candidates: Candidate[];
@@ -335,13 +344,16 @@ function AssetReview(props: {
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
   identify: (asset: Asset, payload: { title?: string; source_url?: string }) => Promise<void>;
-  createManualCandidate: (asset: Asset, title: string | undefined) => Promise<void>;
+  createManualCandidate: (asset: Asset, title: string | undefined, independent?: boolean) => Promise<void>;
   loadCandidates: (assetId: string) => Promise<void>;
   accept: (candidate: Candidate) => Promise<void>;
 }) {
   const [manual, setManual] = useState("");
+  const [deferred, setDeferred] = useState(false);
   const isUrl = /^https?:\/\//i.test(manual);
   const top = props.asset.top_match;
+  const conflict = props.candidates.some(item => item.evidence.some(evidence =>
+    ["ambiguous_edition", "ambiguous_move", "identity_conflict"].includes(String(evidence.kind))));
   return (
     <article className="asset">
       <div className="asset-head">
@@ -365,7 +377,7 @@ function AssetReview(props: {
             <p>{top.title}</p>
             <div className="hint-line">
               {top.evidence.map((item, index) => (
-                <span key={`${item.kind}-${index}`}>{item.kind} · {item.detail} (+{Math.round(item.contribution * 100)}%)</span>
+                <span key={`${item.kind}-${index}`}>{reviewReasons[item.kind] ?? `${item.kind} · ${item.detail}`}</span>
               ))}
             </div>
           </div>}
@@ -394,9 +406,19 @@ function AssetReview(props: {
         >
           本地候选
         </button>
-        <button className="ghost" onClick={() => void props.loadCandidates(props.asset.id)}>候选</button>
+        <button className="ghost" onClick={() => {
+          setDeferred(false);
+          void props.loadCandidates(props.asset.id);
+        }}>候选</button>
+        {conflict && !deferred && <>
+          <button className="secondary" disabled={isUrl || props.busy === `manual-${props.asset.id}`}
+            onClick={() => void props.createManualCandidate(props.asset, manual.trim() || undefined, true)}>
+            生成独立作品候选
+          </button>
+          <button className="ghost" onClick={() => setDeferred(true)}>暂不处理</button>
+        </>}
       </div>
-      {props.candidates.length > 0 && <div className="candidate-grid">
+      {!deferred && props.candidates.length > 0 && <div className="candidate-grid">
         {props.candidates.map((candidate) => (
           <div className="candidate" key={candidate.id}>
             <div>
@@ -404,11 +426,19 @@ function AssetReview(props: {
               <b>{Math.round(candidate.score * 100)}%</b>
             </div>
             <h3>{candidate.record.title}</h3>
-            <p>{[candidate.record.code, candidate.record.studio, candidate.record.release_date].filter(Boolean).join(" · ")}</p>
+            <p>{[candidate.record.code, candidate.record.studio, candidate.record.release_date,
+              candidate.record.runtime_seconds ? `${Math.round(candidate.record.runtime_seconds / 60)} 分钟` : null,
+            ].filter(Boolean).join(" · ")}</p>
+            {conflict && candidate.provider !== "local-path" && <p>来源 ID · {candidate.external_id}</p>}
             {candidate.evidence.length > 0 && (
-              <p className="evidence-line">{candidate.evidence.map((item) => `${String(item.kind ?? "")}:${String(item.detail ?? "")}`).join(" · ")}</p>
+              <p className="evidence-line">{candidate.evidence.map(item =>
+                reviewReasons[String(item.kind)] ?? `${String(item.kind ?? "")} · ${String(item.detail ?? "")}`
+              ).join(" · ")}</p>
             )}
-            <button disabled={props.busy === candidate.id} onClick={() => void props.accept(candidate)}>接受</button>
+            <button disabled={props.busy === candidate.id} onClick={() => void props.accept(candidate)}>
+              {candidate.evidence.some(item => item.kind === "manual_independent")
+                ? "独立成片" : conflict ? "选此版" : "接受"}
+            </button>
           </div>
         ))}
       </div>}

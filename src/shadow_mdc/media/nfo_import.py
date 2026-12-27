@@ -21,7 +21,7 @@ from ..db.models import MediaAsset, Work
 from ..db.repository import Repository
 from ..domain import MatchEvidence, NfoActorCredit, NfoDetails, NfoProvider, ProviderRecord, ScoredCandidate
 from ..enums import ContentFamily, MatchDecision, MediaCategory
-from ..identity import extract_code
+from ..identity import parse_catalog_code
 from ..normalize_code import is_format_equivalent
 from ..remaster import parse_remaster_identity
 from .parts import SidecarDirectory
@@ -148,6 +148,11 @@ class NfoImporter:
             try:
                 parsed = parse_movie_nfo(nfo_path)
                 expected = asset.hints.get("code")
+                possible_volume = asset.hints.get("possible_volume_code")
+                if not isinstance(possible_volume, str):
+                    possible_volume = None
+                if possible_volume and not parsed.code:
+                    raise ValueError("NFO needs a code to resolve the edition or volume")
                 if not expected and asset.work_id is not None:
                     work = self.repository.get_work(asset.work_id)
                     expected = work.primary_code if work is not None else None
@@ -155,6 +160,7 @@ class NfoImporter:
                     isinstance(expected, str)
                     and parsed.code
                     and not is_format_equivalent(expected, parsed.code)
+                    and not is_format_equivalent(possible_volume, parsed.code)
                 ):
                     raise ValueError(f"NFO code conflict: expected={expected}; received={parsed.code}")
             except (OSError, ValueError) as exc:
@@ -164,6 +170,10 @@ class NfoImporter:
             if self.policy.mode == "trust":
                 work = self.repository.upsert_provider_record(record, overwrite=False)
                 self.repository.attach_asset_to_work(asset, work)
+                if possible_volume and parsed.code:
+                    asset.hints = {
+                        **asset.hints, "code": parsed.code, "term": parsed.code, "possible_volume_code": None,
+                    }
                 apply_nfo_locked_fields(self.repository, work, parsed)
                 trusted += 1
             else:
@@ -301,8 +311,8 @@ def parse_movie_nfo(path: Path, *, allow_wrapper: bool = False) -> ParsedNfo:
     provider_ids = _provider_ids(root, unique_ids)
     unique_ids.update(provider_ids.items())
     if code:
-        # extract_code returns (code, family); keep remaster tails (HD/AI/H) verbatim.
-        extracted, _family = extract_code(code)
+        # NFO numbers are explicit identities. Keep edition and remaster tails.
+        extracted, _family = parse_catalog_code(code)
         literal = code.strip().upper()
         code = literal if parse_remaster_identity(literal) is not None else extracted
     if not title and not code:

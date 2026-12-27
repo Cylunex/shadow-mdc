@@ -447,6 +447,7 @@ class SidecarDirectory:
     complete: bool = False
     shared: bool = False
     volume_code: str | None = None
+    letter_stack: str | None = None
     duplicate_stems: frozenset[str] = frozenset()
     filenames: Mapping[str, str | None] = field(default_factory=dict)
 
@@ -463,11 +464,19 @@ class SidecarDirectory:
             return cls(complete=True, shared=not linked_media, filenames=filenames)
         metadata = [name for name in sidecars if name.casefold().endswith((".nfo", ".txt"))]
         volume_code = None if linked_media else directory_volume_merge_code(directory, media, metadata)
+        # Preserve the filename convention in generic folders without granting
+        # permission to import shared artwork or NFOs from them.
+        letter_stack = None
+        if not linked_media and not volume_code and not _directory_catalogue_code(directory.name):
+            first = parse_letter_volume(Path(media[0]).stem)
+            if first and first.base:
+                letter_stack = directory_volume_merge_code(first.base, media, metadata)
         counts = Counter(_fold_name(Path(name).stem) for name in media)
         return cls(
             complete=True,
             shared=volume_code is not None or (not linked_media and _explicit_stack(media)),
             volume_code=volume_code,
+            letter_stack=letter_stack,
             filenames=filenames,
             duplicate_stems=frozenset(stem for stem, count in counts.items() if count > 1),
         )

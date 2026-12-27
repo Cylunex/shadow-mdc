@@ -2,6 +2,7 @@
 
 import html
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -87,9 +88,15 @@ _VTT_TIME = r"(?:(\d{2,}):)?([0-5][0-9]):([0-5][0-9])\.([0-9]{3})"
 _VTT_TIMING = re.compile(rf"{_VTT_TIME}[ \t]+-->[ \t]+{_VTT_TIME}(?:[ \t]+.*)?")
 
 
-def _checked_webvtt(payload: bytes) -> str:
-    """Check cue boundaries while preserving valid identifiers, settings and inline markup."""
-    text = payload.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+@dataclass(frozen=True, slots=True)
+class SubtitleCue:
+    start_ms: int
+    end_ms: int
+    text: str
+
+
+def webvtt_cues(text: str) -> Iterator[SubtitleCue]:
+    """Read cue boundaries, ignoring style blocks, identifiers and inline VTT tags."""
     blocks = re.split(r"\n[ \t]*\n", text.strip())
     if (not re.fullmatch(r"WEBVTT(?:[ \t].*)?", blocks[0])
             or "-->" in blocks[0] or "\x00" in text or _HTML.search(text)):
@@ -108,8 +115,17 @@ def _checked_webvtt(payload: bytes) -> str:
         if start < previous or start >= end:
             raise ValueError("invalid WebVTT cue order")
         previous = start
+        body = " ".join(lines[index + 1:])
+        yield SubtitleCue(start, end, html.unescape(re.sub(r"<[^<>\n]*>", "", body)))
     if previous < 0:
         raise ValueError("no WebVTT cues")
+
+
+def checked_webvtt(payload: bytes) -> str:
+    """Check cue boundaries while preserving the original playback text."""
+    text = payload.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    for _ in webvtt_cues(text):
+        pass
     return text
 
 
@@ -122,5 +138,5 @@ def read_webvtt(path: Path) -> str:
     if len(payload) > _MAX_BYTES:
         raise ValueError("subtitle exceeds 8 MiB")
     if path.suffix.casefold() == ".vtt":
-        return _checked_webvtt(payload)
+        return checked_webvtt(payload)
     return srt_to_webvtt(payload)

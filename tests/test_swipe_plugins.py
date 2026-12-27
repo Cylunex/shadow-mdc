@@ -423,6 +423,102 @@ def test_channel_home_catalog_search_and_detail(tmp_path: Path, mdc: TestClient)
     assert mdc.post(BASE + "/resolve", json=play).json()["qualities"][0]["label"] == "two"
 
 
+PAGED = """
+export const meta = {id:"paged", name:"Series", version:"1", protocol:1,
+  requires:[{type:"api", name:"html.parse"}]};
+export default () => ({
+  feed: {list: () => ({items:[{id:"show", title:"Series"}, {id:"long", title:"Long", entryEpisodeId:"go"}]})},
+  media: {
+    getDetail({id}) {
+      const episodes = Array.from({length: id === "long" ? 501 : 2}, (_, i) =>
+        ({id:"e"+(i+1), title:"E"+(i+1), season:0, episodeNumber:i+1}));
+      return {id, type:"anime", episodeCount:episodes.length+1, totalEpisodes:episodes.length+2,
+        playlists:[{id:"p", label:"P", episodes, next:id==="show" ? "opaque" : null},
+          {id:"q", label:"Q", episodes:[{id:"e1", title:"Other"}]}]};
+    },
+    listEpisodes({mediaId, playlistId, cursor}) {
+      if (mediaId !== "show" || playlistId !== "p" || cursor !== "opaque") throw Error("bad");
+      return {items:[{id:"e2"}, {id:"locked", locked:true}, {id:"e3", index:3, episodeNumber:3}]};
+    },
+    resolvePlayback({episodeId, playlistId}) {
+      return {streams:[{format:"progressive",url:"https://example.com/movie.mp4",label:playlistId+episodeId}]};
+    }
+  }
+});
+"""
+
+
+def test_paged_lists_are_bound_to_card_and_revision(tmp_path: Path, mdc: TestClient) -> None:
+    install(tmp_path, paged=PAGED)
+    card, other = mdc.post(BASE + "/feed", json={}).raise_for_status().json()["items"]
+    detail = mdc.post(BASE + "/detail", json=card).raise_for_status().json()
+    assert detail["type"] == "anime" and detail["episodeCount"] == 3 and detail["totalEpisodes"] == 4
+    assert detail["episodes"][0]["season"] == 0 and detail["episodes"][0]["episodeNumber"] == 1
+    assert detail["episodes"][-1]["season"] is None
+    line, second = detail["playlists"]
+    assert not line["complete"] and line["loaded"] == 2 and line["nextCursor"] != "opaque"
+    assert second["nextCursor"] is None
+    play = {**card, "selection": {"playlistId": "p", "id": "e3"}}
+    assert mdc.post(BASE + "/resolve", json=play).is_error
+    req = {**card, "playlistId": "p", "cursor": line["nextCursor"]}
+    for wrong in ({"playlistId": "q"}, {"ticket": other["ticket"]}, {"cursor": "opaque"}):
+        assert mdc.post(BASE + "/episodes", json={**req, **wrong}).status_code == 404
+    page = mdc.post(BASE + "/episodes", json=req).raise_for_status().json()
+    assert [e["id"] for e in page["episodes"]] == ["e3"]
+    assert page["playlist"]["loaded"] == 3 and page["playlist"]["complete"]
+    assert mdc.post(BASE + "/resolve", json=play).json()["qualities"][0]["label"] == "pe3"
+    for line_id, episode in (("q", "e3"), ("p", "locked")):
+        bad = {**card, "selection": {"playlistId": line_id, "id": episode}}
+        assert mdc.post(BASE + "/resolve", json=bad).is_error
+    install(tmp_path, paged=PAGED + "\n// changed")
+    assert mdc.post(BASE + "/episodes", json=req).status_code == 404
+    assert mdc.post(BASE + "/resolve", json=play).status_code == 404
+
+
+def test_default_entry_does_not_reduce_real_episode_budget(tmp_path: Path, mdc: TestClient) -> None:
+    install(tmp_path, paged=PAGED)
+    card = mdc.post(BASE + "/feed", json={}).json()["items"][1]
+    detail = mdc.post(BASE + "/detail", json=card).raise_for_status().json()
+    assert len(detail["episodes"]) == 501 and detail["episodes"][0]["id"] == "go"
+    play = {**card, "selection": {"playlistId": "p", "id": "e1"}}
+    assert mdc.post(BASE + "/resolve", json=play).raise_for_status().json()["chosen"]["id"] == "e1"
+    cursor = detail["playlists"][0]["nextCursor"]
+    req = {**card, "playlistId": "p", "cursor": cursor}
+    assert mdc.post(BASE + "/episodes", json=req).raise_for_status().json()["episodes"][0]["id"] == "e501"
+
+
+def test_missing_requirement_rejected_before_initialization(tmp_path: Path, mdc: TestClient) -> None:
+    install(tmp_path, paged=PAGED.replace("html.parse", "fixture.noSuchApi"))
+    directory = mdc.get(BASE + "/sites").json()
+    assert not directory["sites"] and directory["unavailable"] == 1
+    assert directory["unsupported"] == {"hpp:paged": ["fixture.noSuchApi"]}
+    install(tmp_path, paged=PAGED)
+    assert "episodes" in mdc.get(BASE + "/sites").json()["sites"][0]["capabilities"]
+
+
+def test_revision_fallback_never_overrides_disabling_or_changed_permissions(
+    tmp_path: Path, mdc: TestClient,
+) -> None:
+    install(tmp_path, paged=PAGED)
+    card = mdc.post(BASE + "/feed", json={}).raise_for_status().json()["items"][0]
+    assert mdc.post(BASE + "/detail", json=card).is_success
+    assert mdc.post(BASE + "/resolve", json={**card, "selection": {"id": "missing"}}).is_error
+    status = mdc.get(BASE + "/sites").json()["checks"]["hpp:paged"]
+    assert status["detail"] == "passed" and status["resolve"] == "failed" and status["search"] == "untested"
+    install(tmp_path, paged=PAGED.replace("html.parse", "fixture.unsupported"))
+    stale = mdc.get(BASE + "/sites").json()
+    assert stale["stale"] == ["hpp:paged"] and len(stale["sites"]) == 1
+    assert mdc.post(BASE + "/detail", json=card).is_success
+    path = tmp_path / "playback-sites.local.json"
+    config = json.loads(path.read_text())
+    config["swipe_plugins"][0]["hosts"] = ["example.com"]
+    path.write_text(json.dumps(config))
+    assert not mdc.get(BASE + "/sites").json()["sites"]
+    assert mdc.post(BASE + "/detail", json=card).status_code == 404
+    install(tmp_path)
+    assert not mdc.get(BASE + "/sites").json()["sites"]
+
+
 def test_mobile_article_blocks_media_and_revocation(mdc: TestClient, tmp_path: Path) -> None:
     source = (Path(__file__).parent / "fixtures/swipe/sections.js").read_text()
     install(tmp_path, studio=source)
@@ -502,6 +598,36 @@ def sample_files(tmp_path: Path) -> None:
                     id=f"asset{i}", library_id="library", path=str(file), hints={}, size=8, work_id="work"
                 )
             )
+
+
+def test_queue_paging_and_reordered_playlist(tmp_path: Path, mdc: TestClient) -> None:
+    sample_files(tmp_path)
+    install(tmp_path, paged=PAGED.replace('title:"Series"', 'title:"ABC-123"'))
+    route = BASE + "/queue"
+    payload = {"mode": "mixed", "sites": ["hpp:paged"]}
+    cards = mdc.post(route + "/page", json=payload).raise_for_status().json()["items"]
+    card = next(c for c in cards if c["site"] == "queue")
+    detail = mdc.post(route + "/detail", json=card).raise_for_status().json()
+    line = detail["playlists"][0]
+    first = detail["episodes"][1]
+    request = {**card, "playlistId": line["id"], "cursor": line["nextCursor"]}
+    extra = mdc.post(route + "/episodes", json=request).raise_for_status().json()
+    episode = extra["episodes"][0]
+    assert episode["playlistId"] == line["id"] and episode["episodeNumber"] == 3
+    for selected, label in [(episode, "pe3"), (first, "pe1")]:
+        play = mdc.post(route + "/resolve", json={**card, "selection": selected}).raise_for_status().json()
+        assert play["chosen"]["id"] == selected["id"]
+        assert play["qualities"][0]["label"] == label
+        assert len(play["episodes"]) == 5
+    install(tmp_path, paged=PAGED.replace('title:"Series"', 'title:"ABC-123"').replace(
+        'label:"P", episodes,', 'label:"P", episodes:episodes.reverse(),'
+    ))
+    new_cards = mdc.post(route + "/page", json=payload).raise_for_status().json()["items"]
+    renewed = next(c for c in new_cards if c["site"] == "queue")
+    replay = mdc.post(route + "/resolve", json={**renewed, "selection": first}).raise_for_status().json()
+    assert replay["qualities"][0]["label"] == "pe1" and replay["chosen"]["title"].endswith("E1")
+    old = {"id": first["id"].rsplit("-", 1)[0]}
+    assert mdc.post(route + "/resolve", json={**renewed, "selection": old}).status_code == 404
 
 
 def test_queue_work_identity_and_scoped_range(tmp_path: Path, mdc: TestClient) -> None:

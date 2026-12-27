@@ -11,7 +11,7 @@ function media(duration = 300): HTMLVideoElement {
 
 describe("browser playback progress", () => {
   const disposers: (() => void)[] = [];
-  function bind(video: HTMLVideoElement, key?: string, position?: number) {
+  function bind(video: HTMLVideoElement, key?: string, position?: number | null) {
     const dispose = trackPlaybackProgress(video, key, position);
     disposers.push(dispose);
     return () => { dispose(); disposers.splice(disposers.indexOf(dispose), 1); };
@@ -55,6 +55,44 @@ describe("browser playback progress", () => {
     bind(retry, "work:a");
     retry.dispatchEvent(new Event("loadedmetadata"));
     expect(retry.currentTime).toBe(80);
+  });
+
+  it.each([null, 0, 12.5])("distinguishes a requested time %s from ordinary resume", position => {
+    remember();
+    const video = media();
+    const stop = bind(video, "work:a", position);
+    video.dispatchEvent(new Event("loadedmetadata"));
+    expect(video.currentTime).toBe(position ?? 80);
+    video.dispatchEvent(new Event("seeked"));
+    video.dispatchEvent(new Event("pause"));
+    stop();
+    expect(workPositions().get("a")?.seconds).toBe(80);
+  });
+
+  it("records an explicit jump only after playback starts", () => {
+    remember();
+    const video = media();
+    const stop = bind(video, "work:a", 12.5);
+    video.dispatchEvent(new Event("loadedmetadata"));
+    video.dispatchEvent(new Event("seeked"));
+    video.dispatchEvent(new Event("timeupdate"));
+    expect(workPositions().get("a")?.seconds).toBe(80);
+    video.dispatchEvent(new Event("playing"));
+    video.currentTime = 16;
+    stop();
+    expect(workPositions().get("a")?.seconds).toBe(16);
+  });
+
+  it("reports an invalid explicit jump and preserves history", () => {
+    remember();
+    const video = media(70);
+    const unavailable = vi.fn();
+    const stop = trackPlaybackProgress(video, "work:a", 70, unavailable);
+    video.dispatchEvent(new Event("loadedmetadata"));
+    expect(unavailable).toHaveBeenCalledOnce();
+    video.dispatchEvent(new Event("pause"));
+    stop();
+    expect(workPositions().get("a")?.seconds).toBe(80);
   });
 
   it("clears completed progress and ignores late pause events", () => {

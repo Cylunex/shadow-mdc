@@ -1,6 +1,6 @@
 // Standalone HPP client. Import this file into HGhub, not into the MDC server.
 export const meta = {
-  id: "shadow.mdc.swipe", name: "MDC 刷流", version: "1.2.1", protocol: 1,
+  id: "shadow.mdc.swipe", name: "MDC 刷流", version: "1.5.0", protocol: 1,
   kind: "source", mature: true, timeouts: { read: 25, playback: 35 },
   description: "在插件登录页填写自己的 MDC HTTPS 地址和移动端令牌。支持首页、分类筛选、搜索、详情、图文和混刷。",
 };
@@ -15,6 +15,7 @@ export default function (hg) {
   const profile = account => ({ id: hash(account.base), name: "MDC 刷流" });
   const headers = account => ({ Authorization: "Bearer " + account.token });
   let siteCache = null;
+  let loginGeneration = 0;
   const routeCache = new Map();
 
   async function current() {
@@ -29,6 +30,9 @@ export default function (hg) {
       credentials: "omit", redirect: "manual", signal: ctx.signal, timeoutMs: path === "resolve" || path === "queue/resolve" ? 34000 : 24000,
       responseType: "text", ...(body ? { body: { json: JSON.parse(JSON.stringify(body)) } } : {}),
     });
+    if (account.scope && method !== "DELETE" && (await hg.storage.get("account"))?.scope !== account.scope) {
+      fail("AUTH_EXPIRED", "连接已切换，请重新打开来源列表");
+    }
     if ([401, 403].includes(response.status)) {
       if (path.startsWith("session")) fail("AUTH_INVALID", "连接失败，请检查移动端令牌");
       fail("AUTH_EXPIRED", "连接已失效，请重新登录 MDC");
@@ -51,6 +55,7 @@ export default function (hg) {
       } }] };
     },
     async submit({ values }, ctx) {
+      const generation = ++loginGeneration;
       let root;
       try { root = new URL(values.base.trim()); } catch { fail("AUTH_INVALID", "请输入有效的 MDC 地址"); }
       const token = values.token?.trim();
@@ -60,6 +65,7 @@ export default function (hg) {
       const base = root.href.replace(/\/+$/, "");
       const library = values.library?.trim().toUpperCase() === "MIX";
       const session = await request({ base, token }, library ? "session?library=true" : "session", ctx, {});
+      if (generation !== loginGeneration || ctx.signal?.aborted) fail("AUTH_EXPIRED", "连接请求已取消");
       if (library && !session?.library) fail("UNAVAILABLE", "请升级 MDC 后再开启片库混刷");
       if (!/^[a-zA-Z0-9_-]{43}$/.test(session?.token) || !Number.isInteger(session.ttlSec) || session.ttlSec < 1) invalid();
       const account = { base, library, seed: Math.floor(Math.random() * 1000000), token: session.token, scope: hg.crypto.randomUUID() };
@@ -73,6 +79,7 @@ export default function (hg) {
       return account ? profile(account) : null;
     },
     async logout(_, ctx) {
+      ++loginGeneration;
       const account = await hg.storage.get("account");
       siteCache = null;
       routeCache.clear();
@@ -95,6 +102,7 @@ export default function (hg) {
       ...(row.cover ? { cover: resource(account, row.cover) } : {}),
       ...(row.description ? { description: row.description } : {}),
       ...(row.type ? { type: row.type } : {}),
+      ...(Number.isInteger(row.season) ? { season: row.season } : {}),
       ...(row.author ? { author: row.author } : {}),
       ...(row.publishedAt ? { publishedAt: row.publishedAt } : {}),
       ...(row.year ? { year: row.year } : {}),
@@ -112,8 +120,15 @@ export default function (hg) {
       if (!row?.id || !row.title || !row.ticket || !row.site) continue;
       const id = article ? hash(account.base, "article", row.site, row.id) : hash(account.base, row.site, row.id);
       const item = info(account, row);
-      const card = { site: row.site, ticket: row.ticket, title: item.title };
-      writes.push(hg.storage.set(account.scope + ":" + id, card, { ttlSec: 3600 }));
+      const key = account.scope + ":" + id;
+      const locator = { site: row.site, title: item.title,
+        ...(row.site === "queue" ? { workId: row.id } : {}),
+        ...(row.recovery ? { recovery: row.recovery, itemId: row.id } : {}),
+        ...(row.site.startsWith("tvbox:") ? { itemId: row.id } : {}) };
+      if (locator.workId || locator.itemId) {
+        writes.push(hg.storage.set(key + ":locator", locator, { ttlSec: 86400 }));
+      }
+      writes.push(hg.storage.set(key, { ...locator, ticket: row.ticket }, { ttlSec: 3600 }));
       if (article) {
         result.push({ id, title: item.title, tags: item.tags, summary: item.description || "",
           ...(item.cover ? { cover: item.cover } : {}), ...(item.author ? { author: item.author } : {}),
@@ -324,12 +339,61 @@ export default function (hg) {
     return { items: sections, next };
   }
 
+  async function freshCard(account, card, ctx) {
+    if (card.site === "queue" && account.library && card.workId) {
+      const page = await request(account, "queue/page", ctx, {
+        workId: card.workId, mode: "mixed", seed: account.seed, limit: 1,
+      });
+      return page?.items?.find(row => row.site === "queue" && row.id === card.workId) || expired();
+    }
+    if (card.site.startsWith("tvbox:") && card.itemId) return { ticket: card.itemId };
+    if (card.site.startsWith("hpp:") && card.recovery) {
+      const row = await request(account, "recover", ctx, { site: card.site, ticket: card.recovery });
+      if (row.site === card.site && row.id === card.itemId && row.ticket) return row;
+    }
+    expired();
+  }
+
+  async function savedCard(account, key, ctx) {
+    const live = await hg.storage.get(key);
+    if (live) return live;
+    const locator = await hg.storage.get(key + ":locator");
+    if (!locator) expired();
+    const fresh = await freshCard(account, locator, ctx);
+    const card = { ...locator, ticket: fresh.ticket };
+    const newer = await hg.storage.get(key);
+    if (newer) return newer;
+    await hg.storage.set(key, card, { ttlSec: 3600 });
+    return card;
+  }
+
+  async function cardRequest(account, key, card, path, ctx, body) {
+    const queue = card.site === "queue";
+    const call = ticket => request(account, queue ? "queue/" + path : path, ctx, {
+      ...body, site: card.site, ticket,
+    });
+    try {
+      return await call(card.ticket);
+    } catch (error) {
+      // A restart may have dropped an in-memory ticket. Only ask for this exact
+      // work, and replay an explicit selection with its original stable IDs.
+      if ((!queue && !card.recovery) || error?.code !== "NOT_FOUND"
+          || ctx.signal?.aborted || body?.reason === "preload") throw error;
+      const fresh = await freshCard(account, card, ctx);
+      if (!fresh?.ticket) expired();
+      const result = await call(fresh.ticket);
+      if ((await hg.storage.get(key))?.ticket !== card.ticket) expired();
+      card.ticket = fresh.ticket;
+      await hg.storage.set(key, card, { ttlSec: 3600 });
+      return result;
+    }
+  }
+
   async function lookup(id, ctx) {
     const account = await current();
     const key = account.scope + ":" + id;
-    const card = await hg.storage.get(key);
-    if (!card) expired();
-    const data = await request(account, card.site === "queue" ? "queue/detail" : "detail", ctx, { site: card.site, ticket: card.ticket });
+    const card = await savedCard(account, key, ctx);
+    const data = await cardRequest(account, key, card, "detail", ctx, {});
     if (!Array.isArray(data?.episodes)) invalid();
     return { account, key, card, data };
   }
@@ -341,8 +405,40 @@ export default function (hg) {
         ...resource(account, row.url), label: row.label,
         format: /mpegurl/i.test(row.mime_type) ? "hls" : "progressive",
       })),
+      ...(data.subtitles?.length ? { subtitles: data.subtitles.slice(0, 24).map(row => ({
+        ...resource(account, row.url), label: row.label, format: "vtt", language: row.language || "und",
+        ...(row.track_id ? { id: row.track_id } : {}),
+        default: !!row.default, forced: !!row.forced, hearingImpaired: !!row.hearing_impaired,
+      })) } : {}),
       ...(data.expiresAt ? { expiresAt: data.expiresAt } : {}),
     };
+  }
+
+  function counts(row) {
+    return {
+      ...(Number.isInteger(row.season) ? { season: row.season } : {}),
+      ...(Number.isInteger(row.episodeCount) ? { episodeCount: row.episodeCount } : {}),
+      ...(Number.isInteger(row.totalEpisodes) ? { totalEpisodes: row.totalEpisodes } : {}),
+      ...(typeof row.complete === "boolean" ? { complete: row.complete } : {}),
+    };
+  }
+
+  function episode(ep, line, choices, index) {
+    const code = hash(ep.playlistId, ep.id);
+    choices.push({ key: code, line, selection: { playlistId: ep.playlistId ?? null, id: ep.id } });
+    return {
+      id: code, index: ep.index ?? index, title: ep.title,
+      ...(ep.season != null ? { season: ep.season } : {}),
+      ...(ep.episodeNumber != null ? { episodeNumber: ep.episodeNumber } : {}),
+    };
+  }
+
+  async function rememberPage(key, card, row) {
+    if (row.nextCursor) {
+      await hg.storage.set(key + ":more:" + hash(row.nextCursor), {
+        ticket: card.ticket, id: row.id, loaded: row.loaded,
+      }, { ttlSec: 3600 });
+    }
   }
 
   return {
@@ -371,34 +467,71 @@ export default function (hg) {
     media: {
       async getDetail({ id }, ctx) {
         const { account, key, card, data } = await lookup(id, ctx);
-        if (!data.episodes.length) expired();
+        if (!data.episodes.length && !data.playlists?.some(row => row.nextCursor)) expired();
         const choices = [];
         const lines = new Map();
-        for (const [index, ep] of data.episodes.entries()) {
-          const name = ep.playlistId || ep.line || "main";
-          if (!lines.has(name)) lines.set(name, { id: hash(name), label: ep.line || name, episodes: [] });
-          const line = lines.get(name);
-          const code = index ? hash(ep.playlistId, ep.id) : "start";
-          choices.push({ key: code, selection: { playlistId: ep.playlistId ?? null, id: ep.id } });
-          line.episodes.push({ id: code, index: line.episodes.length + 1, title: ep.title });
+        const playlists = new Map((data.playlists || []).map(row => [row.id, row]));
+        function playlist(id, label) {
+          const group = JSON.stringify([id ?? null, id ? null : label]);
+          if (!lines.has(group)) {
+            const row = playlists.get(id);
+            const code = !id && playlists.has(label) ? hash("entry", label) : hash(id || label);
+            lines.set(group, { id: code, label: row?.label || label, episodes: [],
+              ...(row ? { next: row.nextCursor ?? null, ...counts(row) } : {}) });
+          }
+          return lines.get(group);
         }
-        if (choices.length) await hg.storage.set(key + ":episodes", choices, { ttlSec: 3600 });
-        return { id, ...info(account, { ...card, ...data }), people: data.people || [],
+        for (const ep of data.episodes) {
+          const line = playlist(ep.playlistId, ep.line || ep.playlistId || "main");
+          line.episodes.push(episode(ep, line.id, choices, line.episodes.length + 1));
+        }
+        for (const row of data.playlists || []) {
+          playlist(row.id, row.id);
+          await rememberPage(key, card, row);
+        }
+        await hg.storage.set(key + ":episodes", choices, { ttlSec: 86400 });
+        return { id, ...info(account, { ...card, ...data }), ...counts(data), people: data.people || [],
           related: await items(account, data.related || []), playlists: Array.from(lines.values()) };
+      },
+      async listEpisodes({ mediaId, playlistId, cursor }, ctx) {
+        const account = await current();
+        const key = account.scope + ":" + mediaId;
+        const card = await hg.storage.get(key);
+        const pos = await hg.storage.get(key + ":more:" + hash(cursor));
+        if (!card || !pos || pos.ticket !== card.ticket || hash(pos.id) !== playlistId) expired();
+        const page = await request(account, card.site === "queue" ? "queue/episodes" : "episodes", ctx,
+          { site: card.site, ticket: card.ticket, playlistId: pos.id, cursor });
+        if (page?.playlist?.id !== pos.id || !Array.isArray(page.episodes)
+            || page.episodes.some(ep => ep.playlistId !== pos.id)) invalid();
+        const choices = [];
+        const rows = page.episodes.map((ep, i) => episode(ep, playlistId, choices, pos.loaded + i + 1));
+        // Independent pages can complete concurrently. Do not overwrite the first page or another list.
+        await Promise.all(choices.map(item =>
+          hg.storage.set(key + ":pick:" + item.key, { ...item, ticket: card.ticket }, { ttlSec: 86400 })));
+        await rememberPage(key, card, page.playlist);
+        return { items: rows, next: page.playlist.nextCursor ?? null, ...counts(page.playlist) };
       },
       async resolvePlayback({ mediaId, episodeId, playlistId, reason }, ctx) {
         const account = await current();
         const key = account.scope + ":" + mediaId;
-        const card = await hg.storage.get(key);
-        if (!card) expired();
+        const card = await savedCard(account, key, ctx);
         const body = { site: card.site, ticket: card.ticket, reason: reason || "play" };
-        if (episodeId && (episodeId !== "start" || playlistId)) {
-          const choices = await hg.storage.get(key + ":episodes");
-          const choice = choices?.find(item => item.key === episodeId);
-          if (!choice) expired();
-          body.selection = choice.selection;
+        if (playlistId && (!episodeId || episodeId === "start")) {
+          fail("NOT_FOUND", "旧记录无法确认具体分集，请重新选集");
         }
-        return playback(account, await request(account, card.site === "queue" ? "queue/resolve" : "resolve", ctx, body));
+        if (episodeId && episodeId !== "start") {
+          const choices = await hg.storage.get(key + ":episodes");
+          const matches = choices?.filter(item => item.key === episodeId) ?? [];
+          if (matches.length > 1) expired();
+          const match = matches[0] || await hg.storage.get(key + ":pick:" + episodeId);
+          if (!match || (playlistId && match.line !== playlistId)) expired();
+          body.selection = match.selection;
+          if (match.ticket && card.site.startsWith("hpp:")) body.relocate = true;
+        }
+        const data = await cardRequest(account, key, card, "resolve", ctx, body);
+        if (data.chosen && body.selection && (data.chosen.id !== body.selection.id ||
+            (data.chosen.playlistId ?? null) !== body.selection.playlistId)) expired();
+        return playback(account, data);
       },
     },
   };

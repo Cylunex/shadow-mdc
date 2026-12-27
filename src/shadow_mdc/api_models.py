@@ -240,6 +240,7 @@ class IdentifyRequest(BaseModel):
 
 
 class ManualCandidateRequest(BaseModel):
+    independent: bool = False
     title: str | None = Field(default=None, min_length=1)
     studio: str | None = Field(default=None, min_length=1)
     series: str | None = Field(default=None, min_length=1)
@@ -618,8 +619,18 @@ class JavRankingSeedOut(BaseModel):
 
 
 
+class WorkSamplePreviewOut(BaseModel):
+    url: str
+    sample_id: str | None = None
+    asset_id: str | None = None
+    content_revision: str | None = None
+    version_id: str | None = None
+    timestamp_seconds: float | None = None
+
+
 class WorkDetailOut(WorkOut):
     assets: list[AssetOut] = Field(default_factory=list)
+    sample_previews: list[WorkSamplePreviewOut] = Field(default_factory=list)
     magnets: list[WorkMagnetOut] = Field(default_factory=list)
     javranking: JavRankingInfoOut | None = None
 
@@ -1197,6 +1208,7 @@ class WorkSearchOut(BaseModel):
     """Paginated, ranked local library search results."""
 
     items: list[WorkOut] = Field(default_factory=list)
+    match_reasons: dict[str, str] = Field(default_factory=dict)
     total: int = 0
     offset: int = 0
     limit: int = 48

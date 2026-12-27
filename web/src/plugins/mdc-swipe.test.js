@@ -29,6 +29,31 @@ function host() {
   return { plugin, login, fetch, storage };
 }
 
+it("keeps the first episode stable across reorder and reserves start for default playback", async () => {
+  const { plugin, login, fetch } = host();
+  await login();
+  const episodes = [{ id: "one", title: "上", playlistId: "p" }, { id: "two", title: "下", playlistId: "p" }];
+  fetch.mockResolvedValueOnce(response({ items: [row] }))
+    .mockResolvedValueOnce(response({ episodes }))
+    .mockResolvedValueOnce(response({ items: [{ ...row, ticket: "fresh" }] }))
+    .mockResolvedValueOnce(response({ episodes: [...episodes].reverse() }))
+    .mockResolvedValue(response(data));
+  const [{ id }] = (await plugin.feed.list({}, ctx)).items;
+  const [line] = (await plugin.media.getDetail({ id }, ctx)).playlists;
+  const episodeId = line.episodes[0].id;
+  expect(episodeId).not.toBe("start");
+  await plugin.feed.list({}, ctx);
+  const [reordered] = (await plugin.media.getDetail({ id }, ctx)).playlists;
+  expect(reordered.episodes[1].id).toBe(episodeId);
+  const pick = { mediaId: id, playlistId: line.id, episodeId };
+  await plugin.media.resolvePlayback(pick, ctx);
+  expect(fetch.mock.lastCall[0].body.json).toMatchObject({ ticket: "fresh", selection: { id: "one", playlistId: "p" } });
+  await expect(plugin.media.resolvePlayback({ ...pick, playlistId: "wrong" }, ctx)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  await expect(plugin.media.resolvePlayback({ ...pick, episodeId: "start" }, ctx)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  await plugin.media.resolvePlayback({ mediaId: id, episodeId: "start" }, ctx);
+  expect(fetch.mock.lastCall[0].body.json.selection).toBeUndefined();
+});
+
 it("uses only a swipe session after login and maintains stable media identities across ticket changes", async () => {
   const { plugin, login, fetch, storage } = host();
   await login(base + "/");
@@ -62,6 +87,30 @@ it("uses only a swipe session after login and maintains stable media identities 
   for (const [request] of fetch.mock.calls.slice(1)) expect(request.headers).toEqual(scope);
   expect(storage.size).toBe(0);
   await expect(plugin.feed.list({}, ctx)).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+});
+
+it("pages each playlist with its own opaque handle and resolves newly loaded episodes", async () => {
+  const { login, plugin, fetch } = host();
+  await login();
+  const line = { id: "p", label: "高清", nextCursor: "opaque", loaded: 1, episodeCount: 2, totalEpisodes: 4, complete: false };
+  const first = { id: "one", playlistId: "p", title: "第一集", season: 0, episodeNumber: 1 };
+  fetch.mockResolvedValueOnce(response({ items: [row] }))
+    .mockResolvedValueOnce(response({ episodes: [first], playlists: [line], episodeCount: 2, totalEpisodes: 4 }))
+    .mockResolvedValueOnce(response({ episodes: [{ ...first, id: "two", title: "第二集", episodeNumber: 2 }],
+      playlist: { ...line, nextCursor: null, loaded: 2, complete: true } }))
+    .mockResolvedValue(response(data));
+  const [{ id }] = (await plugin.feed.list({}, ctx)).items;
+  const detail = await plugin.media.getDetail({ id }, ctx);
+  const [playlist] = detail.playlists;
+  expect(detail).toMatchObject({ episodeCount: 2, totalEpisodes: 4 });
+  expect(playlist.episodes[0]).toMatchObject({ season: 0, episodeNumber: 1 });
+  const params = { mediaId: id, playlistId: playlist.id, cursor: playlist.next };
+  const page = await plugin.media.listEpisodes(params, ctx);
+  expect(fetch.mock.lastCall[0].body.json).toMatchObject({ ticket: "a", cursor: "opaque", playlistId: "p" });
+  expect(page.items[0]).toMatchObject({ title: "第二集", index: 2 });
+  expect(page.next).toBeNull();
+  await plugin.media.resolvePlayback({ ...params, episodeId: page.items[0].id }, ctx);
+  expect(fetch.mock.lastCall[0].body.json.selection).toEqual({ id: "two", playlistId: "p" });
 });
 
 it("rejects insecure login, changed payloads and externally directed media URLs", async () => {
@@ -202,6 +251,24 @@ it("keeps distinct sources when a mixed search result returns with a new queue t
     expect(play.streams[0].headers).toEqual(scope);
   }
   expect(selected).toEqual(["asset", "cloud", "site-a", "site-b", "asset"]);
+});
+
+it("keeps local and cloud choices separate alongside paginated online lists", async () => {
+  const { plugin, login, fetch } = host();
+  await login();
+  const episodes = [
+    { id: "asset", title: "movie", line: "本库" }, { id: "cloud", title: "movie", line: "网盘" },
+    { id: "site-p", playlistId: "p", title: "上", line: "在线" },
+    { id: "site-q", playlistId: "q", title: "下", line: "在线" },
+  ];
+  fetch.mockResolvedValueOnce(response({ items: [{ ...row, site: "queue" }] }))
+    .mockResolvedValueOnce(response({ episodes, playlists: [
+      { id: "p", label: "高清" }, { id: "q", label: "标清" },
+    ] }));
+  const [{ id }] = (await plugin.feed.list({}, ctx)).items;
+  const { playlists } = await plugin.media.getDetail({ id }, ctx);
+  expect(playlists.map(p => p.label)).toEqual(["本库", "网盘", "高清", "标清"]);
+  expect(new Set(playlists.map(p => p.id)).size).toBe(4);
 });
 
 it("isolates failing search filter sources and rejects corrupt browse cursors", async () => {

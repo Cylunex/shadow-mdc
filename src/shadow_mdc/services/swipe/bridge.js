@@ -113,6 +113,22 @@ const hg = {
 async function run() {
   if (meta.protocol !== 1 || meta.id !== id || (meta.kind ?? "source") !== "source"
       || (meta.mature && !mature) || typeof create !== "function") throw new Error("meta");
+  const missing = [];
+  for (const requirement of meta.requires ?? []) {
+    if (requirement?.optional === true) continue;
+    const name = requirement?.name;
+    if (typeof name !== "string" || !/^[a-zA-Z][a-zA-Z0-9_.-]{0,95}$/.test(name)) throw new Error("requires");
+    let value = hg;
+    for (const part of name.split(".")) {
+      value = value != null && Object.prototype.hasOwnProperty.call(value, part) ? value[part] : undefined;
+    }
+    if (requirement.type !== "api" || value == null || (name === "crypto.digest" && !digest)
+        || (name === "crypto.randomUUID" && !uuid)) missing.push(name);
+  }
+  if (missing.length) {
+    if (action === "describe") return { missing: [...new Set(missing)].slice(0, 32) };
+    throw new PluginError("UNSUPPORTED", "缺少必需能力");
+  }
   const plugin = await create(hg);
   const has = (group, method) => typeof plugin[group]?.[method] === "function";
   const capabilities = [];
@@ -129,6 +145,7 @@ async function run() {
   if (has("search", "getFilters")) capabilities.push("searchFilters");
   if (has("search", "suggest")) capabilities.push("suggest");
   if (has("search", "trending")) capabilities.push("trending");
+  if (has("media", "listEpisodes")) capabilities.push("episodes");
   const ctx = { signal: { aborted: false } };
   if (action === "describe") return { id, name: meta.name, version: meta.version, capabilities };
   if (action === "categories") return { items: await plugin.catalog.getCategories({}, ctx) };
@@ -159,12 +176,62 @@ async function run() {
     throw new Error("missing selection");
   }
   const { mediaId, entryEpisodeId, reason, selection, article } = params;
+  const context = params.season == null ? {} : { season: params.season };
+  async function readDetail() {
+    const result = await plugin.media.getDetail({ id: mediaId, ...context }, ctx);
+    if (result.id !== mediaId || (result.season != null && params.season != null
+        && result.season !== params.season)) throw new Error("wrong detail");
+    return result;
+  }
   function streamsOf(result) {
     return (result.streams || []).filter(s => s?.url && (s.kind ?? "media") === "media"
       && !s.transforms && ["hls", "progressive"].includes(s.format))
       .map(s => ({ ...s, headers: { ...meta.defaultHeaders, ...s.headers } }));
   }
   const episodes = [];
+  const playlists = [];
+  function append(line, offset = 0) {
+    if (!line?.id || line.kind === "extra" || !Array.isArray(line.episodes)) return;
+    if (params.season != null && line.season != null && params.season !== line.season) return;
+    if (playlists.some(p => p.id === line.id)) throw new Error("duplicate playlist");
+    const ids = new Set();
+    let i = offset;
+    for (; i < line.episodes.length && episodes.length < 500; ++i) {
+      const ep = line.episodes[i];
+      const season = line.season ?? params.season;
+      if (!ep?.id || ep.locked || ids.has(ep.id) || (season != null && ep.season != null
+          && season !== ep.season)) continue;
+      ids.add(ep.id);
+      episodes.push({ id: ep.id, playlistId: line.id, line: line.label,
+        season: ep.season ?? line.season ?? params.season,
+        episodeNumber: ep.episodeNumber ?? ep.episode_number ?? ep.number, index: ep.index,
+        title: ep.title || ep.label || String(ep.index ?? i + 1) });
+    }
+    playlists.push({ id: line.id, label: line.label, season: line.season ?? params.season,
+      episodeCount: line.episodeCount,
+      totalEpisodes: line.totalEpisodes, offset: i < line.episodes.length ? i : null,
+      next: has("media", "listEpisodes") ? line.next : null,
+      complete: line.complete,
+      incomplete: line.complete === false || Boolean(line.next && !has("media", "listEpisodes")) });
+  }
+  if (action === "episodes") {
+    const { playlistId, cursor, offset, label } = params;
+    if (cursor != null) {
+      const page = await plugin.media.listEpisodes({ mediaId, playlistId, cursor, limit: 50, ...context }, ctx);
+      if ((page.mediaId != null && page.mediaId !== mediaId) ||
+          (page.playlistId != null && page.playlistId !== playlistId)) throw new Error("wrong page");
+      if (params.season != null && page.season != null && params.season !== page.season) {
+        throw new Error("wrong season");
+      }
+      append({ ...page, id: playlistId, label, season: page.season ?? params.season,
+        episodes: page.items ?? page.episodes }, offset);
+    } else {
+      const result = await readDetail();
+      append(result.playlists?.find(line => line.id === playlistId), offset);
+    }
+    if (!playlists.length) throw new Error("missing playlist");
+    return { episodes, playlist: playlists[0] };
+  }
   let detail;
   if (article) {
     detail = await plugin.articles.getDetail({ id: mediaId }, ctx);
@@ -174,36 +241,44 @@ async function run() {
     if (action === "detail") return { ...detail, episodes, streams: undefined };
     return { episodes, chosen: episodes[0], streams };
   }
-  if (entryEpisodeId && (!has("media", "getDetail") ||
+  if (action === "resolve" && params.issued) {
+    episodes.push(params.issued);
+  } else if (entryEpisodeId && (!has("media", "getDetail") ||
       (action === "resolve" && (!selection || (selection.id === entryEpisodeId && !selection.playlistId))))) {
-    episodes.push({ id: entryEpisodeId, title: "正片" });
+    episodes.push({ id: entryEpisodeId, title: "正片", ...context });
   } else {
-    detail = await plugin.media.getDetail({ id: mediaId }, ctx);
-    if (detail.id !== mediaId) throw new Error("detail");
-    for (const line of detail.playlists || []) {
-      if (line?.kind === "extra" || !line?.id || !Array.isArray(line.episodes)) continue;
-      for (const ep of line.episodes) {
-        if (!ep?.id || ep.locked) continue;
-        episodes.push({ id: ep.id, playlistId: line.id, line: line.label,
-          title: ep.title || ep.label || String(ep.index || episodes.length + 1) });
-        if (episodes.length >= 500) break;
-      }
-      if (episodes.length >= 500) break;
-    }
+    detail = await readDetail();
+    for (const line of detail.playlists || []) append(line);
     if (entryEpisodeId && !episodes.some(ep => ep.id === entryEpisodeId)) {
-      episodes.unshift({ id: entryEpisodeId, title: "正片" });
+      episodes.unshift({ id: entryEpisodeId, title: "正片", ...context });
     }
   }
-  if (action === "detail") return { ...detail, id: mediaId, playlists: undefined, episodes };
+  if (action === "detail") return { ...detail, id: mediaId, playlists, episodes };
   if (action !== "resolve") throw new Error("method");
   const chosen = selection ? episodes.find(ep =>
     ep.id === selection.id && (ep.playlistId ?? null) === selection.playlistId) : episodes[0];
   if (!chosen) throw new Error("no episode");
   const result = await plugin.media.resolvePlayback({
     mediaId, episodeId: chosen.id, playlistId: chosen.playlistId, reason, codecs: ["h264"],
+    ...(chosen.season != null ? { season: chosen.season } : {}),
   }, ctx);
+  if ((result.mediaId != null && result.mediaId !== mediaId)
+      || (result.playlistId != null && result.playlistId !== chosen.playlistId)
+      || (result.episodeId != null && result.episodeId !== chosen.id)
+      || (result.season != null && chosen.season != null && result.season !== chosen.season)) {
+    throw new Error("wrong playback selection");
+  }
   const streams = streamsOf(result);
-  return { episodes, chosen, streams, expiresAt: result.expiresAt };
+  const subtitles = (Array.isArray(result.subtitles) ? result.subtitles : []).slice(0, 24)
+    .filter(s => s?.url && !s.transforms && !s.transform
+      && (s.mediaId == null || s.mediaId === mediaId)
+      && (s.episodeId == null || s.episodeId === chosen.id)
+      && (s.playlistId == null || s.playlistId === chosen.playlistId)
+      && (s.season == null || s.season === chosen.season)
+      && (s.episodeNumber == null || s.episodeNumber === chosen.episodeNumber))
+    .map(s => ({ ...s, language: s.language ?? s.lang, hearing_impaired: s.hearingImpaired ?? s.hearing_impaired,
+      headers: { ...meta.defaultHeaders, ...s.headers } }));
+  return { episodes, chosen, streams, subtitles, expiresAt: result.expiresAt };
 }
 
 run().then(result => { output = { result, writes: [...writes.values()] }; }, error => {

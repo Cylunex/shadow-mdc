@@ -349,12 +349,14 @@ export function App() {
     }, "none");
   }
 
-  async function createManualCandidate(asset: Asset, title: string | undefined) {
+  async function createManualCandidate(asset: Asset, title: string | undefined, independent = false) {
     await run(`manual-${asset.id}`, async () => {
-      const candidate = await api.manualCandidate(asset.id, title ? { title } : {});
+      const candidate = await api.manualCandidate(asset.id, { title, independent });
       const next = await api.candidates(asset.id);
       setCandidates((current) => ({ ...current, [asset.id]: next }));
-      setMessage(`已生成本地候选：${candidate.record.title}`);
+      setMessage(independent
+        ? "已生成独立候选。确认后将单独建档，不关联现有编号。"
+        : `已生成本地候选：${candidate.record.title}`);
     }, "none");
   }
 

@@ -7,6 +7,8 @@ from datetime import UTC, date, datetime, timedelta
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..normalize_code import normalize_code
+
 
 class ActorSubscription(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -24,10 +26,9 @@ class ActorSubscription(BaseModel):
     # release from the days just before subscribing, is not dropped.
     cursor_date: date | None = None
     cursor_initialized: bool = False
-    # Herald-style durable seen keys (番号 / title fallback). Survives queue
-    # prune and release-date jitter; complements the date cursor rather than
-    # replacing it. Not exposed on the edit API — server-owned.
+    # Keep the original textual keys for migration and pre-catalog entries.
     seen_codes: list[str] = Field(default_factory=list)
+    seen_work_ids: list[str] = Field(default_factory=list)
 
     def effective_start_date(self) -> date:
         if self.cursor_date is not None and self.cursor_date < self.start_date:
@@ -140,15 +141,17 @@ def filter_works_for_subscription(
 
 
 def subscription_item_key(*, code: str | None, title: str | None) -> str:
-    """Stable per-subscription seen key: 番号 when present, else title."""
+    """Legacy hint for entries without an assigned work."""
 
     raw = (code or "").strip()
     if raw:
-        return raw.casefold()
+        return normalize_code(raw).casefold()
     return f"t:{(title or '').strip().casefold()}"
 
 
 def queue_item_seen_key(item: SubscriptionQueueItem) -> str:
+    if item.work_id:
+        return f"work:{item.work_id}"
     return subscription_item_key(code=item.code, title=item.title)
 
 
@@ -200,14 +203,16 @@ def merge_queue_items(
     existing: list[SubscriptionQueueItem],
     incoming: list[SubscriptionQueueItem],
 ) -> list[SubscriptionQueueItem]:
-    """Deduplicate queue by (actor_key, code|title), prefer existing status."""
+    """Prefer user decisions to pending duplicates. Never join two titles without IDs."""
 
     index: dict[tuple[str, str], SubscriptionQueueItem] = {}
-    for item in existing:
-        key = (item.actor_key, queue_item_seen_key(item))
-        index[key] = item
-    for item in incoming:
-        key = (item.actor_key, queue_item_seen_key(item))
-        if key not in index:
+    for item in [*existing, *incoming]:
+        identity = queue_item_seen_key(item) if item.work_id or item.code else f"item:{item.id}"
+        key = (item.actor_key, identity)
+        previous = index.get(key)
+        if previous is None or (previous.status == "pending" and item.status != "pending"):
             index[key] = item
+        elif previous.status != item.status and item.status != "pending":
+            # Conflicting historical user choices need explicit reconciliation.
+            index[(item.actor_key, f"item:{item.id}")] = item
     return sorted(index.values(), key=lambda item: item.created_at, reverse=True)

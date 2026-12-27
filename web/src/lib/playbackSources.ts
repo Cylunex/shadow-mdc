@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 const subtitleSchema = z.object({
+  track_id: z.string().nullish(),
   url: z.string(), label: z.string(),
   language: z.string().nullish(), default: z.boolean().optional(),
   forced: z.boolean().optional(), hearing_impaired: z.boolean().optional(),

@@ -40,8 +40,10 @@ class SingleFlight[T]:
     cancel the shared call (it is shielded); failures are not cached.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, cancel_when_unused: bool = False) -> None:
         self._tasks: dict[str, asyncio.Task[T]] = {}
+        self._cancel_when_unused = cancel_when_unused
+        self._waiters: dict[asyncio.Task[T], int] = {}
 
     def in_flight(self, key: str) -> bool:
         task = self._tasks.get(key)
@@ -64,7 +66,19 @@ class SingleFlight[T]:
                     done.exception()  # mark retrieved; waiters re-raise it
 
             task.add_done_callback(_forget)
-        return await asyncio.shield(task)
+        if not self._cancel_when_unused:
+            return await asyncio.shield(task)
+        self._waiters[task] = self._waiters.get(task, 0) + 1
+        try:
+            return await asyncio.shield(task)
+        finally:
+            self._waiters[task] -= 1
+            if not self._waiters[task]:
+                del self._waiters[task]
+                if self._tasks.get(key) is task:
+                    self._tasks.pop(key)
+                if not task.done():
+                    task.cancel()
 
 
 @dataclass(frozen=True, slots=True)

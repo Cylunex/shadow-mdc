@@ -1,6 +1,6 @@
 import { StationLibrary } from "./StationLibrary";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, appUrl, type ChannelCard } from "../api";
 import { channelPlaybackKey, channelVersionId } from "../lib/playbackSources";
 import type { SwipeFilter } from "./SwipeSources";
@@ -51,7 +51,7 @@ export function Grid({ cards, open, layout = "grid", wide, showSite }: {
     {[...unique].map(([key, item]) => <li key={key}>
       <button type="button" className="tvbox-film" onClick={() => open(item)}>
         <Poster card={item} />
-        <strong>{item.title || item.id}</strong>
+        <strong>{item.title || item.id}{item.season != null && " · 第 " + item.season + " 季"}</strong>
         <span className="muted">{[showSite && (item.siteName || item.site), item.year, item.author?.name, item.tags?.slice(0, 3).join(" · ")].filter(Boolean).join(" · ")}</span>
         {(layout === "list" || layout === "banner") && item.description && <span>{item.description}</span>}
       </button>
@@ -59,39 +59,104 @@ export function Grid({ cards, open, layout = "grid", wide, showSite }: {
   </ul>;
 }
 
+type Detail = Awaited<ReturnType<typeof api.swipeDetail>>;
+const detailKey = (card: ChannelCard) => ["tvbox", "station-detail", card.site, card.ticket];
+
+function MoreEpisodes({ card, line }: { card: ChannelCard; line: NonNullable<Detail["playlists"]>[number] }) {
+  const client = useQueryClient();
+  const controller = useRef<AbortController | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState(false);
+  useEffect(() => () => controller.current?.abort(), []);
+  async function more() {
+    if (!line.nextCursor || controller.current) return;
+    const request = controller.current = new AbortController();
+    setBusy(true);
+    setProblem(false);
+    try {
+      const actual = client.getQueryData<Detail>(detailKey(card)) ?? card;
+      const page = await api.swipeEpisodes(actual, line.id, line.nextCursor, request.signal);
+      if (request.signal.aborted || page.playlist.id !== line.id) return;
+      client.setQueryData<Detail>(detailKey(card), current => {
+        if (!current?.playlists?.some(p => p.id === line.id && p.nextCursor === line.nextCursor)) return current;
+        const seen = new Set(current.episodes.map(ep => channelVersionId(card.site, ep)));
+        return { ...current,
+          episodes: [...current.episodes, ...page.episodes.filter(ep => !seen.has(channelVersionId(card.site, ep)))],
+          playlists: current.playlists.map(p => p.id === line.id ? page.playlist : p),
+        };
+      });
+    } catch {
+      if (!request.signal.aborted) setProblem(true);
+    } finally {
+      controller.current = null;
+      if (!request.signal.aborted) setBusy(false);
+    }
+  }
+  return <div className="flow-actions">
+    <span>{line.label || line.id}{line.season != null && " · 第 " + line.season + " 季"} · 已载 {line.loaded} 集
+      {line.episodeCount != null && ` · 可看 ${line.episodeCount} 集`}
+      {line.totalEpisodes != null && ` · 预计 ${line.totalEpisodes} 集`}
+      {!line.nextCursor && line.complete === false && " · 列表可能不完整"}</span>
+    {line.nextCursor && <button type="button" className="ghost" disabled={busy} onClick={more}>
+      {busy ? "加载中…" : problem ? "重试加载分集" : "加载更多分集"}</button>}
+  </div>;
+}
+
 export function StationDetail({ card, back, open, explore, name }: {
   card: ChannelCard; back: () => void; open: (item: ChannelCard) => void;
   explore?: (term: string) => void; name: string;
 }) {
   const detail = useQuery({
-    queryKey: ["tvbox", "station-detail", card.site, card.ticket],
+    queryKey: detailKey(card),
+    refetchOnWindowFocus: false,
     queryFn: ({ signal }) => api.swipeDetail(card, signal),
   });
   const data = detail.data;
   const item = data ?? card;
   const article = item.kind === "article";
+  const names = new Map<string, string>();
+  const labels = new Set<string>();
+  for (const line of data?.playlists ?? []) {
+    const name = line.label || line.id;
+    let label = name;
+    for (let i = 2; labels.has(label); ++i) label = name + " · " + i;
+    labels.add(label);
+    names.set(line.id, label);
+  }
   const episodes = (data?.episodes ?? []).map(ep => ({
-    id: channelVersionId(card.site, ep), title: ep.title, line: ep.line || ep.playlistId || "",
+    id: channelVersionId(card.site, ep), title: ep.title,
+    line: names.get(ep.playlistId ?? "") || ep.line || ep.playlistId || "",
+    season: ep.season, number: ep.episodeNumber,
+    playlist_id: ep.playlistId, ambiguous_line: ep.ambiguous_line, truncated_line: ep.truncated_line,
     selection: { id: ep.id, playlistId: ep.playlistId },
   }));
   const chip = (term: string, text: string) => explore
     ? <button key={text} className="ghost" onClick={() => explore(term)}>{text}</button>
     : <span key={text}>{text}</span>;
   return <TvBoxPlayer onBack={back} title={item.title || String(item.id)} poster={<Poster card={item} />}
-    subtitle={[name, item.year, item.badge, item.score ? `${item.score} 分` : "", item.author?.name,
+    subtitle={[name, item.season != null && "第 " + item.season + " 季", item.year, item.badge, item.score ? `${item.score} 分` : "", item.author?.name,
       item.publishedAt ? new Date(item.publishedAt).toLocaleDateString() : ""].filter(Boolean).join(" · ")}
     playbackKey={channelPlaybackKey(card)}
+    allowLineMatch={card.site.startsWith("tvbox:")}
     loading={detail.isFetching} problem={detail.error} retry={() => void detail.refetch()}
-    episodes={episodes} article={article} resolve={async (episode, signal, refresh) => {
+    episodes={episodes} article={article} resolve={async (episode, signal, refresh, policy) => {
       const selection = episodes.find(e => e.id === episode.id)?.selection;
+      if (!selection) throw new Error("列表已变化，请重新选集");
       const result = await api.swipeResolve({
-        site: item.site, ticket: item.ticket, selection, reason: refresh ? "refresh" : "play",
+        site: item.site, ticket: item.ticket, selection, reason: refresh ? "refresh" : "play", policy,
+        ...(item.recovery ? { recovery: item.recovery } : {}),
       }, signal);
-      return result.qualities.map(line => ({
+      const version = channelVersionId(item.site, result.chosen);
+      const chosen = episodes.find(ep => ep.id === version);
+      if (!chosen) throw new Error("播放线路已变化，请重新读取");
+      const verified = !item.site.startsWith("tvbox:") || result.actual_source_id === result.chosen.id;
+      return { chosen: verified ? chosen : undefined, sources: result.qualities.map(line => ({
         ...line, url: appUrl(line.url)!, subtitles: result.subtitles,
-        kind: item.site === "queue" && result.chosen.line === "本库" ? "local" : "vod", skip_proxy: true, playable_in_app: true, version_id: episode.id,
-      }));
+        kind: item.site === "queue" && result.chosen.line === "本库" ? "local" : "vod", skip_proxy: true, playable_in_app: true, version_id: version,
+      })) };
     }}>
+    {data?.playlists?.map(line => <MoreEpisodes key={JSON.stringify([card.ticket, line.id, line.nextCursor])}
+      card={card} line={line} />)}
     {!article && card.site !== "queue" && <StationLibrary card={card} title={item.title || String(item.id)} />}
     {!!item.people?.length && <div className="tvbox-categories station-terms" aria-label="演职员">
       {item.people.map(p => chip(p.name, [p.role, p.name].filter(Boolean).join(" · ")))}</div>}
@@ -344,6 +409,16 @@ export function TvBoxChannels({ onSwipe, initialId, onSelect }: {
     {directory.isLoading && <p role="status">正在读取站点…</p>}
     {directory.error && <p role="alert">{directory.error.message}</p>}
     {directory.data?.unavailable ? <p className="muted">{directory.data.unavailable} 个站点或目录暂不可用</p> : null}
+    {Object.entries(directory.data?.unsupported ?? {}).map(([site, names]) =>
+      <p className="muted" key={site}>{site} 缺少必需能力 · {names.join("、")}</p>)}
+    {selected && directory.data?.stale?.includes(selected.id) &&
+      <p role="status">新修订未通过检查，暂用上次可用的本地插件。</p>}
+    {selected && directory.data?.checks?.[selected.id] && <details className="muted">
+      <summary>查看插件调用记录</summary>
+      <p>{Object.entries(directory.data.checks[selected.id]!).map(([action, state]) =>
+        [({ home: "首页", search: "搜索", detail: "详情", episodes: "续集", resolve: "解析" }[action] ?? action),
+          { passed: "通过", failed: "失败", untested: "未测" }[state]].join(" ")).join(" · ")}</p>
+    </details>}
     {directory.data && !all.length && <p>暂无来源。请到「源管理」导入影视仓，或配置本地插件。</p>}
     {directory.data && id && !selected && <p role="status">所选站点已不可用，请重新选站。</p>}
     {selected && <Channel key={selected.id + revision} site={selected} onSwipe={onSwipe} revision={revision} />}

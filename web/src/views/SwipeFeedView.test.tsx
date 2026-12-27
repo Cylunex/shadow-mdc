@@ -166,6 +166,28 @@ describe("SwipeFeedView request lifecycle", () => {
     expect(localStorage.getItem("shadow-mdc:swipe:sources")).toEqual('["tube:50","hpp:0"]');
   });
 
+  it("uses the actual TVBox version and keeps it if an explicit switch fails", async () => {
+    const backup = { id: "b", title: "第一集", line: "备用" };
+    const card = { ...items[0]!, site: "tvbox:a" };
+    vi.mocked(api.swipeFeed).mockResolvedValueOnce({ items: [card], hasMore: false });
+    vi.mocked(api.swipeResolve).mockResolvedValueOnce({
+      ...play(), chosen: backup, episodes: [chosen, backup], actual_source_id: "b", fallback_reason: "probe_failed",
+    }).mockRejectedValueOnce(Error("不可用"));
+    await render();
+    await show("tvbox:a::a");
+    expect(container.textContent).toContain("已自动切换到 备用");
+    expect(container.querySelector("[data-version]")?.getAttribute("data-version")).toBe("b");
+    const select = container.querySelector<HTMLSelectElement>('[aria-label="线路与分集"]')!;
+    await act(async () => {
+      select.selectedIndex = 0;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(api.swipeResolve).toHaveBeenLastCalledWith(expect.objectContaining({
+      policy: "locked", selection: { id: chosen.id, playlistId: null },
+    }), expect.anything());
+    expect(container.querySelector("[data-version]")?.getAttribute("data-version")).toBe("b");
+  });
+
   it("starts a new episode without crossing cards, and advances only when continuous play is enabled", async () => {
     const scroll = vi.fn();
     const second = { id: "episode-2", playlistId: "p", title: "第二集" };

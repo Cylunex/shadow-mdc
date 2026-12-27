@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..db.models import TvBoxBinding, TvBoxGroup, TvBoxPublication, TvBoxSite, utc_now
 from ..db.repository import Database
-from .tvbox import identity
+from .tvbox import browse_only_ids, identity
 from .tvbox_http import TvBoxError, http_url
 
 
@@ -66,6 +66,7 @@ class PublishedSite(BaseModel):
     name: str
     type: int
     api: str
+    searchable: int = 1
 
 
 class PublicationGroup(BaseModel):
@@ -83,9 +84,17 @@ class TvBoxPublishing:
         self.database = database
         self._publication_lock = Lock()
 
-    def groups(self) -> list[GroupView]:
+    def groups(self, *, active_only: bool = False) -> list[GroupView]:
         with self.database.session() as session:
-            return [GroupView.model_validate(row) for row in session.scalars(select(TvBoxGroup))]
+            groups = [GroupView.model_validate(row) for row in session.scalars(select(TvBoxGroup))]
+            if active_only:
+                visible = set(session.scalars(select(TvBoxSite.id).where(
+                    TvBoxSite.enabled, ~TvBoxSite.hidden, TvBoxSite.active_revision.is_not(None),
+                )))
+                for group in groups:
+                    group.site_ids = [key for key in group.site_ids if key in visible]
+                    group.site_aliases = {k: v for k, v in group.site_aliases.items() if k in visible}
+            return groups
 
     def save_group(self, data: GroupInput, group_id: str | None = None) -> GroupView:
         with self.database.session() as session:
@@ -156,6 +165,7 @@ class TvBoxPublishing:
     @staticmethod
     def _current(session: Session, binding: TvBoxBinding) -> list[PublicationGroup]:
         sites: dict[str, PublishedSite] = {}
+        restricted = browse_only_ids(session)
         for row in session.scalars(
             select(TvBoxSite)
             .where(TvBoxSite.enabled, ~TvBoxSite.hidden, TvBoxSite.active_revision.is_not(None))
@@ -168,7 +178,10 @@ class TvBoxPublishing:
                 for key in url.params
             ):
                 continue
-            sites[row.id] = PublishedSite(key=row.id, name=row.name, type=row.protocol_type, api=row.endpoint)
+            sites[row.id] = PublishedSite(
+                key=row.id, name=row.name, type=row.protocol_type, api=row.endpoint,
+                searchable=int(row.id not in restricted),
+            )
         groups = [
             PublicationGroup(
                 id=row.id,
@@ -203,9 +216,10 @@ class TvBoxPublishing:
                 if saved is None:
                     raise LookupError("订阅版本不存在")
                 snapshot = [PublicationGroup.model_validate(row) for row in saved.groups]
-                active = {group.id: {site.key for site in group.sites} for group in current}
+                active = {group.id: {site.key: site.searchable for site in group.sites} for group in current}
                 if any(
-                    group.id not in active or any(site.key not in active[group.id] for site in group.sites)
+                    group.id not in active
+                    or any(active[group.id].get(site.key, -1) < site.searchable for site in group.sites)
                     for group in snapshot
                 ):
                     raise LookupError("订阅版本已撤回")

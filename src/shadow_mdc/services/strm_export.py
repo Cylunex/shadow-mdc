@@ -1197,7 +1197,9 @@ def is_generated_export_name(filename: str, code: str) -> bool:
     return match is not None and safe_stem(match.group("stem")) == stem
 
 
-def cleanup_generated_export_files(directory: Path, code: str) -> list[Path]:
+def cleanup_generated_export_files(
+    directory: Path, code: str, *, before_delete: Callable[[Path, list[Path]], bool] | None = None,
+) -> list[Path]:
     """Remove files proven to be unchanged outputs of this export."""
     deleted: list[Path] = []
     with _EXPORT_LOCK:
@@ -1205,6 +1207,13 @@ def cleanup_generated_export_files(directory: Path, code: str) -> list[Path]:
         if payload.get("version") != 2 or payload.get("code") != code or payload.get("pending"):
             return deleted
         managed = _digests(payload, "managed")
+        if before_delete is not None:
+            # Checkpoint the intended paths under the export lock before unlinking.
+            # Custom files and the final directory are rechecked before notification.
+            paths = [directory / name for name in managed if (directory / name).is_file()]
+            sidecar = directory / SIDECAR_NAME
+            if not before_delete(sidecar, [*paths, sidecar, directory]):
+                return deleted
         for name, digest in managed.items():
             target = directory / name
             if _digest_file(target) == digest:
@@ -1219,7 +1228,9 @@ def cleanup_generated_export_files(directory: Path, code: str) -> list[Path]:
     return deleted
 
 
-def remove_export_dirs_for_code(root: Path, code: str) -> list[Path]:
+def remove_export_dirs_for_code(
+    root: Path, code: str, *, before_delete: Callable[[Path, list[Path]], bool] | None = None,
+) -> list[Path]:
     """Remove generated sidecars for ``code``; drop empty export dirs under root.
 
     Narrow cleanup (generated names only) so user custom files in the old folder
@@ -1231,7 +1242,9 @@ def remove_export_dirs_for_code(root: Path, code: str) -> list[Path]:
     for directory in find_export_dirs_for_code(root, code):
         if not _is_within(directory, root):
             continue
-        deleted = cleanup_generated_export_files(directory, str(_sidecar(directory).get("code", "")))
+        deleted = cleanup_generated_export_files(
+            directory, str(_sidecar(directory).get("code", "")), before_delete=before_delete,
+        )
         touched.extend(deleted)
         # Remove the folder only when nothing user-owned remains.
         try:

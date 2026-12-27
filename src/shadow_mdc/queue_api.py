@@ -17,15 +17,24 @@ from starlette.background import BackgroundTask
 
 from .db.models import SwipeWorkLink, Work
 from .media.artwork import package_portrait
+from .media.subtitle_validation import read_webvtt
 from .services.openlist import build_openlist_d_url, normalize_openlist_path
 from .services.pan import SourceChangedError
 from .services.pan_common import PanApiError, PanNotConfiguredError
 from .services.strm_relay import RelayError
 from .services.swipe.catalog import PlayRequest
-from .services.swipe.content import Detail
-from .services.swipe.feed import FeedPage, ItemRequest
-from .services.swipe.queue import Location, QueuePlayback, QueueRequest, _associate, link_key, locations
-from .swipe_api import _errors, _run
+from .services.swipe.content import Detail, EpisodePage
+from .services.swipe.feed import EpisodeRequest, FeedPage, ItemRequest
+from .services.swipe.queue import (
+    Location,
+    QueuePlayback,
+    QueueRequest,
+    _associate,
+    link_key,
+    locations,
+    queue_tracks,
+)
+from .swipe_api import _errors, _owner, _run
 
 if TYPE_CHECKING:
     from .api import Runtime
@@ -95,7 +104,9 @@ def _link(rt: Runtime, params: LinkRequest, item: Detail) -> dict[str, str | Non
             # A deliberate unlink also suppresses a future automatic match.
             record.work_id = None if params.unlink else params.workId
             safe = re.compile(r"[A-Za-z0-9_-]{1,128}")
-            record.stable_id = item.id if not params.unlink and safe.fullmatch(item.id) else None
+            seasonal = (item.site.startswith("hpp:") and len(item.id) <= 128
+                        and re.fullmatch(r":mdc:s[0-9]{1,4}:[A-Za-z0-9_-]+", item.id))
+            record.stable_id = item.id if not params.unlink and (safe.fullmatch(item.id) or seasonal) else None
             first = next((ep.id for ep in item.episodes if not ep.playlistId), "")
             record.entry_episode = first if record.stable_id and safe.fullmatch(first) else None
             return {"workId": record.work_id}
@@ -177,17 +188,28 @@ def build_queue_router(runtime: Callable[[Request], Runtime], *, mobile: bool) -
     @router.post("/page")
     async def page(params: QueueRequest, request: Request) -> FeedPage:
         rt = runtime(request)
-        return await _run(request, rt.queue.page(rt, request.app.state.swipe_http, params, prefix))
+        return await _run(request, rt.queue.page(
+            rt, request.app.state.swipe_http, params, prefix, owner=_owner(request)
+        ))
+
+    @router.post("/episodes")
+    async def episodes(params: EpisodeRequest, request: Request) -> EpisodePage:
+        rt = runtime(request)
+        return await _run(request, rt.queue.episodes(rt, prefix, params))
 
     @router.post("/detail")
     async def detail(params: PlayRequest, request: Request) -> Detail:
         rt = runtime(request)
-        return await _run(request, rt.queue.detail(rt, request.app.state.swipe_http, prefix, params.ticket))
+        return await _run(request, rt.queue.detail(
+            rt, request.app.state.swipe_http, prefix, params.ticket
+        ))
 
     @router.post("/resolve")
     async def resolve(params: PlayRequest, request: Request) -> QueuePlayback:
         rt = runtime(request)
-        return await _run(request, rt.queue.resolve(rt, request.app.state.swipe_http, params, prefix))
+        return await _run(request, rt.queue.resolve(
+            rt, request.app.state.swipe_http, params, prefix
+        ))
 
     if not mobile:
 
@@ -200,7 +222,7 @@ def build_queue_router(runtime: Callable[[Request], Runtime], *, mobile: bool) -
             result = await run_in_threadpool(_link, rt, params, item)
             if params.workId:
                 rt.queue.detach(params.site, item.id)
-            rt.queue.remember(prefix, item)
+            rt.queue.remember(prefix, item, owner=_owner(request))
             return result
 
     @router.get("/poster/{ticket}")
@@ -211,6 +233,21 @@ def build_queue_router(runtime: Callable[[Request], Runtime], *, mobile: bool) -
             response = await run_in_threadpool(local_poster, rt, work.work_id)
             response.headers.update(_PRIVATE)
             return response
+
+    @router.get("/subtitle/{ticket}/{source}/{key}.vtt")
+    async def subtitle(ticket: str, source: str, key: str, request: Request) -> Response:
+        rt = runtime(request)
+        async with _errors():
+            group = rt.queue.get(ticket, prefix)
+            loc = next((row for row in group.locations if row.key == source and row.path), None)
+            if loc is None or loc not in await run_in_threadpool(locations, rt, group.work_id):
+                raise LookupError
+            tracks = await run_in_threadpool(queue_tracks, rt, group.work_id, loc)
+            track = next((row for row in tracks if row.key == key), None)
+            if not track:
+                raise LookupError
+            text = await run_in_threadpool(read_webvtt, track.path)
+            return Response(text, media_type="text/vtt", headers=_PRIVATE)
 
     @router.get("/file/{ticket}/{source}")
     @router.head("/file/{ticket}/{source}")

@@ -170,7 +170,8 @@ def test_relay_archive_restores_type_zero_group_and_revocable_binding(
     async def fetch(url: str, **options: object) -> Download:
         query = parse_qs(urlsplit(url).query)
         if url.endswith("/file"):
-            return Download(url, "video/mp4", b"\0\0\0\x20ftypisom\0\0\0\0")
+            media = b"\0\0\0\x18ftypisom" + bytes(12) + b"\0\0\0\x10mdat" + bytes(8)
+            return Download(url, "video/mp4", media)
         assert query.get("ac") in (None, ["videolist"])
         return Download(url, "application/xml", XML)
 

@@ -6,6 +6,7 @@ import secrets
 from collections import OrderedDict
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
 from time import monotonic
@@ -15,9 +16,10 @@ import httpx
 from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
-from .tvbox_http import TvBoxError, http_url, open_remote
+from .tvbox_http import TvBoxError, http_url, open_remote, partial_extent
 
 HLS = "application/vnd.apple.mpegurl"
+playback_account: ContextVar[str] = ContextVar("playback_account", default="")
 _LEASE_SECONDS = 4 * 3600
 _RESOURCE_LIMIT = 20000
 _MANIFEST_LIMIT = 2 * 1024 * 1024
@@ -47,6 +49,8 @@ class PlaybackSession:
     allowed_hosts: frozenset[str] | None = None
     resources: dict[str, StreamTarget] = field(default_factory=dict)
     by_url: dict[str, str] = field(default_factory=dict)
+    account: str = field(default_factory=playback_account.get)
+    fallback_variants: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     def register(self, url: str, mime: str = "") -> str:
         if url in self.by_url:
@@ -68,6 +72,27 @@ class PlaybackSession:
         def rewrite_uri(match: re.Match[str], mime: str) -> str:
             return f'"{rewrite(match[1], mime)}"'
 
+        # A successful alternative is useful only if the browser won't select the
+        # already failed variant again. Require the same exact master entry.
+        preferred = self.fallback_variants.get(source_url)
+        if preferred:
+            kept: list[str] = []
+            descriptor = ""
+            matched = False
+            for raw in text.splitlines():
+                item = raw.strip()
+                if item.startswith("#EXT-X-STREAM-INF:"):
+                    descriptor = item
+                elif descriptor and item and not item.startswith("#"):
+                    if (descriptor, item) == preferred:
+                        kept.extend(preferred)
+                        matched = True
+                    descriptor = ""
+                else:
+                    kept.append(raw)
+            if not matched:
+                raise TvBoxError("HLS 备用档位已更新，请重新解析")
+            text = "\n".join(kept)
         lines = []
         variant = False
         for line in text.splitlines():
@@ -93,6 +118,7 @@ class BrowserStreams:
     def issue(
         self, site_id: str, url: str, mime: str, headers: dict[str, str], *, allow_http: bool, prefix: str,
         proxy: httpx.URL | None = None, allowed_hosts: frozenset[str] | None = None,
+        fallback_variants: dict[str, tuple[str, str]] | None = None,
     ) -> str:
         now = monotonic()
         while self.sessions and (
@@ -102,13 +128,15 @@ class BrowserStreams:
         key = secrets.token_urlsafe(24)
         session = PlaybackSession(
             site_id, prefix, now + _LEASE_SECONDS, allow_http, headers, proxy, allowed_hosts,
+            fallback_variants=fallback_variants or {},
         )
         self.sessions[key] = session
         return f"{prefix}/{key}/{session.register(url, mime)}"
 
     def lookup(self, key: str, prefix: str) -> PlaybackSession:
         session = self.sessions.get(key)
-        if session is None or session.prefix != prefix or session.deadline < monotonic():
+        if (session is None or session.prefix != prefix or session.deadline < monotonic()
+                or session.account != playback_account.get()):
             raise LookupError("播放地址已过期")
         # Keep sessions in use; new probes and preloads must evict idle ones first.
         self.sessions.move_to_end(key)
@@ -154,6 +182,9 @@ class BrowserStreams:
                     await stack.aclose()
                     return Response(status_code=416, headers=response_headers)
                 upstream.raise_for_status()
+                expected = None
+                if upstream.status_code == 206:
+                    expected, _ = partial_extent(headers.get("Range"), upstream)
                 response_headers = _SAFE_RESPONSE_HEADERS | {
                     name: upstream.headers[name]
                     for name in ("content-length", "content-range", "accept-ranges")
@@ -171,6 +202,8 @@ class BrowserStreams:
                     )
                 chunks = upstream.aiter_raw(chunk_size=65536)
                 first = await anext(chunks, b"")
+                if expected is not None and len(first) != min(expected, 65536):
+                    raise TvBoxError("播放资源分段长度不符")
                 if target.mime == HLS or first.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"#EXTM3U"):
                     if upstream.status_code != 200:
                         raise TvBoxError("播放清单响应不完整")
@@ -192,9 +225,15 @@ class BrowserStreams:
 
         async def body_chunks() -> AsyncIterator[bytes]:
             try:
+                sent = len(first)
                 yield first
                 async for chunk in chunks:
+                    sent += len(chunk)
+                    if expected is not None and sent > expected:
+                        raise TvBoxError("播放资源超出请求范围")
                     yield chunk
+                if expected is not None and sent != expected:
+                    raise TvBoxError("播放资源分段提前结束")
             finally:
                 await stack.aclose()
 

@@ -373,6 +373,17 @@ def extract_code(
     return None, ContentFamily.UNKNOWN
 
 
+def possible_edition_code(path: Path, base_code: str | None) -> str | None:
+    """Keep a fused edition letter when the filename parser consumed it as a part."""
+    if base_code:
+        for match in _JAV.finditer(clean_stem(path)):
+            if f"{match[1].upper()}-{match[3]}" == base_code:
+                tail = match[0][match.end(3) - match.start():]
+                if len(tail) == 1 and tail.upper() in "ABCD":
+                    return base_code + tail.upper()
+    return None
+
+
 def parse_catalog_code(
     raw: str, category: MediaCategory = MediaCategory.OTHER,
 ) -> tuple[str | None, ContentFamily]:

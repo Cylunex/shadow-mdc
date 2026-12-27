@@ -2,12 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { Icon } from "../components/Icon";
 import pluginUrl from "../plugins/mdc-swipe.js?url";
+import { playbackMetrics } from "../lib/playbackMetrics";
 
 export type SwipeFilter = {
   sites: string[]; query: string; category?: string; section?: string;
   sort?: string; filters?: Record<string, string[]>;
 };
 type Directory = Awaited<ReturnType<typeof api.swipeSites>>;
+function describeChecks(checks: Record<string, "passed" | "failed" | "untested">) {
+  const titles: Record<string, string> = {
+    home: "首页", search: "搜索", detail: "详情", episodes: "分集", resolve: "解析",
+  };
+  return Object.entries(checks).map(([stage, state]) =>
+    (titles[stage] ?? stage) + " " + ({ passed: "通过", failed: "失败", untested: "未测" }[state])
+  ).join(" · ");
+}
 const groups = [["hpp", "HGhub 插件"], ["tube", "刷流站点"], ["tvbox", "影视仓"]] as const;
 const savedKey = "shadow-mdc:swipe:sources";
 
@@ -36,6 +45,7 @@ export function SwipeSources({ value, onApply, onClose, mixed }: {
   const [categoryError, setCategoryError] = useState(false);
   const [reload, setReload] = useState(0);
   const sites = directory?.sites ?? [];
+  const metrics = playbackMetrics();
   const chosen = sites.filter(site => selected.includes(site.id));
   const single = selected.length === 1 ? chosen[0] : undefined;
   const categorySite = !query.trim() && single?.capabilities.includes("catalog") ? single.id : undefined;
@@ -114,8 +124,33 @@ export function SwipeSources({ value, onApply, onClose, mixed }: {
           {categories?.map(row => <option value={row.id} key={row.id}>{row.label}</option>)}
         </select></label>}
       <div className="swipe-source-groups">
+        {metrics.attempts > 0 && <details>
+          <summary>本页已结束的自动播放 · 最近 {metrics.attempts} 次</summary>
+          {metrics.frames > 0 && <p>加载至首帧 · {metrics.frames} 次可测 · P50 {metrics.p50} ms · P95 {metrics.p95} ms</p>}
+          <p>播放中卡顿 {metrics.stalls} 次 · 媒体错误 {metrics.failed} 次 · 出画前离开 {metrics.left} 次</p>
+        </details>}
         {error ? <p role="alert">{error}</p> : !directory && <p role="status">正在读取站点…</p>}
         {directory?.unavailable ? <p role="status">{directory.unavailable} 个来源或目录暂不可用</p> : null}
+        {directory?.reads && Object.keys(directory.reads).length > 0 && <details>
+          <summary>本次服务启动后的刷流与搜索统计</summary>
+          {Object.entries(directory.reads).map(([site, row]) => <p key={site}>
+            {sites.find(s => s.id === site)?.name ?? site} · {row.pages} 页 · {row.empty} 空页 · {row.failed} 失败
+            {row.cancelled != null && " · " + row.cancelled + " 取消"}
+            {" · 平均 "}{Math.round(row.elapsedMs / Math.max(1, row.pages))} ms
+          </p>)}
+        </details>}
+        {Object.entries(directory?.unsupported ?? {}).map(([site, missing]) =>
+          <p key={site} role="status">{site} 缺少必需能力 · {missing.join("、")}</p>)}
+        {directory?.checks && Object.keys(directory.checks).length > 0 && <details>
+          <summary>插件各阶段状态</summary>
+          {Object.entries(directory.checks).map(([site, checks]) => <p key={site}>
+            <strong>{sites.find(s => s.id === site)?.name ?? site}</strong>
+            {" · 来源 "}{sites.find(s => s.id === site)?.sourceId ?? "本地"}{" · "}{site}
+            {directory.stale?.includes(site) && " · 新修订不可用，沿用上一版"}
+            <br/>{describeChecks(checks)}
+            {directory.rejectedChecks?.[site] && <><br/>未启用修订 · {describeChecks(directory.rejectedChecks[site])}</>}
+          </p>)}
+        </details>}
         {groups.map(([kind, title]) => {
           const matches = sites.filter(s => s.kind === kind && (s.name + " " + s.id).toLowerCase().includes(filter.trim().toLowerCase()));
           if (!matches.length && (kind !== "hpp" || filter)) return null;

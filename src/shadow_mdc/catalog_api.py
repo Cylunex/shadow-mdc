@@ -101,6 +101,17 @@ from .services.catalog_people import (
 from .services.catalog_people import (
     person as stored_person,
 )
+from .services.catalog_versions import VersionRequest, VersionView, versions
+from .services.filmography import (
+    Filmography,
+    Shelf,
+    SourceSelection,
+    SourceSync,
+    SyncPreview,
+    filmography,
+    sync_filmography,
+    undo_filmography,
+)
 from .services.javranking_client import JavRankingIndexCache, WorkJavRankingInfo
 from .services.library_prefs import LibraryPrefs
 from .services.people_index import (
@@ -1325,6 +1336,58 @@ def build_catalog_router(
             return result
 
     if prefix == "/api/catalog":
+        @router.get("/works/{work_id}/versions")
+        def work_versions(work_id: str, request: Request) -> VersionView:
+            with runtime(request).database.session() as session:
+                return versions(session, work_id)
+
+        @router.post("/works/{work_id}/versions")
+        def change_version(work_id: str, payload: VersionRequest, request: Request) -> VersionView:
+            with runtime(request).database.session() as session:
+                return versions(session, work_id, payload)
+
+        @router.get("/people/{person_id}/filmography")
+        def person_filmography(
+            person_id: str, request: Request, shelf: Shelf = "all",
+            offset: int = Query(0, ge=0), limit: int = Query(12, ge=1, le=100),
+        ) -> Filmography:
+            with runtime(request).database.session() as session:
+                _sync_people(runtime(request), session)
+                current = stored_person(session, person_id, private=True)
+                if current.id != person_id:
+                    raise HTTPException(409, "请通过当前人物档案打开片单")
+                return filmography(session, current, shelf, offset, limit)
+
+        @router.post("/people/{person_id}/filmography/preview")
+        def preview_person_filmography(person_id: str, payload: SourceSync, request: Request) -> SyncPreview:
+            with runtime(request).database.session() as session:
+                current = stored_person(session, person_id, private=True)
+                if current.id != person_id:
+                    raise HTTPException(409, "人物档案已变化。请重新打开演员资料")
+                return sync_filmography(session, current, payload, preview=True)
+
+        @router.post("/people/{person_id}/filmography/undo")
+        def undo_person_filmography(
+            person_id: str, payload: SourceSelection, request: Request,
+        ) -> SyncPreview:
+            with runtime(request).database.session() as session:
+                if payload.token:
+                    session.execute(text("BEGIN IMMEDIATE"))
+                current = stored_person(session, person_id, private=True)
+                if current.id != person_id:
+                    raise HTTPException(409, "人物档案已变化。请重新打开演员资料")
+                return undo_filmography(session, current, payload)
+
+        @router.put("/people/{person_id}/filmography")
+        def update_person_filmography(person_id: str, payload: SourceSync, request: Request) -> Filmography:
+            with runtime(request).database.session() as session:
+                session.execute(text("BEGIN IMMEDIATE"))
+                current = stored_person(session, person_id, private=True)
+                if current.id != person_id:
+                    raise HTTPException(409, "人物档案已变化。请重新打开演员资料")
+                sync_filmography(session, current, payload)
+                return filmography(session, current)
+
         @router.put("/people/{person_id}/works")
         def edit_credit(person_id: str, payload: PersonWorkEdit, request: Request) -> CatalogPerson:
             with runtime(request).database.session() as session:

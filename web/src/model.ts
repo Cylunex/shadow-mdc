@@ -262,6 +262,7 @@ export const worksSchema = z.array(workSchema);
 
 export const workSearchSchema = z.object({
   items: z.array(workSchema),
+  match_reasons: z.record(z.string(), z.string()).optional(),
   total: z.number(),
   offset: z.number().default(0),
   limit: z.number().default(48),
@@ -351,8 +352,19 @@ export const javRankingInfoSchema = z.object({
   compact_badge: z.string().nullable().optional()
 });
 
+export const samplePreviewSchema = z.object({
+  url: z.string(),
+  sample_id: z.string().nullish(),
+  asset_id: z.string().nullish(),
+  content_revision: z.string().nullish(),
+  version_id: z.string().nullish(),
+  timestamp_seconds: z.number().nonnegative().nullish(),
+});
+export type SamplePreview = z.infer<typeof samplePreviewSchema>;
+
 export const workDetailSchema = workSchema.extend({
   assets: z.array(assetSchema).default([]),
+  sample_previews: z.array(samplePreviewSchema).optional(),
   magnets: z.array(workMagnetSchema).optional().default([]),
   javranking: javRankingInfoSchema.nullable().optional().default(null)
 });

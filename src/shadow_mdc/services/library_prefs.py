@@ -134,6 +134,8 @@ class LibraryPrefsStore:
             if previous is not None and previous.seen_codes and not subscription.seen_codes:
                 # Edit payload never carries seen_codes; keep the durable set.
                 update["seen_codes"] = list(previous.seen_codes)
+            if previous is not None and previous.seen_work_ids and not subscription.seen_work_ids:
+                update["seen_work_ids"] = list(previous.seen_work_ids)
             subscription = subscription.model_copy(update=update)
             items.append(subscription)
             # Keep actor tag subscribe in sync

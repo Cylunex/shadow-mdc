@@ -1,4 +1,5 @@
 import filecmp
+import hashlib
 import os
 import shutil
 import tempfile
@@ -11,9 +12,9 @@ from pydantic import BaseModel, ConfigDict
 
 from ..db.models import Library, MediaAsset, Work
 from ..db.repository import Repository
-from ..domain import MediaTechnicalInfo
-from ..enums import AssetState, ContentFamily, MediaCategory, QueryMode, RecognitionScope
-from ..identity import IdentityAliasRules, build_identity_hints
+from ..domain import MatchEvidence, MediaTechnicalInfo, ScoredCandidate
+from ..enums import AssetState, ContentFamily, MatchDecision, MediaCategory, QueryMode, RecognitionScope
+from ..identity import IdentityAliasRules, build_identity_hints, possible_edition_code
 from ..media import directory_index
 from ..media.artwork import ensure_list_thumbnail
 from ..media.nfo_import import (
@@ -68,10 +69,27 @@ class ScanProbe:
     media_info: MediaTechnicalInfo
     oshash: str | None
 
+    def local_file_id(self) -> str | None:
+        """Recognize same-filesystem renames only, never a copy with a similar name or size."""
+        fingerprint = self.locator or self.oshash
+        if not fingerprint or not self.stat.st_ino:
+            return None
+        stamp = (self.stat.st_dev, self.stat.st_ino, self.stat.st_size, self.stat.st_mtime_ns, fingerprint)
+        return hashlib.sha256(repr(stamp).encode()).hexdigest()
+
 
 def _sidecar_revision(path: Path) -> str:
     stat = path.stat()
     return f"{path.name}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
+
+
+def _scan_revision(stat: os.stat_result, directory: SidecarDirectory) -> str:
+    # Volume and shared sidecar ownership can change when a sibling is added.
+    stamp = (
+        stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
+        directory.complete, directory.shared, directory.volume_code, directory.letter_stack,
+    )
+    return hashlib.sha256(repr(stamp).encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -116,6 +134,7 @@ class Scanner:
         self._artwork_dir = artwork_dir
         self.last_obsolete_codes: tuple[str, ...] = ()
         self._probes: dict[Path, ScanProbe | Exception] = {}
+        self._check_moves = False
 
     def scan(
         self,
@@ -125,6 +144,7 @@ class Scanner:
         progress: Callable[[dict[str, object]], None] | None = None,
         cancelled: Callable[[], bool] | None = None,
         completed: Callable[[Path], bool] | None = None,
+        revalidate_completed: bool = False,
         checkpoint: Callable[[Path, tuple[str, ...]], None] | None = None,
         release_writes: Callable[[], None] | None = None,
     ) -> ScanResult:
@@ -147,6 +167,9 @@ class Scanner:
         total = len(paths)
         # Count sidecars and other non-media in progress without consuming asset batch slots.
         paths = [path for path in paths if path.suffix.casefold() in MEDIA_EXTENSIONS]
+        self._check_moves = self._repository.library_has_assets(library.id)
+        if self._check_moves and not paths and not errors and not (cancelled and cancelled()):
+            errors.append(f"{root}: unexpectedly empty library, previous assets retained")
         non_media = total - len(paths)
         skipped = non_media
         unchanged: dict[Path, MediaAsset] = {}
@@ -163,13 +186,19 @@ class Scanner:
                 self._probes.clear()
                 unchanged.clear()
                 batch = paths[index:index + _SCAN_BATCH_SIZE]
-                done = {item for item in batch if completed is not None and completed(item)}
+                saved = {item for item in batch if completed is not None and completed(item)}
+                done: set[Path] = set() if revalidate_completed else saved
+                # An unreadable sibling could change volume grouping or sidecar ownership.
+                # Leave this directory pending for the next attempt.
+                done.update(item for item in batch
+                            if item.parent in directories and not directories[item.parent].complete)
                 matches = {
                     item: self._path_filter.match(item, root)
                     for item in batch if item not in done and not item.name.startswith("._")
                 }
                 candidates = [item for item, match in matches.items() if match is None]
-                known = self._repository.scan_assets_by_path(candidates) if only_new and candidates else {}
+                check = candidates if only_new else [item for item in candidates if item in saved]
+                known = self._repository.scan_assets_by_path(check) if check else {}
                 for candidate in candidates:
                     if cancelled is not None and cancelled():
                         break
@@ -177,7 +206,9 @@ class Scanner:
                         existing = known.get(candidate)
                         if existing is not None:
                             stat = candidate.stat()
-                            if existing.size == stat.st_size and existing.modified_ns == stat.st_mtime_ns:
+                            directory = directories[candidate.parent]
+                            if (existing.size == stat.st_size and existing.modified_ns == stat.st_mtime_ns
+                                    and existing.scan_revision == _scan_revision(stat, directory)):
                                 # A removed filter makes the file eligible even without a media change.
                                 if not existing.visible and (existing.error or "").startswith(
                                     "filtered by path rule:"
@@ -187,7 +218,10 @@ class Scanner:
                                     unchanged[candidate] = existing
                                 continue
                         if only_new or release_writes is not None:
-                            self._probes[candidate] = self._probe_asset(candidate, reuse=not only_new)
+                            self._probes[candidate] = self._probe_asset(
+                                candidate, reuse=not only_new and candidate not in saved,
+                                directory=directories[candidate.parent],
+                            )
                     except (OSError, ValueError) as exc:
                         self._probes[candidate] = exc
                 if cancelled is not None and cancelled():
@@ -250,7 +284,9 @@ class Scanner:
             if progress is not None and (cancelled is None or not cancelled()):
                 progress({"progress_current": total, "progress_total": total, "phase": "scan"})
         self._probes.clear()
-        self.last_obsolete_codes = tuple(dict.fromkeys(obsolete_codes))
+        self.last_obsolete_codes = (
+            () if errors or (cancelled and cancelled()) else tuple(dict.fromkeys(obsolete_codes))
+        )
         return ScanResult(
             discovered=discovered,
             updated=updated,
@@ -262,12 +298,17 @@ class Scanner:
             errors=tuple(errors),
         )
 
-    def _probe_asset(self, path: Path, *, reuse: bool = True) -> ScanProbe:
+    def _probe_asset(
+        self, path: Path, *, reuse: bool = True, directory: SidecarDirectory | None = None,
+    ) -> ScanProbe:
         stat = path.stat()
         is_strm = path.suffix.casefold() == ".strm"
         # The incremental batch already ruled out unchanged assets.
         existing = self._repository.get_asset_by_path(str(path)) if reuse else None
-        if existing and (existing.size != stat.st_size or existing.modified_ns != stat.st_mtime_ns):
+        if existing and (
+            existing.size != stat.st_size or existing.modified_ns != stat.st_mtime_ns
+            or (directory is not None and existing.scan_revision != _scan_revision(stat, directory))
+        ):
             existing = None
         locator = read_strm_locator(path) if is_strm else None
         media_info = (
@@ -291,7 +332,7 @@ class Scanner:
         if isinstance(probe, Exception):
             raise probe
         if probe is None:
-            probe = self._probe_asset(path)
+            probe = self._probe_asset(path, directory=sidecars)
         stat = path.stat()
         before = probe.stat
         if (stat.st_dev, stat.st_ino, stat.st_size, stat.st_ctime_ns, stat.st_mtime_ns) != (
@@ -332,6 +373,19 @@ class Scanner:
                     "alias_evidence": (*hints.alias_evidence, "directory-volume-merge"),
                 }
             )
+        elif not sidecars.letter_stack and (edition := possible_edition_code(path, hints.code)):
+            existing_asset = self._repository.get_asset_by_path(str(path))
+            linked = (
+                self._repository.get_work(existing_asset.work_id)
+                if existing_asset is not None and existing_asset.work_id else None
+            )
+            # Preserve an existing user choice. A directory with just one file
+            # cannot tell us whether the fused letter is a volume or an edition.
+            chosen = linked.primary_code if linked else None
+            hints = hints.model_copy(update={
+                "code": chosen or edition, "term": chosen or edition,
+                "possible_volume_code": None if chosen else hints.code,
+            })
         directory_rule = self._directory_actor_rules.match(path, root)
         directory_profile = match_non_jav_actor_directory(
             context_names,
@@ -379,6 +433,34 @@ class Scanner:
                     "actors": local_record.actors or hints.actors,
                 }
             )
+        local_id = probe.local_file_id()
+        moved: MediaAsset | None = None
+        if local_id and self._check_moves and stat.st_nlink == 1:
+            candidates = self._repository.scan_move_candidates(library.id, local_id)
+            current = next((item for item in candidates if item.path == str(path)), None)
+            if current is not None:
+                if current.work_id is None and current.hints.get("ambiguous_move"):
+                    hints = hints.model_copy(update={"ambiguous_move": True})
+            elif candidates:
+                if diagnostics:
+                    raise ValueError("cannot verify a move during an incomplete scan")
+                previous = candidates[0]
+                old_path = Path(previous.path)
+                if len(candidates) == 1 and previous.visible and old_path.is_relative_to(root):
+                    try:
+                        old_path.lstat()
+                    except FileNotFoundError:
+                        moved = previous
+                if moved is not None:
+                    previous_work = self._repository.get_work(moved.work_id) if moved.work_id else None
+                    conflicting = (previous_work and previous_work.primary_code and hints.code
+                                   and not is_format_equivalent(previous_work.primary_code, hints.code))
+                    if conflicting or self._repository.get_asset_by_path(str(path)) is not None:
+                        moved = None
+                if moved is not None:
+                    self._repository.update_asset_path(moved, str(path))
+                else:
+                    hints = hints.model_copy(update={"ambiguous_move": True})
         asset, created = self._repository.upsert_asset(
             library_id=library.id,
             path=str(path),
@@ -389,12 +471,42 @@ class Scanner:
             hints=hints,
             media_info=media_info,
         )
-        if asset.work_id is None and hints.code:
+        asset.local_file_id = local_id
+        asset.scan_revision = _scan_revision(stat, sidecars)
+        if (asset.work_id is None and hints.code and not hints.possible_volume_code
+                and not hints.ambiguous_move):
             existing_work = self._repository.find_work_by_code(hints.code)
             if existing_work is not None:
                 self._repository.attach_asset_to_work(asset, existing_work)
         files = _AssetSidecars.read(path, sidecars, include_images=self._artwork_dir is not None)
         self._apply_sidecars(asset, sidecars, files, diagnostics)
+        if asset.work_id and asset.hints.get("alias_evidence") in (["manual-independent"], ["manual-choice"]):
+            return created, False, ()
+        if asset.work_id and moved is not None:
+            return created, False, tuple(obsolete)
+        if hints.ambiguous_move and not asset.work_id:
+            self._repository.save_candidates(asset, [ScoredCandidate(
+                record=local_record, score=0.6, decision=MatchDecision.REVIEW,
+                evidence=(MatchEvidence(kind="ambiguous_move", contribution=0.6,
+                                        detail="cannot establish a unique previous asset"),),
+            )])
+            return created, True, ()
+        if hints.possible_volume_code:
+            if asset.work_id is not None:
+                # The NFO importer has already recorded the confirmed identity.
+                return created, False, tuple(obsolete)
+            evidence = MatchEvidence(
+                kind="ambiguous_edition", contribution=0.6,
+                detail=f"edition={hints.code}; possible volume of {hints.possible_volume_code}",
+            )
+            volume = local_record.model_copy(update={
+                "code": hints.possible_volume_code, "external_id": f"{local_record.external_id}:volume",
+            })
+            self._repository.save_candidates(asset, [
+                ScoredCandidate(record=record, score=0.6, decision=MatchDecision.REVIEW, evidence=(evidence,))
+                for record in (local_record, volume)
+            ])
+            return created, True, tuple(obsolete)
         if (
             hints.code is None
             and confirmed_directory_actor
@@ -451,6 +563,8 @@ def _apply_volume_merge_code(
         previous_codes.append(hints_code)
     existing = repository.get_asset_by_path(str(path))
     if existing is not None and existing.work_id is not None:
+        if existing.hints.get("alias_evidence") in (["manual-independent"], ["manual-choice"]):
+            return None
         work = repository.get_work(existing.work_id)
         if work is not None and work.primary_code:
             confirmed = repository.work_has_verified_evidence(work.id)

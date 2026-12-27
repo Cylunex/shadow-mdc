@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 from collections.abc import Iterable
 from contextlib import AsyncExitStack
@@ -13,6 +14,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..domain import IdentityHints, ProviderDescriptor, ProviderRecord
+from ..services.pan_common import SingleFlight
 from .challenge import challenge_kind
 from .impersonate import FALLBACK_STATUSES, ImpersonateError, impersonated_get
 
@@ -340,6 +342,7 @@ class ProviderRegistry:
             key: asyncio.Semaphore(max_concurrent_per_provider) for key in self._providers
         }
         self._call_timeout_seconds = call_timeout_seconds
+        self._queries = SingleFlight[SearchBatch](cancel_when_unused=True)
 
     def descriptors(self) -> tuple[ProviderDescriptor, ...]:
         return tuple(
@@ -373,7 +376,15 @@ class ProviderRegistry:
     ) -> SearchBatch:
         eligible = self._eligible(hints, provider_ids)
         now = time.monotonic()
-        return await self._search_eligible(hints, eligible, now)
+        # The registry owns one immutable provider set. Keep targeted refreshes
+        # and credential-dependent channels separate from ordinary reads.
+        if provider_ids is not None or any(item.descriptor.requirements for item in eligible):
+            return await self._search_eligible(hints, eligible, now)
+        key = json.dumps(
+            (tuple(item.descriptor.id for item in eligible), hints.model_dump(mode="json")),
+            sort_keys=True, ensure_ascii=False,
+        )
+        return await self._queries.run(key, lambda: self._search_eligible(hints, eligible, now))
 
     def eligible_ids(
         self, hints: IdentityHints, provider_ids: tuple[str, ...] | None = None

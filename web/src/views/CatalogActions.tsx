@@ -77,9 +77,7 @@ export function CatalogPersonActions({ person, actions }: { person: ManagedPerso
       if (subscribed) {
         for (const item of subscriptions) next = await api.removeSubscription(item.actor_key);
       } else {
-        const ref = refs.find(value => value.startsWith("jav:") || value.startsWith("nj:"));
-        const actorKey = ref ? ref.slice(ref.indexOf(":") + 1) : person.id;
-        next = await api.upsertSubscription({ actor_key: actorKey, actor_name: person.name,
+        next = await api.upsertSubscription({ actor_key: person.id, actor_name: person.name,
           start_date: new Date().toISOString().slice(0, 10), max_cast: 3, enabled: true });
       }
       if (next) queryClient.setQueryData(queryKeys.prefs, next);

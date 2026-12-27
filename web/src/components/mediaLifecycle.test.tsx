@@ -242,6 +242,22 @@ describe("media component lifecycle", () => {
     expect(container.querySelector("video")?.getAttribute("src")).toBe("/film.mp4");
   });
 
+  it("opens a timed frame at zero and leaves the old point intact on early exit", async () => {
+    const playback = { ...source("/local/a?revision=r1"), kind: "local", version_id: "a" };
+    const history = JSON.stringify([{ key: "work:one:version:a", seconds: 42, updatedAt: Date.now() }]);
+    localStorage.setItem("shadow-mdc:playback:v1", history);
+    await act(async () => root.render(
+      <InAppPlayer playbackKey="work:one" initialPosition={0} sources={[playback]} />,
+    ));
+    const video = container.querySelector("video")!;
+    Object.defineProperty(video, "duration", { value: 70 });
+    await act(async () => video.dispatchEvent(new Event("loadedmetadata")));
+    expect(video.currentTime).toBe(0);
+    await act(async () => video.dispatchEvent(new Event("seeked")));
+    await act(async () => root.render(null));
+    expect(localStorage.getItem("shadow-mdc:playback:v1")).toBe(history);
+  });
+
   it("chooses the latest available cut unless explicitly overridden and isolates other works", async () => {
     const sources = [
       { ...source("/a.mp4"), version_id: "a" }, { ...source("/b.mp4"), version_id: "b" },

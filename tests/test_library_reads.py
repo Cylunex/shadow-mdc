@@ -14,6 +14,7 @@ from shadow_mdc.db.repository import Repository
 from shadow_mdc.domain import ProviderRecord
 from shadow_mdc.identity import IdentityAliasRules
 from shadow_mdc.services.javranking_client import CuratedList, CuratedVideoEntry, JavRankingIndexCache
+from shadow_mdc.services.library_search import RankedHit
 from shadow_mdc.services.response_cache import works_list_key
 
 
@@ -145,18 +146,18 @@ def test_search_and_hydration_share_a_read_snapshot(
     client: TestClient, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runtime: Runtime = app.state.runtime
-    original = runtime.library_search.search
+    original = runtime.library_search.search_ranked
 
     def concurrent_edit(
         session: Session, query: str, *, category: str | None, tags: tuple[str, ...], offset: int, limit: int,
-    ) -> tuple[list[str], int]:
+    ) -> tuple[list[RankedHit], int]:
         ids, total = original(session, query, category=category, tags=tags, offset=offset, limit=limit)
         with runtime.database.session() as writer:
             writer.execute(update(Work).where(Work.id == "w0").values(title="Changed"))
         return ids, total
 
     with monkeypatch.context() as patch:
-        patch.setattr(runtime.library_search, "search", concurrent_edit)
+        patch.setattr(runtime.library_search, "search_ranked", concurrent_edit)
         result = client.get("/api/works/search", params={"q": "Fixture 0"}).json()
         assert result["total"] == 1
         assert result["items"][0]["title"] == "Fixture 0"
@@ -187,6 +188,37 @@ def test_search_preserves_unicode_actor_names(client: TestClient) -> None:
     for query in ("Weiß", "WEISS"):
         result = client.get("/api/works/search", params={"q": query}).json()
         assert [row["id"] for row in result["items"]] == ["w0"]
+
+
+def test_search_returns_page_reasons_without_exposing_plot_or_stale_hits(
+    client: TestClient, statements: list[str],
+) -> None:
+    raw_title = "\uff21\uff22\uff23\u3000 Train"
+    with app.state.runtime.database.session() as session:
+        session.execute(update(Work).where(Work.id == "w0").values(
+            title=raw_title, original_title="山\u200b海", directors=["陈木"],
+            plot="雨夜站台", original_plot="CODE-\uff10\uff10\uff11",
+        ))
+    statements.clear()
+    client.get("/api/works/w0/related").raise_for_status()
+    assert not any("works.plot" in sql or "works.original_plot" in sql for sql in statements)
+    statements.clear()
+    for query, reason in (
+        ("abc train", "title_exact"), ("山海", "title_exact"), ("陈木", "director"), ("雨夜站台", "plot"),
+    ):
+        result = client.get("/api/works/search", params={"q": query}).json()
+        assert result["total"] == 1 and result["match_reasons"] == {"w0": reason}
+        assert result["items"][0]["title"] == raw_title
+        assert result["items"][0]["plot"] is None
+    for offset, expected in enumerate(({"w1": "code_exact"}, {"w0": "plot"})):
+        params: dict[str, str | int] = {"q": "code-001", "offset": offset, "limit": 1}
+        result = client.get("/api/works/search", params=params).json()
+        assert result["total"] == 2 and result["match_reasons"] == expected
+    assert sum("works.plot" in sql for sql in statements) == 1
+    assert not any("FROM works ORDER BY" in sql for sql in statements)
+    with app.state.runtime.database.session() as session:
+        session.execute(update(Work).where(Work.id == "w0").values(plot="更新后的简介"))
+    assert client.get("/api/works/search", params={"q": "雨夜站台"}).json()["total"] == 0
 
 
 def test_package_portraits_need_no_lazy_loads(

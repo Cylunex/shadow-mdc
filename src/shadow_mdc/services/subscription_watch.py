@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import hashlib
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -32,8 +32,6 @@ from .subscriptions import (
     cast_within_limit,
     initialize_subscription_cursor,
     merge_queue_items,
-    merge_seen_codes,
-    queue_item_seen_key,
     subscription_item_key,
 )
 from .task_events import TaskEventHub
@@ -168,29 +166,50 @@ def scan_subscription_queue(store: LibraryPrefsStore, repo: Repository) -> tuple
 
     def merge(prefs: LibraryPrefs) -> LibraryPrefs:
         incoming: list[SubscriptionQueueItem] = []
-        queue_keys: dict[str, list[str]] = defaultdict(list)
+        queued: dict[str, list[str]] = defaultdict(list)
+        updates: dict[tuple[str, str], SubscriptionCredit] = {}
         for item in prefs.queue:
-            queue_keys[item.actor_key].append(queue_item_seen_key(item))
+            if item.work_id:
+                queued[item.actor_key].append(item.work_id)
         subscriptions = []
         for sub in prefs.subscriptions:
             if not sub.enabled or names.get(sub.actor_key) != sub.actor_name:
                 subscriptions.append(sub)
                 continue
-            seen = merge_seen_codes(sub.seen_codes, queue_keys[sub.actor_key])
-            known = set(seen)
+            seen = dict.fromkeys([*sub.seen_work_ids, *queued[sub.actor_key]])
+            # A pruned legacy queue has only textual clues. Migrate unique
+            # catalogue numbers once, never a title or ambiguous code.
+            legacy = {
+                subscription_item_key(code=code, title=None)
+                for code in sub.seen_codes if not code.startswith("t:")
+            } if not sub.seen_work_ids else set()
+            counts = Counter(
+                subscription_item_key(code=work.code, title=None)
+                for work in credits.get(sub.actor_key, ()) if legacy and work.code
+            )
             for work in _eligible(sub, credits):
-                key = subscription_item_key(code=work.code, title=work.title)
-                if key in known:
+                updates[sub.actor_key, work.work_id] = work
+                if work.work_id in seen:
+                    continue
+                seen[work.work_id] = None
+                key = subscription_item_key(code=work.code, title=None)
+                if key in legacy and counts[key] == 1:
                     continue
                 incoming.append(SubscriptionQueueItem(
                     id=new_queue_id(), actor_key=sub.actor_key, actor_name=sub.actor_name,
                     work_id=work.work_id, code=work.code, title=work.title,
                     release_date=work.release_date, cast_count=work.cast_count,
                 ))
-                seen.append(key)
-                known.add(key)
-            subscriptions.append(sub.model_copy(update={"seen_codes": seen}))
-        queue = merge_queue_items(prefs.queue, incoming) if incoming else prefs.queue
+            subscriptions.append(sub.model_copy(update={"seen_work_ids": list(seen)}))
+        existing = []
+        for item in prefs.queue:
+            if item.work_id and (credit := updates.get((item.actor_key, item.work_id))):
+                item = item.model_copy(update={
+                    "code": credit.code, "title": credit.title, "release_date": credit.release_date,
+                    "cast_count": credit.cast_count,
+                })
+            existing.append(item)
+        queue = merge_queue_items(existing, incoming)
         return prefs.model_copy(update={"queue": queue, "subscriptions": subscriptions})
 
     return store.update_subscriptions(merge)
@@ -199,15 +218,15 @@ def scan_subscription_queue(store: LibraryPrefsStore, repo: Repository) -> tuple
 def collect_watch_work_ids(
     prefs: LibraryPrefs, repo: Repository, *, credits: _Credits | None = None,
 ) -> list[str]:
-    """Combine wanted works, accepted queue and subscription matches, minus dismissed."""
+    """A dismissal suppresses this actor's match only. Explicit wants and accepts win."""
 
-    dismissed: set[str] = set()
+    dismissed: set[tuple[str, str]] = set()
     accepted: set[str] = set()
     for item in prefs.queue:
         if not item.work_id:
             continue
         if item.status == "dismissed":
-            dismissed.add(item.work_id)
+            dismissed.add((item.actor_key, item.work_id))
         elif item.status == "accepted":
             accepted.add(item.work_id)
 
@@ -217,9 +236,10 @@ def collect_watch_work_ids(
     if credits is None:
         credits = _watch_credits(repo, enabled)
     for sub in enabled:
-        targets.update(work.work_id for work in _eligible(sub, credits))
+        targets.update(work.work_id for work in _eligible(sub, credits)
+                       if (sub.actor_key, work.work_id) not in dismissed)
 
-    return sorted(work_id for work_id in targets if work_id not in dismissed)
+    return sorted(targets)
 
 
 def ensure_subscription_cursors(

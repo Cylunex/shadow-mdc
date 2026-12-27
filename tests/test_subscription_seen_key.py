@@ -11,6 +11,7 @@ from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import ProviderRecord
 from shadow_mdc.enums import ContentFamily, MediaCategory
 from shadow_mdc.services.library_prefs import LibraryPrefsStore
+from shadow_mdc.services.subscription_watch import collect_watch_work_ids, scan_subscription_queue
 from shadow_mdc.services.subscriptions import (
     ActorSubscription,
     SubscriptionQueueItem,
@@ -26,6 +27,52 @@ def test_subscription_item_key_prefers_code() -> None:
     assert subscription_item_key(code="ABC-123", title="Ignored") == "abc-123"
     assert subscription_item_key(code="  Abc-123 ", title="x") == "abc-123"
     assert subscription_item_key(code=None, title="Solo Title") == "t:solo title"
+
+
+def test_watch_uses_work_identity_through_edits_and_pruning(tmp_path: Path) -> None:
+    store = LibraryPrefsStore(tmp_path / "prefs.json")
+    database = Database("sqlite:///:memory:")
+    database.initialize()
+    with database.session() as session:
+        repo = Repository(session)
+        work = repo.upsert_provider_record(ProviderRecord(
+            provider="metadata", external_id="1", title="Same", actors=("One", "Two"),
+        ), overwrite=False)
+        actors = repo.actors_for_work(work.id)
+        for actor in actors:
+            store.upsert_subscription(ActorSubscription(
+                actor_key=actor.id, actor_name=actor.name, start_date=date(2026, 1, 1),
+            ))
+        _, prefs = scan_subscription_queue(store, repo)
+        assert len(prefs.queue) == 2
+        first, second = prefs.queue
+        store.update_queue_item(first.id, "dismissed")
+        assert collect_watch_work_ids(store.load(), repo) == [work.id]
+        store.update_queue_item(second.id, "accepted")
+        for code in ("ABC-123", "abc_123", "ABC-00123"):
+            work.primary_code = code
+            session.flush()
+            _, prefs = scan_subscription_queue(store, repo)
+            assert {item.id: item.status for item in prefs.queue} == {
+                first.id: "dismissed", second.id: "accepted",
+            }
+            assert all(item.code == code for item in prefs.queue)
+            assert collect_watch_work_ids(prefs, repo) == [work.id]
+        store.update_queue_item(second.id, "dismissed")
+        assert collect_watch_work_ids(store.load(), repo) == []
+        store.set_want(work.id, True)
+        assert collect_watch_work_ids(store.load(), repo) == [work.id]
+        store.set_queue([])
+        work.primary_code = None
+        work.title = "Changed"
+        for key in ("2", "3"):
+            repo.upsert_provider_record(ProviderRecord(
+                provider="metadata", external_id=key, title="Same", actors=("One",),
+            ), overwrite=False)
+        _, prefs = scan_subscription_queue(store, repo)
+        assert len(prefs.queue) == 2
+        assert len({item.work_id for item in prefs.queue}) == 2
+        assert work.id not in {item.work_id for item in prefs.queue}
 
 
 def test_filter_unseen_skips_known_codes() -> None:

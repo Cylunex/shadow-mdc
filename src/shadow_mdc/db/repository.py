@@ -53,13 +53,14 @@ from ..enums import (
     IdentityKind,
     MatchDecision,
     MediaCategory,
+    QueryMode,
     RecognitionScope,
     TaskStatus,
 )
 from ..filename_tags import filename_tags
 from ..identity import normalize_identity_value
 from ..matching import candidate_sort_key
-from ..normalize_code import catalog_code_key, is_format_equivalent, ranking_code_key
+from ..normalize_code import catalog_code_key, is_format_equivalent, normalize_query, ranking_code_key
 from ..tags import canonicalize_tag, tag_id, tag_matches, tag_tree_ids
 from .catalog_index import initialize_catalog_index
 from .classification_migration import migrate_classifications
@@ -93,6 +94,7 @@ from .models import (
     utc_now,
 )
 from .people_index_schema import init_people_index
+from .person_keys import resolve_person_ids
 from .tag_index import initialize_tag_index
 
 LOCKABLE_WORK_FIELDS = frozenset(
@@ -159,6 +161,7 @@ def _apply_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> Non
     """
 
     dbapi_connection.create_function("mdc_code_key", 1, catalog_code_key, deterministic=True)
+    dbapi_connection.create_function("mdc_query", 1, normalize_query, deterministic=True)
     dbapi_connection.create_function("mdc_ranking_key", 1, ranking_code_key, deterministic=True)
     dbapi_connection.create_function("mdc_shuffle_key", 2, _shuffle_key, deterministic=True)
     dbapi_connection.create_function("mdc_casefold", 1, str.casefold, deterministic=True)
@@ -322,6 +325,13 @@ class Database:
                 connection.exec_driver_sql(
                     "ALTER TABLE media_assets ADD COLUMN modified_ns INTEGER NOT NULL DEFAULT 0"
                 )
+            if "local_file_id" not in asset_columns:
+                connection.exec_driver_sql("ALTER TABLE media_assets ADD COLUMN local_file_id VARCHAR(64)")
+                connection.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_media_assets_local_file_id ON media_assets (local_file_id)"
+                )
+            if "scan_revision" not in asset_columns:
+                connection.exec_driver_sql("ALTER TABLE media_assets ADD COLUMN scan_revision VARCHAR(64)")
             if "media_info" not in asset_columns:
                 connection.exec_driver_sql(
                     "ALTER TABLE media_assets ADD COLUMN media_info JSON NOT NULL DEFAULT '{}'"
@@ -714,6 +724,17 @@ class Repository:
             existing.duration_seconds = duration_seconds
             existing.media_info = (media_info or MediaTechnicalInfo()).model_dump(mode="json")
             existing.oshash = oshash
+            decision = existing.hints.get("alias_evidence")
+            if existing.work_id and decision in (["manual-independent"], ["manual-choice"]):
+                # Later siblings may look like a volume stack. Preserve the
+                # resolved identity while refreshing technical and path hints.
+                code = existing.hints.get("code")
+                hints = hints.model_copy(update={
+                    "term": existing.hints["term"], "mode": QueryMode.CODE if code else QueryMode.TEXT,
+                    "code": code,
+                    "possible_volume_code": None, "ambiguous_move": False,
+                    "alias_evidence": tuple(decision),
+                })
             existing.hints = hints.model_dump(mode="json")
             if existing.state == AssetState.IGNORED.value:
                 existing.state = AssetState.NEW.value
@@ -739,8 +760,8 @@ class Repository:
         self._session.flush()
         return asset, True
 
-    def get_asset(self, asset_id: str) -> MediaAsset | None:
-        return self._session.get(MediaAsset, asset_id)
+    def get_asset(self, asset_id: str, *, refresh: bool = False) -> MediaAsset | None:
+        return self._session.get(MediaAsset, asset_id, populate_existing=refresh)
 
     def get_asset_by_path(self, path: str) -> MediaAsset | None:
         absolute = str(Path(path).resolve())
@@ -753,10 +774,21 @@ class Repository:
         statement = select(MediaAsset).where(MediaAsset.path.in_([str(path) for path in paths])).options(
             load_only(
                 MediaAsset.path, MediaAsset.size, MediaAsset.modified_ns, MediaAsset.state,
-                MediaAsset.work_id, MediaAsset.sidecar_state, MediaAsset.error,
+                MediaAsset.work_id, MediaAsset.sidecar_state, MediaAsset.error, MediaAsset.scan_revision,
             )
         )
         return {Path(asset.path): asset for asset in self._session.scalars(statement)}
+
+    def library_has_assets(self, library_id: str) -> bool:
+        return self._session.scalar(select(MediaAsset.id).where(
+            MediaAsset.library_id == library_id, MediaAsset.visible,
+        ).limit(1)) is not None
+
+    def scan_move_candidates(self, library_id: str, local_file_id: str) -> list[MediaAsset]:
+        """Consult the previous scan within this library only. Two hits already veto a move."""
+        return list(self._session.scalars(select(MediaAsset).where(
+            MediaAsset.library_id == library_id, MediaAsset.local_file_id == local_file_id,
+        ).limit(2)))
 
     def list_assets(self, *, state: str | None = None) -> list[MediaAsset]:
         statement = select(MediaAsset)
@@ -892,6 +924,19 @@ class Repository:
         self._upsert_snapshot(work, record)
         self.attach_asset_to_work(asset, work)
         candidate.state = CandidateState.ACCEPTED.value
+        if any(item.get("kind") == "manual_independent" for item in candidate.evidence):
+            asset.hints = {
+                **asset.hints, "term": record.title, "mode": "text", "code": None,
+                "possible_volume_code": None, "ambiguous_move": False,
+                "alias_evidence": ["manual-independent"],
+            }
+        elif asset.hints.get("possible_volume_code") or asset.hints.get("ambiguous_move"):
+            asset.hints = {
+                **asset.hints, "term": record.code or record.title, "code": record.code,
+                "mode": "code" if record.code else "text",
+                "possible_volume_code": None, "ambiguous_move": False,
+                "alias_evidence": ["manual-choice"],
+            }
         for other in self.list_candidates(asset.id):
             if other.id != candidate.id and other.state == CandidateState.PENDING.value:
                 other.state = CandidateState.REJECTED.value
@@ -1267,6 +1312,11 @@ class Repository:
         """Resolve stable actor IDs first, with a name fallback for legacy subscriptions."""
         if not names:
             return {}
+        profiles = resolve_person_ids(self._session, names)
+        result = self._profile_subscription_credits(profiles, details=details) if profiles else {}
+        names = {key: name for key, name in names.items() if key not in profiles}
+        if not names:
+            return result
         # A single JSON parameter keeps large selections below SQLite's bind limit.
         requested = func.json_each(json.dumps({
             key: _normalize_actor_name(name) for key, name in names.items()
@@ -1289,9 +1339,62 @@ class Repository:
         )
         if details:
             statement = statement.order_by(WorkActor.position, Work.release_date, Work.title, Work.id)
-        result: dict[str, list[SubscriptionCredit]] = {key: [] for key in names}
+        for key in names:
+            result[key] = []
         for key, work_id, released, count, title, code in self._session.execute(statement):
             result[key].append(SubscriptionCredit(work_id, released, count or 0, title, code))
+        return result
+
+    def _profile_subscription_credits(
+        self, profiles: Mapping[str, str], *, details: bool,
+    ) -> dict[str, list[SubscriptionCredit]]:
+        """Use the profile's full family and manual exclusions, even before the card index refreshes."""
+        links = self._session.execute(text("""
+            WITH RECURSIVE family(actor_key, person_id) AS (
+                SELECT key, value FROM json_each(:profiles)
+                UNION
+                SELECT f.actor_key, p.id FROM family f JOIN catalog_people p ON p.merged_into=f.person_id
+            ), credits(actor_key, work_id) AS (
+                SELECT f.actor_key, c.work_id FROM family f
+                JOIN catalog_person_credits c ON c.person_id=f.person_id AND c.role='actor'
+                UNION
+                SELECT f.actor_key, a.work_id FROM family f
+                JOIN work_actors a ON a.actor_id=f.person_id
+                UNION
+                SELECT f.actor_key, w.value FROM family f JOIN catalog_people p ON p.id=f.person_id
+                JOIN json_each(coalesce(json_extract(p.edits,'$.work_ids'),
+                                        json_extract(p.document,'$.work_ids'))) w
+                UNION
+                SELECT f.actor_key, x.work_id FROM family f
+                JOIN catalog_filmography_sources s ON s.person_id=f.person_id
+                JOIN json_each(s.entries) e
+                JOIN external_identities x ON x.provider=s.provider AND x.kind='provider_id'
+                    AND x.value=json_extract(e.value,'$.native_work_id')
+                WHERE json_extract(e.value,'$.monitor')=1
+                    AND EXISTS (SELECT 1 FROM json_each(e.value,'$.roles') r WHERE r.value='actor')
+            )
+            SELECT actor_key, work_id FROM credits
+            EXCEPT
+            SELECT f.actor_key, w.value FROM family f JOIN catalog_people p ON p.id=f.person_id
+            JOIN json_each(coalesce(json_extract(p.edits,'$.excluded_work_ids'),
+                                    json_extract(p.document,'$.excluded_work_ids'))) w
+        """), {"profiles": json.dumps(dict(profiles))})
+        owners: dict[str, list[str]] = {}
+        for key, work_id in links:
+            owners.setdefault(work_id, []).append(key)
+        result: dict[str, list[SubscriptionCredit]] = {key: [] for key in profiles}
+        if not owners:
+            return result
+        ids = func.json_each(json.dumps(list(owners))).table_valued("value")
+        statement = select(
+            Work.id, Work.release_date, func.json_array_length(Work.actors),
+            Work.title if details else literal(""), Work.primary_code if details else literal(None),
+        ).where(Work.id.in_(select(ids.c.value)))
+        if details:
+            statement = statement.order_by(Work.release_date, Work.title, Work.id)
+        for work_id, released, count, title, code in self._session.execute(statement):
+            for key in owners[work_id]:
+                result[key].append(SubscriptionCredit(work_id, released, count or 0, title, code))
         return result
 
     def release_dates_for_actor(self, *, name: str, actor_id: str | None = None) -> list[date | None]:

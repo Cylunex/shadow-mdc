@@ -1,4 +1,7 @@
 import { playSourceSchema } from "./lib/playbackSources";
+import {
+  indexStateSchema, indexUpdateSchema, sceneHitSchema, scenePageSchema, type ScenePoint, type SceneQuery,
+} from "./lib/sceneSearch";
 import { invalidateMutation, queryClient, queryKeys } from "./query/client";
 import type { MediaCategory } from "./lib/catalogTypes";
 import {
@@ -153,6 +156,20 @@ async function request<T>(schema: z.ZodType<T>, path: string, init?: RequestInit
   return result;
 }
 
+// Local search POSTs have no effect on library records or active work detail queries.
+async function localSearchRequest<T>(
+  path: "state" | "rebuild" | "remove" | "query" | "resolve", schema: z.ZodType<T>,
+  owner: string, signal: AbortSignal, payload?: ScenePoint | SceneQuery | { work_ids: string[] },
+): Promise<T> {
+  const response = await fetch(appUrl("/api/local-search/" + path)!, {
+    method: payload ? "POST" : "GET", signal, cache: "no-store",
+    headers: { "Content-Type": "application/json", "X-Catalog-Owner": owner },
+    body: payload ? JSON.stringify(payload) : undefined,
+  });
+  if (!response.ok) throw new Error(formatHttpError(await response.text(), response.status));
+  return schema.parse(await response.json());
+}
+
 export type WorkUpdate = {
   title?: string;
   actors?: string[];
@@ -171,6 +188,7 @@ const facets = z.object({
 });
 const subcategory = option.extend(facets.shape);
 const channelCard = z.object({
+  recovery: z.string().nullish(), season: z.number().nullish(),
   site: z.string().min(1), siteName: z.string().optional(), ticket: z.string().min(1),
   id: z.union([z.string().min(1), z.number()]), title: z.string().optional(),
   duration: z.union([z.number(), z.string()]).nullish(), views: z.string().nullish(), cover: z.string().nullish(),
@@ -182,6 +200,13 @@ const channelCard = z.object({
 export type ChannelCard = z.infer<typeof channelCard>;
 const swipeEpisode = z.object({
   id: z.string(), title: z.string(), playlistId: z.string().nullish(), line: z.string().nullish(),
+  season: z.number().nullish(), episodeNumber: z.number().nullish(), index: z.number().nullish(),
+  ambiguous_line: z.boolean().optional(), truncated_line: z.boolean().optional(),
+});
+const swipePlaylist = z.object({
+  season: z.number().nullish(),
+  id: z.string(), label: z.string().nullish(), loaded: z.number(), nextCursor: z.string().nullish(),
+  episodeCount: z.number().nullish(), totalEpisodes: z.number().nullish(), complete: z.boolean().optional(),
 });
 
 export const api = {
@@ -224,8 +249,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ limit, target_count: targetCount })
     }),
-  generateWorkSamples: (workId: string, targetCount = 5) =>
-    request(workSampleGenerateSchema, `/api/works/${workId}/samples?target_count=${targetCount}`, {
+  generateWorkSamples: (workId: string, targetCount = 5, assetId?: string) =>
+    request(workSampleGenerateSchema, `/api/works/${workId}/samples?target_count=${targetCount}` +
+      (assetId ? "&asset_id=" + encodeURIComponent(assetId) : ""), {
       method: "POST"
     }),
   identifyLibrary: (
@@ -304,7 +330,7 @@ export const api = {
   providerHealth: () => request(providerHealthSchema, "/api/providers/health"),
   assets: (signal?: AbortSignal) => request(assetInboxListSchema, "/api/inbox", { signal }),
   candidates: (assetId: string) => request(candidatesSchema, `/api/assets/${assetId}/candidates`),
-  manualCandidate: (assetId: string, payload: { title?: string }) =>
+  manualCandidate: (assetId: string, payload: { title?: string; independent?: boolean }) =>
     request(candidateSchema, `/api/assets/${assetId}/manual-candidate`, {
       method: "POST",
       body: JSON.stringify(payload)
@@ -700,6 +726,15 @@ export const api = {
       method: "POST", body: JSON.stringify(payload)
     }),
   strmStatus: () => request(z.record(z.string(), z.unknown()), "/api/pan/strm/status"),
+  notificationTargets: (payload?: { source: string; token: string; confirmed: true }) =>
+    request(z.object({
+      destination: z.string(), ready: z.boolean(), groups: z.array(z.object({
+        source: z.string(), label: z.string(), token: z.string(), total: z.number(), conflicts: z.number(),
+        changes: z.array(z.object({ path: z.string(), operation: z.string(), revision: z.number() })),
+      })),
+    }), "/api/pan/strm/notify/targets", payload ? { method: "POST", body: JSON.stringify(payload) } : {}),
+  retryMediaNotifications: () =>
+    request(z.object({ pending: z.number() }), "/api/pan/strm/notify/retry", { method: "POST" }),
   subscriptionWatchStatus: () =>
     request(subscriptionWatchStatusSchema, "/api/pan/subscription-watch/status"),
   runSubscriptionWatch: () =>
@@ -717,6 +752,29 @@ export const api = {
     const payload = z.object({ url: z.string().nullable() }).parse(await response.json());
     return payload.url;
   },
+  localIndexState: (owner: string, signal: AbortSignal) =>
+    localSearchRequest("state", indexStateSchema, owner, signal),
+  rebuildLocalIndex: (owner: string, ids: string[], signal: AbortSignal) =>
+    localSearchRequest("rebuild", indexUpdateSchema, owner, signal, { work_ids: ids }),
+  removeLocalIndex: (owner: string, ids: string[], signal: AbortSignal) =>
+    localSearchRequest("remove", indexStateSchema, owner, signal, { work_ids: ids }),
+  searchLocalIndex: (owner: string, params: SceneQuery, signal: AbortSignal) =>
+    localSearchRequest("query", scenePageSchema, owner, signal, params),
+  resolveLocalHit: (owner: string, point: ScenePoint, signal: AbortSignal) =>
+    localSearchRequest("resolve", sceneHitSchema, owner, signal, point),
+  searchDialogue: (workId: string, q: string, signal?: AbortSignal) =>
+    request(
+      z.object({
+        partial: z.boolean(),
+        hits: z.array(z.object({
+          asset_id: z.string(), version_id: z.string(), content_revision: z.string(),
+          track_id: z.string(), track_revision: z.string(), label: z.string(),
+          start_ms: z.number().int().nonnegative(), end_ms: z.number().int().positive(), excerpt: z.string(),
+        })),
+      }),
+      `/api/works/${workId}/subtitle-search?${new URLSearchParams({ q })}`,
+      { signal },
+    ),
   workPlayResolve: (workId: string, signal?: AbortSignal, localOnly = false) =>
     request(
       z.object({
@@ -766,35 +824,60 @@ export const api = {
     request(z.object({ workId: z.string().nullable() }), "/api/swipe/v1/queue/link", {
       method: "POST", body: JSON.stringify({ site: card.site, ticket: card.ticket, workId, unlink }), signal,
     }),
-  swipeDetail: ({ site, ticket }: ChannelCard, signal: AbortSignal) => request(channelCard.extend({
+  swipeDetail: ({ site, ticket, recovery }: ChannelCard, signal: AbortSignal) => request(channelCard.extend({
     episodes: z.array(swipeEpisode), related: z.array(channelCard), linked: channelCard.nullish(),
+    playlists: z.array(swipePlaylist).optional(),
+    episodeCount: z.number().nullish(), totalEpisodes: z.number().nullish(),
     blocks: z.array(z.object({
       kind: z.enum(["text", "heading", "image", "quote"]), text: z.string(), image: z.string().nullish(),
     })),
-  }), site === "queue" ? "/api/swipe/v1/queue/detail" : "/api/swipe/v1/detail", { method: "POST", body: JSON.stringify({ site, ticket }), signal }),
+  }), site === "queue" ? "/api/swipe/v1/queue/detail" : "/api/swipe/v1/detail", {
+    method: "POST", body: JSON.stringify({ site, ticket, recovery: recovery || undefined }), signal,
+  }),
+  swipeEpisodes: ({ site, ticket }: ChannelCard, playlistId: string, cursor: string, signal: AbortSignal) =>
+    request(z.object({ episodes: z.array(swipeEpisode), playlist: swipePlaylist }),
+      site === "queue" ? "/api/swipe/v1/queue/episodes" : "/api/swipe/v1/episodes",
+      { method: "POST", body: JSON.stringify({ site, ticket, playlistId, cursor }), signal }),
   swipeFeed: (params: {
+    retryPages?: boolean; progressive?: boolean;
     mode?: "mixed" | "library"; seed?: number; workId?: string;
     sites?: string[]; category?: string; query?: string; cursor?: string | null; limit?: number;
     filters?: Record<string, string[]>; sort?: string; section?: string;
   }, signal?: AbortSignal) => request(z.object({
     items: z.array(channelCard), nextCursor: z.string().nullish(),
     hasMore: z.boolean().optional(), failures: z.array(z.string()).optional(),
+    retries: z.array(z.object({
+      site: z.string(), name: z.string(), cursor: z.string(), stage: z.enum(["page", "waiting"]).optional(),
+    })).optional(),
+    stops: z.array(z.object({ site: z.string(), reason: z.string() })).optional(),
+    siteStates: z.record(z.string(), z.enum(["queued", "waiting", "complete", "more", "failed", "stopped"])).optional(),
   }), params.mode ? "/api/swipe/v1/queue/page" : "/api/swipe/v1/feed", { method: "POST", body: JSON.stringify(params), signal }),
   swipeSites: (signal?: AbortSignal) => request(z.object({
     sites: z.array(z.object({
       id: z.string(), name: z.string(), kind: z.enum(["hpp", "tube", "tvbox"]),
+      sourceId: z.string().nullish(),
       version: z.string(), capabilities: z.array(z.string()),
     })),
-    unavailable: z.number(),
+    unavailable: z.number(), unsupported: z.record(z.string(), z.array(z.string())).optional(),
+    stale: z.array(z.string()).optional(),
+    checks: z.record(z.string(), z.record(z.string(), z.enum(["passed", "failed", "untested"]))).optional(),
+    rejectedChecks: z.record(z.string(), z.record(z.string(), z.enum(["passed", "failed", "untested"]))).optional(),
+    reads: z.record(z.string(), z.object({
+      pages: z.number(), empty: z.number(), failed: z.number(), elapsedMs: z.number(), cancelled: z.number().optional(),
+    })).optional(),
   }), "/api/swipe/v1/sites", { signal }),
   swipeCategories: (site: string, signal: AbortSignal) => request(
     z.array(subcategory.extend({ children: z.array(subcategory).optional() })),
     `/api/swipe/v1/categories?site=${encodeURIComponent(site)}`, { signal },
   ),
   swipeResolve: (params: {
+    recovery?: string;
     site: string; ticket: string; reason: "play" | "preload" | "refresh"; selection?: { id: string; playlistId?: string | null };
+    policy?: "auto" | "prefer" | "locked";
   }, signal?: AbortSignal) => request(z.object({
     episodes: z.array(swipeEpisode), chosen: swipeEpisode, expiresAt: z.number().nullable(),
+    actual_source_id: z.string().nullish(), requested_episode_id: z.string().nullish(),
+    fallback_reason: z.string().nullish(), attempt_id: z.string().nullish(),
     subtitles: playSourceSchema.shape.subtitles,
     qualities: z.array(z.object({ label: z.string(), url: z.string(), mime_type: z.string(), source_id: z.string() })),
   }), params.site === "queue" ? "/api/swipe/v1/queue/resolve" : "/api/swipe/v1/resolve", { method: "POST", body: JSON.stringify(params), signal }),

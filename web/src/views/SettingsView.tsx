@@ -5,6 +5,7 @@ import { api } from "../api";
 import { queryClient } from "../query/client";
 import { resources } from "../query/resources";
 import { FieldPrioritySettings } from "../components/FieldPrioritySettings";
+import { NotificationTargets } from "./NotificationTargets";
 import type { PageView } from "../components/TopNav";
 import type { MediaServerSettings, OpenListTest, PanPipeline, PanSettings, PanStatus } from "../model";
 import { AliasEditor, CatalogImportEditor, FilterWordsEditor, ProviderDiagnostics } from "../panels";
@@ -26,6 +27,7 @@ export function SettingsView({ navigate, busy, run, report }: Props) {
   const [panError, setPanError] = useState<string | null>(null);
   const [panSettings, setPanSettings] = useState<PanSettings | null>(null);
   const [media, setMedia] = useState<MediaServerSettings | null>(null);
+  const [notificationRevision, setNotificationRevision] = useState(0);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [qr, setQr] = useState<{ id: string; qr_code: string } | null>(null);
   const [loginState, setLoginState] = useState<string | null>(null);
@@ -877,6 +879,7 @@ export function SettingsView({ navigate, busy, run, report }: Props) {
                 void run("media-server", async () => {
                   const saved = await api.saveMediaServer(media);
                   setMedia(saved);
+                  setNotificationRevision(value => value + 1);
                   report("媒体服务器设置已保存");
                 }, "none");
               }}
@@ -933,6 +936,7 @@ export function SettingsView({ navigate, busy, run, report }: Props) {
               <button type="submit" disabled={busy === "media-server"}>保存媒体服务器</button>
             </form>
           )}
+          {media && section !== "pan" && <NotificationTargets key={notificationRevision} />}
         </article>
       </div>
 

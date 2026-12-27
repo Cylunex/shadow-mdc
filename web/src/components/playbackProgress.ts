@@ -3,6 +3,7 @@ const STORAGE_KEY = "shadow-mdc:playback:v1";
 const MAX_ENTRIES = 200;
 const MAX_AGE = 90 * 24 * 60 * 60 * 1000;
 const WRITE_INTERVAL = 5000;
+const writers = new Map<string, symbol>();
 
 // Some station adapters use a page URL as the item, playlist or episode ID.
 const URL_PARTS = /[/?#]|%2f|%3f/i;
@@ -93,13 +94,20 @@ export function mostRecentVersion(
 }
 
 /** Bind before attaching a source; dispose before clearing it to avoid saving reset events. */
-export function trackPlaybackProgress(video: HTMLVideoElement, key?: string, sourcePosition = 0): () => void {
+export function trackPlaybackProgress(
+  video: HTMLVideoElement, key?: string, sourcePosition: number | null = null,
+  onPositionUnavailable?: () => void,
+): () => void {
   if (key && URL_PARTS.test(key)) key = undefined;
+  const writer = Symbol();
+  if (key) writers.set(key, writer);
   const remembered = key ? readPositions().find((item) => item.key === key)?.seconds || 0 : 0;
-  const transferring = sourcePosition > 0 && Number.isFinite(sourcePosition);
-  const resumeAt = transferring ? sourcePosition : remembered;
+  const transferring = sourcePosition != null;
+  const resumeAt = sourcePosition ?? remembered;
   let ready = false;
   let pending = transferring || remembered >= 5;
+  let recordProgress = !transferring;
+  let unavailable = false;
   let completed = false;
   let lastWrite = 0;
   let lastSaved = remembered;
@@ -109,12 +117,25 @@ export function trackPlaybackProgress(video: HTMLVideoElement, key?: string, sou
     // Some HLS manifests expose Infinity until a later durationchange event.
     if (!ready || !pending || !Number.isFinite(duration) || duration <= 0) return;
     pending = false;
-    if (video.currentTime >= 5 || duration <= resumeAt + (transferring ? 0 : 10)) return;
-    try { video.currentTime = resumeAt; } catch { /* Keep the previous point if the seek fails. */ }
+    if (!transferring && (video.currentTime >= 5 || duration <= resumeAt + 10)) return;
+    if (Number.isFinite(resumeAt) && resumeAt >= 0 && resumeAt < duration) {
+      try {
+        video.currentTime = resumeAt;
+        return;
+      } catch { /* Keep history until there is a valid playback position. */ }
+    }
+    if (transferring) {
+      unavailable = true;
+      onPositionUnavailable?.();
+    }
   };
   const onMetadata = () => { ready = true; restore(); };
+  // Automatic seeked, pause or teardown events while previewing must leave history intact.
+  const onPlaying = () => {
+    if (!pending && ready && !unavailable) recordProgress = true;
+  };
   const save = (force: boolean, seek = false) => {
-    if (!key || !ready || pending || completed || video.seeking) return;
+    if (!key || writers.get(key) !== writer || !recordProgress || !ready || pending || completed || video.seeking) return;
     const seconds = video.currentTime;
     const duration = video.duration;
     if (!Number.isFinite(seconds) || seconds < 0 || !Number.isFinite(duration) || duration <= 0) return;
@@ -129,15 +150,21 @@ export function trackPlaybackProgress(video: HTMLVideoElement, key?: string, sou
   };
   const onTime = () => save(false);
   const onPause = () => save(true);
-  const onSeek = () => { completed = false; pending = false; save(true, true); };
+  const onSeek = () => {
+    if (transferring && !recordProgress) return;
+    completed = false;
+    pending = false;
+    save(true, true);
+  };
   const onEnded = () => {
     completed = true;
     pending = false;
-    if (key && ready) storePosition(key, 0);
+    if (key && writers.get(key) === writer && ready && recordProgress) storePosition(key, 0);
     lastSaved = 0;
   };
   const onVisibility = () => { if (document.visibilityState === "hidden") save(true); };
   video.addEventListener("loadedmetadata", onMetadata);
+  video.addEventListener("playing", onPlaying);
   video.addEventListener("durationchange", restore);
   video.addEventListener("timeupdate", onTime);
   video.addEventListener("pause", onPause);
@@ -147,7 +174,9 @@ export function trackPlaybackProgress(video: HTMLVideoElement, key?: string, sou
   document.addEventListener("visibilitychange", onVisibility);
   return () => {
     save(true);
+    if (key && writers.get(key) === writer) writers.delete(key);
     video.removeEventListener("loadedmetadata", onMetadata);
+    video.removeEventListener("playing", onPlaying);
     video.removeEventListener("durationchange", restore);
     video.removeEventListener("timeupdate", onTime);
     video.removeEventListener("pause", onPause);

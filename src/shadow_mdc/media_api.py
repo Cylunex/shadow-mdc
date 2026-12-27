@@ -7,7 +7,7 @@ import hashlib
 import json
 import re
 import secrets
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated
 
@@ -35,6 +35,7 @@ from .services.playback import (
 )
 from .services.scanner import MEDIA_EXTENSIONS
 from .services.swipe.feed import ClientSession
+from .services.tvbox_stream import playback_account
 from .swipe_api import build_swipe_router
 from .tvbox_api import build_tvbox_router
 
@@ -149,7 +150,19 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             return token
         return verify(token, authorization or "")
 
-    router = APIRouter(prefix="/api/media/v1", dependencies=[Depends(authorize)])
+    def scoped(check: Callable[..., object]) -> Callable[[], AsyncIterator[None]]:
+        # Session tokens and the mobile owner may play the same authorized card.
+        # Rotating the owner credential invalidates all old temporary media.
+        async def bind(owner: str = Depends(check)) -> AsyncIterator[None]:
+            token = playback_account.set(hashlib.sha256(owner.encode()).hexdigest())
+            try:
+                yield
+            finally:
+                playback_account.reset(token)
+
+        return bind
+
+    router = APIRouter(prefix="/api/media/v1", dependencies=[Depends(scoped(authorize))])
 
     @router.post("/swipe/session")
     async def login(
@@ -175,6 +188,7 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             "people_v2", "people_cards_paged", "playlists", "organizations", "media_mime",
             "tvbox_v1", "tvbox_groups", "tvbox_stream", "work_filters", "work_subtitles",
             "playlist_pages_v1", "swipe_v1", "queue_v1",
+            "swipe_episodes_v1", "swipe_feed_retries_v1", "tvbox_playback_policy_v1",
         ]}
 
     @router.get("/works", response_model=MediaPage)
@@ -416,6 +430,8 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
 
     combined = APIRouter()
     combined.include_router(router)
-    combined.include_router(swipe, prefix="/api/media/v1", dependencies=[Depends(authorize_swipe)])
-    combined.include_router(build_queue_router(runtime, mobile=True), dependencies=[Depends(authorize_queue)])
+    combined.include_router(swipe, prefix="/api/media/v1", dependencies=[Depends(scoped(authorize_swipe))])
+    combined.include_router(
+        build_queue_router(runtime, mobile=True), dependencies=[Depends(scoped(authorize_queue))]
+    )
     return combined

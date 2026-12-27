@@ -5,6 +5,7 @@ import { Icon } from "./Icon";
 import type { PlaySource } from "../lib/playbackSources";
 import { mostRecentVersion, trackPlaybackProgress } from "./playbackProgress";
 import { useLocalSubtitles } from "./useLocalSubtitles";
+import { observePlayback } from "../lib/playbackMetrics";
 
 export type PlayerSource = PlaySource & {
   /** When set, skip auto-proxy (already same-origin). */
@@ -18,11 +19,15 @@ type Props = {
   playbackKey?: string;
   sources: PlayerSource[];
   initialIndex?: number;
+  /** An explicit timestamp for the selected version. Zero means the first frame. */
+  initialPosition?: number | null;
   autoPlay?: boolean;
   onClose?: () => void;
   onReport?: (message: string) => void;
   onEnded?: () => void;
   onPlaybackStarted?: () => void;
+  confirmOnFirstFrame?: boolean;
+  onPlaybackError?: (reason: string) => void;
   onRefreshSource?: (source: PlayerSource, signal: AbortSignal) => Promise<PlayerSource | null>;
   className?: string;
   /** Compact mode for swipe cards (no chrome chrome bar). */
@@ -30,6 +35,8 @@ type Props = {
 };
 
 type HlsCtor = new (config?: Record<string, unknown>) => {
+  audioTrack?: number;
+  audioTracks?: { lang?: string }[];
   loadSource: (url: string) => void;
   attachMedia: (media: HTMLMediaElement) => void;
   destroy: () => void;
@@ -137,6 +144,15 @@ export function proxiedPlayUrl(source: PlayerSource): string {
   });
 }
 
+function sourceKey(source: PlayerSource) {
+  return JSON.stringify([source.version_id, source.source_id ?? source.url]);
+}
+
+function transferPosition(video: HTMLVideoElement | null): number | null {
+  if (!video || !Number.isFinite(video.currentTime)) return null;
+  return video.readyState > 0 || video.currentTime > 0 ? video.currentTime : null;
+}
+
 function pickInitialIndex(sources: PlayerSource[], preferred?: number): number {
   if (typeof preferred === "number" && preferred >= 0 && preferred < sources.length) return preferred;
   const healthy = sources.findIndex((s) => s.probe_ok !== false && s.playable_in_app !== false);
@@ -144,7 +160,7 @@ function pickInitialIndex(sources: PlayerSource[], preferred?: number): number {
 }
 
 export function InAppPlayer(props: Props) {
-  const sessionKey = JSON.stringify([props.playbackKey, props.sources.map((source) => [
+  const sessionKey = JSON.stringify([props.playbackKey, props.initialPosition, props.sources.map((source) => [
     source.url, source.kind, source.referer, source.skip_proxy, source.playable_in_app,
     source.version_id, source.source_id, source.mime_type,
   ])]);
@@ -156,23 +172,29 @@ function PlayerSession({
   playbackKey,
   sources,
   initialIndex,
+  initialPosition,
   autoPlay = true,
   onClose,
   onReport,
   onEnded,
   onPlaybackStarted,
+  confirmOnFirstFrame = false,
+  onPlaybackError,
   onRefreshSource,
   className,
   embedded = false,
 }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const frame = useRef<number | null>(null);
+  const terminalError = useRef(onPlaybackError);
+  useEffect(() => { terminalError.current = onPlaybackError; }, [onPlaybackError]);
   const hlsRef = useRef<{ destroy: () => void } | null>(null);
   const [refreshed, setRefreshed] = useState<Record<string, PlayerSource>>({});
   const [recoveryEpoch, setRecoveryEpoch] = useState(0);
   const refreshAttempts = useRef(new Set<string>());
   const refreshing = useRef<AbortController | null>(null);
   const allSources = useMemo(() => sources.filter(s => Boolean(s.url)).map(source =>
-    refreshed[source.source_id ?? source.url] ?? source), [sources, refreshed]);
+    refreshed[sourceKey(source)] ?? source), [sources, refreshed]);
   useEffect(() => () => refreshing.current?.abort(), []);
   const playable = useMemo(() => allSources.filter(isInAppMediaSource), [allSources]);
   const [index, setIndex] = useState(() => {
@@ -189,10 +211,11 @@ function PlayerSession({
   const [errorText, setErrorText] = useState<string | null>(null);
   const [muted, setMuted] = useState(() => Boolean(embedded));
   const triedRef = useRef<Set<number>>(new Set(playable.length ? [index] : []));
-  const resumeAtRef = useRef(0);
+  const resumeAtRef = useRef<number | null>(initialPosition ?? null);
 
   const current = playable[index] ?? playable[0] ?? null;
-  const subtitles = useLocalSubtitles(current, embedded, onReport);
+  const [audioLanguage, setAudioLanguage] = useState<string>();
+  const subtitles = useLocalSubtitles(current, embedded, onReport, playbackKey, audioLanguage);
 
   const destroyHls = useCallback(() => {
     if (hlsRef.current) {
@@ -217,11 +240,12 @@ function PlayerSession({
         setStatus("error");
         setErrorText(reason || "全部片源播放失败");
         onReport?.(reason || "全部片源播放失败");
+        terminalError.current?.(reason || "全部片源播放失败");
         return;
       }
       const label = playable[next]?.label || `源 ${next + 1}`;
       onReport?.(`播放失败，自动切换：${label}`);
-      resumeAtRef.current = videoRef.current?.currentTime || 0;
+      resumeAtRef.current = currentVersion ? transferPosition(videoRef.current) : null;
       setIndex(next);
     },
     [index, onReport, playable],
@@ -230,15 +254,15 @@ function PlayerSession({
   const tryFailover = useCallback((reason: string) => {
     if (refreshing.current) return;
     const source = playable[index];
-    const key = source?.source_id;
-    if (!onRefreshSource || !key || !source.version_id || refreshAttempts.current.has(key)) {
+    if (!onRefreshSource || !source?.source_id || !source.version_id || refreshAttempts.current.has(sourceKey(source))) {
       switchAfterFailure(reason);
       return;
     }
+    const key = sourceKey(source);
     refreshAttempts.current.add(key);
     const request = new AbortController();
     refreshing.current = request;
-    resumeAtRef.current = videoRef.current?.currentTime || 0;
+    resumeAtRef.current = transferPosition(videoRef.current);
     setStatus("loading");
     void onRefreshSource(source, request.signal).then(replacement => {
       if (request.signal.aborted) return;
@@ -261,6 +285,18 @@ function PlayerSession({
       setStatus("loading");
       setErrorText(null);
       const mediaUrl = proxiedPlayUrl(source);
+      setAudioLanguage(undefined);
+      type AudioList = EventTarget & ArrayLike<{ enabled: boolean; language?: string }>;
+      const audio = (video as HTMLVideoElement & { audioTracks?: AudioList }).audioTracks;
+      if (audio) {
+        const update = () => {
+          if (!signal.aborted && !hlsRef.current) {
+            setAudioLanguage(Array.from(audio).find(track => track.enabled)?.language);
+          }
+        };
+        audio.addEventListener("change", update, { signal });
+        video.addEventListener("loadedmetadata", update, { signal });
+      }
 
       try {
         if (source.mime_type?.includes("mpegurl") || looksLikeHls(source.url) || looksLikeHls(mediaUrl)) {
@@ -273,10 +309,17 @@ function PlayerSession({
               maxBufferLength: 30,
             });
             hlsRef.current = hls;
+            const updateLanguage = () => {
+              if (!signal.aborted && hlsRef.current === hls) {
+                setAudioLanguage(hls.audioTracks?.[hls.audioTrack ?? -1]?.lang);
+              }
+            };
+            hls.on(Hls.Events.AUDIO_TRACK_SWITCHED || "hlsAudioTrackSwitched", updateLanguage);
             hls.loadSource(mediaUrl);
             hls.attachMedia(video);
             hls.on(Hls.Events.MANIFEST_PARSED || "hlsManifestParsed", () => {
               if (signal.aborted) return;
+              updateLanguage();
               if (autoPlay) void video.play().catch(async () => {
                 if (signal.aborted) return;
                 if (!video.muted) {
@@ -348,20 +391,33 @@ function PlayerSession({
       }
       setStatus("error");
       setErrorText("无可用片源");
+      terminalError.current?.("无可用片源");
       return;
     }
     const startAt = resumeAtRef.current;
-    resumeAtRef.current = 0;
     const controller = new AbortController();
     const video = videoRef.current;
-    const stopTracking = video ? trackPlaybackProgress(video, playbackKey && current.version_id
-      ? playbackKey + ":version:" + current.version_id : playbackKey, startAt) : undefined;
+    const progressKey = playbackKey && current.version_id
+      ? playbackKey + ":version:" + current.version_id : playbackKey;
+    const stopTracking = video ? trackPlaybackProgress(video, progressKey, startAt, () => {
+      video.pause();
+      const message = "无法定位到指定时间，请检查播放版本和片长";
+      setErrorText(message);
+      setStatus("error");
+      onReport?.(message);
+      terminalError.current?.(message);
+    }) : undefined;
+    if (video && autoPlay) observePlayback(video, controller.signal);
     void attachSource(current, controller.signal);
     return () => {
       stopTracking?.();
       controller.abort();
       destroyHls();
       if (video) {
+        if (frame.current != null) {
+          video.cancelVideoFrameCallback?.(frame.current);
+          frame.current = null;
+        }
         video.pause();
         video.removeAttribute("src");
         video.load();
@@ -404,8 +460,8 @@ function PlayerSession({
     if (next === index || next < 0 || next >= playable.length) return;
     refreshing.current?.abort();
     refreshing.current = null;
-    const sameVersion = playable[next]?.version_id === playable[index]?.version_id;
-    resumeAtRef.current = sameVersion ? videoRef.current?.currentTime || 0 : 0;
+    const sameVersion = playable[next]?.version_id && playable[next]?.version_id === playable[index]?.version_id;
+    resumeAtRef.current = sameVersion ? transferPosition(videoRef.current) : null;
     triedRef.current.add(next);
     setIndex(next);
     onReport?.(`已切换：${playable[next]?.label || `源 ${next + 1}`}`);
@@ -457,7 +513,20 @@ function PlayerSession({
             muted={muted}
             preload="metadata"
             onEnded={onEnded}
-            onPlaying={onPlaybackStarted}
+            onPlaying={event => {
+              const video = event.currentTarget;
+              if (!confirmOnFirstFrame || typeof video.requestVideoFrameCallback !== "function") {
+                onPlaybackStarted?.();
+                return;
+              }
+              if (frame.current != null) video.cancelVideoFrameCallback?.(frame.current);
+              const id = video.requestVideoFrameCallback(() => {
+                if (frame.current !== id || videoRef.current !== video || video.error) return;
+                frame.current = null;
+                onPlaybackStarted?.();
+              });
+              frame.current = id;
+            }}
             onPause={embedded ? () => setStatus(prev => prev === "playing" ? "idle" : prev) : undefined}
             onClick={embedded ? (event) => {
               const video = event.currentTarget;

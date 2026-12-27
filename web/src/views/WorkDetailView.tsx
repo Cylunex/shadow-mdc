@@ -3,7 +3,10 @@ import { Icon } from "../components/Icon";
 import { playbackTime, workPositions } from "../components/playbackProgress";
 import { mediaCategoryNames } from "../lib/catalogTypes";
 import { orderedSources } from "../lib/playbackSources";
+import { canPlaySample, sampleGallery, sampleSource, type LocalTarget } from "../lib/samplePlayback";
+import { DialogueSearch } from "./DialogueSearch";
 import { ClassificationDetails } from "./ClassificationDetails";
+import { WorkVersions } from "./WorkVersions";
 import { CatalogWorkCredits } from "./CatalogManagement";
 import { Lightbox } from "../components/Lightbox";
 import { CoverImage } from "../components/CoverImage";
@@ -176,6 +179,7 @@ export function WorkDetailView(props: {
   const lastPosition = useMemo(() => playerOpen ? undefined : workPositions().get(props.workId),
     [props.workId, playerOpen]);
   const [playerSources, setPlayerSources] = useState<PlayerSource[]>([]);
+  const [playerStart, setPlayerStart] = useState<number | null>(null);
   const [playerTitle, setPlayerTitle] = useState("");
   const playbackRequest = useRef<AbortController | null>(null);
   const [playerBusy, setPlayerBusy] = useState(false);
@@ -309,20 +313,33 @@ export function WorkDetailView(props: {
     }
   }
 
-  async function startOnlinePlayback() {
+  async function startOnlinePlayback(sample?: LocalTarget) {
     if (!work || work.id !== props.workId) return;
     playbackRequest.current?.abort();
     const request = new AbortController();
     playbackRequest.current = request;
     setPlayerBusy(true);
     try {
-      const resolved = await api.workPlayResolve(work.id, request.signal);
+      const resolved = await api.workPlayResolve(work.id, request.signal, Boolean(sample));
       if (request.signal.aborted) return;
+      if (sample) {
+        const source = sampleSource(sample, resolved.sources);
+        if (!source || sample.timestamp_seconds == null) {
+          props.report?.("对应的本地文件或字幕已不可用，请重新定位");
+          return;
+        }
+        setPlayerStart(sample.timestamp_seconds);
+        setPlayerTitle(work.title);
+        setPlayerSources([source]);
+        setPlayerOpen(true);
+        return;
+      }
       const list = orderedSources(resolved);
       if (!list.length) {
         props.report?.("暂无可用片源，请检查本地文件、Emby 或已配置的播放来源");
         return;
       }
+      setPlayerStart(null);
       setPlayerTitle(work.title || work.primary_code || "在线播放");
       setPlayerSources(list);
       setPlayerOpen(true);
@@ -377,6 +394,7 @@ export function WorkDetailView(props: {
 
   const covers = [...new Set([fanartUrl, posterUrl].filter((url): url is string => !!url))];
   const displayTags = work.display_tags ?? work.tags ?? [];
+  const previews = sampleGallery(work);
   const currentWork = work;
   function displayTagAction(name: string): (() => void) | undefined {
     const ref = currentWork.tag_refs.find(tag => tag.name === name);
@@ -495,7 +513,7 @@ export function WorkDetailView(props: {
               {ratingLabel && <span className="detail-rating">{ratingLabel}</span>}
             </div>
             <div className="detail-actions">
-              <button type="button" className="detail-play" disabled={playerBusy} onClick={startOnlinePlayback}>
+              <button type="button" className="detail-play" disabled={playerBusy} onClick={() => void startOnlinePlayback()}>
                 <Icon name="play" filled />{playerBusy ? "查找片源中…" : lastPosition
                   ? `继续播放 · ${playbackTime(lastPosition.seconds)}` : "播放"}
               </button>
@@ -646,34 +664,46 @@ export function WorkDetailView(props: {
           </section>
 
           <ClassificationDetails key={work.id} work={work} />
+          <WorkVersions key={"versions-" + work.id} workId={work.id} onOpenWork={props.onOpenWork} />
+          {work.has_local_media && (
+            <DialogueSearch key={work.id} workId={work.id} playerBusy={playerBusy} play={startOnlinePlayback} />
+          )}
           <section className="work-page-section sample-gallery">
-            <h2 id="work-samples" tabIndex={-1}>片段图片 {(work.sample_urls ?? []).length > 0 ? `(${(work.sample_urls ?? []).length})` : ""}</h2>
-            {(work.sample_urls ?? []).length === 0 ? (
+            <h2 id="work-samples" tabIndex={-1}>片段图片 {previews.length > 0 ? `(${previews.length})` : ""}</h2>
+            {previews.length === 0 ? (
               <p className="muted">暂无样本帧。可在「管理」中生成样本帧。</p>
             ) : (
               <div className="sample-grid work-page-sample-grid">
-                {(work.sample_urls ?? []).map((url, index) => (
-                  <a
-                    key={`${url}-${index}`}
-                    href={appUrl(url) ?? url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="sample-thumb"
-                    aria-label={`查看样本图 ${index + 1}`}
-                    onClick={(event) => {
-                      if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
-                      event.preventDefault();
-                      setLightboxIndex(index);
-                    }}
-                  >
-                    <img src={appUrl(url) ?? url} alt={`样本图 ${index + 1}`} loading="lazy" decoding="async" />
-                  </a>
+                {previews.map((sample, index) => (
+                  <div key={sample.sample_id ?? `${sample.url}-${index}`}>
+                    <a
+                      href={appUrl(sample.url) ?? sample.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="sample-thumb"
+                      aria-label={`查看样本图 ${index + 1}`}
+                      onClick={(event) => {
+                        if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+                        event.preventDefault();
+                        setLightboxIndex(index);
+                      }}
+                    >
+                      <img src={appUrl(sample.url) ?? sample.url} alt={`样本图 ${index + 1}`}
+                        loading="lazy" decoding="async" />
+                    </a>
+                    {canPlaySample(sample) && sample.timestamp_seconds != null && (
+                      <button className="ghost" type="button" disabled={playerBusy}
+                        onClick={() => void startOnlinePlayback(sample)}>
+                        <Icon name="play" />从 {playbackTime(sample.timestamp_seconds)} 播放
+                      </button>
+                    )}
+                  </div>
                 ))}
               </div>
             )}
             {lightboxIndex != null && (
               <Lightbox
-                urls={(work.sample_urls ?? []).map((url) => appUrl(url) ?? url)}
+                urls={previews.map(({ url }) => appUrl(url) ?? url)}
                 index={lightboxIndex}
                 onIndex={setLightboxIndex}
                 onClose={() => setLightboxIndex(null)}
@@ -721,7 +751,7 @@ export function WorkDetailView(props: {
                 }}
               >打开 Emby</button>
               <button type="button" className="secondary" disabled={playerBusy}
-                onClick={startOnlinePlayback}>{playerBusy ? "解析中…" : "在线播放"}</button>
+                onClick={() => void startOnlinePlayback()}>{playerBusy ? "解析中…" : "在线播放"}</button>
             </div>
             {(work.magnets ?? []).length === 0
               ? <p className="muted">暂无已保存磁力。可在「发现 → 榜单」搜索番号，勾选磁力后保存。</p>
@@ -937,7 +967,24 @@ export function WorkDetailView(props: {
               : (
                 <ul className="asset-list">
                   {work.assets.map((asset) => (
-                    <li key={asset.id}><code>{asset.path}</code><span>{asset.state}</span></li>
+                    <li key={asset.id}><code>{asset.path}</code><span>{asset.state}</span>
+                      {/\.(mp4|m4v|webm)$/i.test(asset.path) && asset.state !== "ignored" &&
+                        <button type="button" className="ghost" disabled={samplesBusy}
+                          title="仅从这个文件补足 5 张定位截图，不下载网页图片"
+                          onClick={async () => {
+                            setSamplesBusy(true);
+                            try {
+                              const result = await api.generateWorkSamples(work.id, 5, asset.id);
+                              await reload(work.id);
+                              props.report?.(result.errors[0] ?? (result.local_generated
+                                ? "已生成 " + result.local_generated + " 张本地截图" : "这个文件已有足够的截图"));
+                            } catch (error) {
+                              props.report?.(error instanceof Error ? error.message : "生成截图失败");
+                            } finally {
+                              setSamplesBusy(false);
+                            }
+                          }}>从此文件补帧</button>}
+                    </li>
                   ))}
                 </ul>
               )}
@@ -1010,7 +1057,8 @@ export function WorkDetailView(props: {
             playbackKey={`work:${props.workId}`}
             title={playerTitle}
             sources={playerSources}
-            onRefreshSource={async (source, signal) => {
+            initialPosition={playerStart}
+            onRefreshSource={playerStart != null ? undefined : async (source, signal) => {
               const result = await api.workPlayResolve(props.workId, signal);
               return result.sources.find(candidate => candidate.source_id === source.source_id
                 && candidate.version_id === source.version_id) ?? null;

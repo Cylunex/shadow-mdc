@@ -33,6 +33,7 @@ const MAX_RESOLVE_CACHE = 48;
 const RESOLVE_TTL_MS = 5 * 60 * 1000;
 
 type TubeItem = ChannelCard;
+type RetryPage = NonNullable<Awaited<ReturnType<typeof api.swipeFeed>>["retries"]>[number];
 
 function shuffle<T>(items: readonly T[]): T[] {
   const next = [...items];
@@ -64,22 +65,27 @@ function tubeKey(item: TubeItem): string {
 
 type Resolution = Awaited<ReturnType<typeof api.swipeResolve>>;
 type Episode = Resolution["chosen"];
-type Playback = { sources: PlayerSource[]; episodes: Episode[]; chosen: Episode };
+type Playback = { sources: PlayerSource[]; episodes: Episode[]; chosen: Episode; verified: boolean; fallback: boolean };
 function episodeKey(episode: Episode) {
   return JSON.stringify([episode.playlistId, episode.id]);
 }
 async function resolveItem(item: TubeItem, signal: AbortSignal, episode?: Episode, reason: "play" | "refresh" | "preload" = "play") {
   const result = await api.swipeResolve({
     site: item.site, ticket: item.ticket, reason,
+    ...(item.recovery ? { recovery: item.recovery } : {}),
+    ...(item.site === "queue" || item.site.startsWith("tvbox:") ? { policy: episode ? "locked" : "auto" } : {}),
     selection: episode ? { id: episode.id, playlistId: episode.playlistId ?? null } : undefined,
   }, signal);
   const { episodes, chosen } = result;
+  if (episode && episodeKey(chosen) !== episodeKey(episode)) throw new Error("指定分集不可用，请重新选择");
+  const verified = !item.site.startsWith("tvbox:") || result.actual_source_id === chosen.id;
   const sources: PlayerSource[] = result.qualities.map(row => ({
     ...row, kind: item.site === "queue" && chosen.line === "本库" ? "local" : "tube",
     subtitles: result.subtitles, playable_in_app: true, url: appUrl(row.url)!, skip_proxy: true,
     version_id: channelVersionId(item.site, chosen),
   }));
-  return { episodes, chosen, sources, expiresAt: Math.min(result.expiresAt ?? Infinity, Date.now() + RESOLVE_TTL_MS) };
+  return { episodes, chosen, sources, verified, fallback: !!result.fallback_reason,
+    expiresAt: Math.min(result.expiresAt ?? Infinity, Date.now() + RESOLVE_TTL_MS) };
 }
 
 function durationLabel(duration: TubeItem["duration"]) {
@@ -87,11 +93,13 @@ function durationLabel(duration: TubeItem["duration"]) {
   return `${Math.floor(duration / 60)}:${String(duration % 60).padStart(2, "0")}`;
 }
 
-const TubeCard = memo(function TubeCard({ item, index, playback, resolving, failed, onSelect, onEnded, onRefresh, onStarted, onStation, report }: {
+const TubeCard = memo(function TubeCard({ item, index, playback, resolving, failed, onSelect, onEnded, onRefresh, onStarted, onStation, onFailed, onAuto, report }: {
   item: TubeItem; index: number; playback?: Playback; resolving: boolean; failed: boolean;
   onSelect?: (episode?: Episode) => void;
   onEnded?: () => void;
   onStarted?: () => void;
+  onFailed?: () => void;
+  onAuto?: () => void;
   onStation?: () => void;
   onRefresh?: (source: PlayerSource, signal: AbortSignal) => Promise<PlayerSource | null>;
   report: Props["report"];
@@ -100,8 +108,9 @@ const TubeCard = memo(function TubeCard({ item, index, playback, resolving, fail
     <article className="swipe-card" data-swipe-key={tubeKey(item)} data-index={index}>
       <div className="swipe-card-stage">
         {playback?.sources.length ? (
-          <InAppPlayer embedded title={item.title} sources={playback.sources} onReport={report}
-            playbackKey={channelPlaybackKey(item)}
+          <InAppPlayer key={episodeKey(playback.chosen)} embedded confirmOnFirstFrame
+            title={item.title} sources={playback.sources} onReport={report} onPlaybackError={onFailed}
+            playbackKey={playback.verified ? channelPlaybackKey(item) : undefined}
             onRefreshSource={onRefresh} onEnded={onEnded} onPlaybackStarted={onStarted} />
         ) : item.cover ? (
           <CoverImage src={appUrl(item.cover)!} className="swipe-card-cover" loading={index < 3 ? "eager" : "lazy"} />
@@ -111,9 +120,11 @@ const TubeCard = memo(function TubeCard({ item, index, playback, resolving, fail
         <div className="swipe-card-gradient" aria-hidden />
         <div className="swipe-card-hud">
           <div className="swipe-card-code">{item.siteName || item.site}</div>
-          <h2 className="swipe-card-title">{item.title || item.id}</h2>
+          <h2 className="swipe-card-title">{item.title || item.id}{item.season != null && " · 第 " + item.season + " 季"}</h2>
           <div className="swipe-card-info">
             <span>{[durationLabel(item.duration), item.views, resolving && "解析中…"].filter(Boolean).join(" · ")}</span>
+            {playback && !playback.verified && <span>实际线路未确认</span>}
+            {playback?.fallback && <span>已自动切换到 {playback.chosen.line}</span>}
             {playback && playback.episodes.length > 1 && <select aria-label="线路与分集"
               value={episodeKey(playback.chosen)} onChange={event => {
                 const next = playback.episodes.find(ep => episodeKey(ep) === event.target.value);
@@ -128,6 +139,7 @@ const TubeCard = memo(function TubeCard({ item, index, playback, resolving, fail
               {item.site === "queue" ? "全部来源" : "站点详情"}
             </button>}
             {failed && <button type="button" className="secondary" onClick={() => onSelect?.()}>重新解析</button>}
+            {onAuto && <button type="button" className="ghost" onClick={onAuto}>恢复自动</button>}
           </div>
         </div>
       </div>
@@ -165,11 +177,16 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
   const [picker, setPicker] = useState(false);
   const [continuous, setContinuous] = useState(true);
   const [started, setStarted] = useState<string>();
+  const confirmed = useRef<(Playback & { key: string }) | null>(null);
+  const ended = useRef<Playback | undefined>(undefined);
+  const [buffering, setBuffering] = useState(false);
   const preparing = useRef<{
     key: string; controller: AbortController; result: ReturnType<typeof resolveItem>;
   } | null>(null);
   const [advanceFrom, setAdvanceFrom] = useState<string>();
   const [failures, setFailures] = useState<string[]>([]);
+  const [retryPages, setRetryPages] = useState<RetryPage[]>([]);
+  const [stopNotice, setStopNotice] = useState("");
   const resolveCache = useRef<Map<string, Playback & { expiresAt: number }>>(new Map());
   const libraryRequest = useRef<{ workId: string; controller: AbortController } | null>(null);
   const tubeRequest = useRef<AbortController | null>(null);
@@ -237,6 +254,45 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
   const activeTubeItem = activeTubeKey ? tubeByKey.get(activeTubeKey) : undefined;
   const followingItem = activeTubeItem ? tubeItems[tubeItems.indexOf(activeTubeItem) + 1] : undefined;
   const current = tubePlayback?.key === activeTubeKey ? tubePlayback : undefined;
+  const displayed = useRef(current);
+  useEffect(() => {
+    displayed.current = current;
+    if (confirmed.current?.key !== activeTubeKey) confirmed.current = null;
+    ended.current = undefined;
+    setBuffering(false);
+  }, [activeTubeKey, current]);
+
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller || mode === "library") return;
+    const connection = (navigator as Navigator & { connection?: EventTarget & { saveData?: boolean } }).connection;
+    const hold = () => {
+      preparing.current?.controller.abort();
+      preparing.current = null;
+      setBuffering(true);
+    };
+    const resume = () => setBuffering(false);
+    const changed = () => {
+      if (document.hidden || connection?.saveData || !navigator.onLine) hold();
+      else if ((scroller.querySelector("video")?.readyState ?? 0) >= 3) resume();
+    };
+    scroller.addEventListener("waiting", hold, true);
+    scroller.addEventListener("stalled", hold, true);
+    scroller.addEventListener("playing", resume, true);
+    document.addEventListener("visibilitychange", changed);
+    window.addEventListener("offline", hold);
+    window.addEventListener("online", changed);
+    connection?.addEventListener?.("change", changed);
+    return () => {
+      scroller.removeEventListener("waiting", hold, true);
+      scroller.removeEventListener("stalled", hold, true);
+      scroller.removeEventListener("playing", resume, true);
+      document.removeEventListener("visibilitychange", changed);
+      window.removeEventListener("offline", hold);
+      window.removeEventListener("online", changed);
+      connection?.removeEventListener?.("change", changed);
+    };
+  }, [mode, tubeReady, tubeItems.length]);
 
   const stopLibraryPlay = useCallback(() => {
     libraryRequest.current?.controller.abort();
@@ -252,7 +308,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
   }, [mode, filter, orderKey, stopLibraryPlay]);
 
   const loadTube = useCallback(
-    async (opts: { reset?: boolean } = {}) => {
+    async (opts: { reset?: boolean; retry?: RetryPage } = {}) => {
       if (opts.reset) {
         tubeRequest.current?.abort();
         tubeRequest.current = null;
@@ -266,9 +322,9 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
       setTubeLoading(true);
       setTubeError(null);
       try {
-        const cursor = opts.reset ? null : tubeCursor;
+        const cursor = opts.reset ? null : opts.retry?.cursor ?? tubeCursor;
         const res = await api.swipeFeed({
-          cursor, limit: 12, ...options, ...(mode === "mixed" ? { mode, seed: mixedSeed } : {}),
+          cursor, limit: 12, retryPages: true, ...options, ...(mode === "mixed" ? { mode, seed: mixedSeed } : {}),
         }, controller.signal);
         if (controller.signal.aborted) return;
         const mapped = res.items;
@@ -282,17 +338,32 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
             return true;
           })];
         });
-        setTubeCursor(res.nextCursor ?? null);
-        setTubeHasMore(Boolean(res.hasMore ?? res.nextCursor));
-        setFailures(res.failures ?? []);
-        if (cursor && res.hasMore && (!mapped.length || cursor === res.nextCursor)) {
-          setTubeError("这一批没有新内容");
+        // Retrying a single lane must never replace the main feed's cursor.
+        const retry = opts.retry;
+        if (!retry) {
+          setTubeCursor(res.nextCursor ?? null);
+          setTubeHasMore(Boolean(res.hasMore ?? res.nextCursor));
+          if (cursor && res.hasMore && (!mapped.length || cursor === res.nextCursor)) {
+            setTubeError("这一批没有新内容");
+          }
         }
+        const pages = [...(res.retries ?? [])];
+        if (retry && res.nextCursor && res.nextCursor !== cursor) {
+          pages.push({ ...retry, cursor: res.nextCursor });
+        }
+        setRetryPages(prev => [...(opts.reset ? [] : prev.filter(row => row.cursor !== retry?.cursor)), ...pages]);
+        setFailures(prev => [...new Set([
+          ...(opts.reset ? [] : prev.filter(name => name !== retry?.name)), ...(res.failures ?? []),
+        ])]);
+        setStopNotice((res.stops ?? []).map(stop => stop.site + " · " + (
+          stop.reason === "cursor_cycle" ? "游标重复" : stop.reason === "source_changed" ? "来源已变更" :
+            stop.reason === "no_new_items" ? "连续无新增" : "已达到翻页上限"
+        )).join("、"));
         setTubeReady(true);
       } catch (err) {
         if (controller.signal.aborted) return;
         const msg = err instanceof Error ? err.message : String(err);
-        setTubeError(msg);
+        if (!opts.retry) setTubeError(msg);
         setTubeReady(true);
         report(`刷流加载失败：${msg}`);
       } finally {
@@ -317,6 +388,8 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
     setAdvanceFrom(undefined);
     setFailedKey("");
     setFailures([]);
+    setRetryPages([]);
+    setStopNotice("");
     setTubeError(null);
     setTubeItems([]);
     setTubeCursor(null);
@@ -450,7 +523,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
     if (!prepared) ready?.controller.abort();
     const controller = prepared?.controller ?? new AbortController();
     setTubeResolving(true);
-    if (!selection?.episode) setTubePlayback(null);
+    if (!selection) setTubePlayback(null);
     const load = () => resolveItem(activeTubeItem, controller.signal, selection?.episode,
       selection?.refresh ? "refresh" : "play");
     const pending = prepared ? prepared.result.catch(error => {
@@ -481,7 +554,8 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
   // On a forward swipe the resolve effect above takes ownership of this request.
   useEffect(() => {
     const key = followingItem && tubeKey(followingItem);
-    const enabled = mode !== "library" && continuous && !picker && !station && started === activeTubeKey && current;
+    const enabled = mode !== "library" && continuous && !picker && !station && !buffering && !tubeResolving
+      && started === activeTubeKey && current;
     const ready = preparing.current;
     if (ready && (!enabled || ready.key !== key)) {
       ready.controller.abort();
@@ -500,7 +574,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
       });
     }, 800);
     return () => window.clearTimeout(timer);
-  }, [followingItem, continuous, picker, started, activeTubeKey, current, mode, station]);
+  }, [followingItem, continuous, picker, started, activeTubeKey, current, mode, station, buffering, tubeResolving]);
 
   const openLibraryPlay = async (work: LibraryCard) => {
     libraryRequest.current?.controller.abort();
@@ -587,6 +661,11 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
           </button>
           {picker && <SwipeSources mixed={mode === "mixed"} value={options} onClose={() => setPicker(false)}
             onApply={next => { setPicker(false); setOptions(next); }} />}
+          {retryPages.map(row => <button key={row.cursor} type="button" className="ghost"
+            disabled={tubeLoading} onClick={() => void loadTube({ retry: row })}>
+            {failures.includes(row.name) ? "重试" : "继续"} · {row.name}
+          </button>)}
+          {stopNotice && <span className="swipe-warning" title={stopNotice}>{stopNotice}</span>}
           {failures.length > 0 && <span className="swipe-warning" title={failures.join("、")}>
             {failures.length} 个来源暂不可用
           </span>}
@@ -623,7 +702,7 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
     return (
       <section className="swipe-feed swipe-feed--empty" aria-label="外站刷流">
         {toolbar}
-        <p>{tubeError || "没有找到影片。试试其他站点或关键词。"}</p>
+        <p>{tubeError || (failures.length ? "来源暂不可用，可单独重试。" : "没有找到影片。试试其他站点或关键词。")}</p>
         <button type="button" className="secondary" onClick={() => void loadTube({ reset: !tubeHasMore })}>
           {tubeHasMore && tubeCursor ? "再加载一批" : "重试"}
         </button>
@@ -653,10 +732,38 @@ export function SwipeFeedView({ works = EMPTY_WORKS, loading, pagedLibrary, init
                   index={index}
                   playback={active ? current : undefined}
                   failed={active && failedKey === key && !tubeResolving}
-                  onSelect={active ? episode => { setAdvanceFrom(undefined); setSelection({ episode: episode ?? selection?.episode, refresh: !episode }); } : undefined}
+                  onSelect={active ? episode => {
+                    preparing.current?.controller.abort();
+                    preparing.current = null;
+                    setAdvanceFrom(undefined);
+                    setSelection({ episode: episode ?? selection?.episode, refresh: !episode });
+                  } : undefined}
+                  onAuto={active && selection?.episode ? () => {
+                    setAdvanceFrom(undefined);
+                    setSelection({ refresh: true });
+                  } : undefined}
                   onStation={active ? () => setStation(item) : undefined}
-                  onStarted={active ? () => setStarted(key) : undefined}
-                  onEnded={active && continuous ? () => setAdvanceFrom(key) : undefined}
+                  onStarted={active && current ? () => {
+                    if (current !== displayed.current) return;
+                    confirmed.current = current;
+                    setStarted(key);
+                  } : undefined}
+                  onFailed={active && current ? () => {
+                    if (current !== displayed.current || tubeResolving) return;
+                    resolveCache.current.delete(key);
+                    setFailedKey(key);
+                    setStarted(undefined);
+                    const previous = confirmed.current;
+                    if (previous?.key === key && previous !== current) {
+                      setTubePlayback(previous);
+                      report("切换失败，已恢复上次播放的分集");
+                    }
+                  } : undefined}
+                  onEnded={active && continuous && current ? () => {
+                    if (current !== displayed.current || ended.current === current || tubeResolving) return;
+                    ended.current = current;
+                    setAdvanceFrom(key);
+                  } : undefined}
                   onRefresh={active ? async (source, signal) => {
                     resolveCache.current.delete(key);
                     const updated = await resolveItem(item, signal, current?.chosen, "refresh");

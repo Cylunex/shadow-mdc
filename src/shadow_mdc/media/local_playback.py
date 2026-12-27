@@ -14,6 +14,7 @@ from .parts import pair_subtitles, subtitle_language, subtitle_tags
 
 class WorkSubtitle(BaseModel):
     url: str
+    track_id: str | None = None
     label: str
     language: str | None = None
     default: bool = False
@@ -32,6 +33,7 @@ class LocalSubtitle:
 
     def public(self, url: str) -> WorkSubtitle:
         return WorkSubtitle(
+            track_id=self.key,
             url=url, label=self.path.name, language=self.language, default=self.default,
             forced=self.forced, hearing_impaired=self.hearing_impaired,
         )

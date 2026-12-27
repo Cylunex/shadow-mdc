@@ -13,6 +13,7 @@ import { Icon } from "../components/Icon";
 import { workPositions } from "../components/playbackProgress";
 import { WorkCard } from "../components/WorkCard";
 import { CatalogPersonActions, useCatalogActions } from "./CatalogActions";
+import { ActorFilmography } from "./ActorFilmography";
 import { CoverImage } from "../components/CoverImage";
 import { CatalogTags, matchesTag } from "./CatalogTags";
 import { Pagination } from "../components/Pagination";
@@ -30,6 +31,7 @@ export type { Filters } from "../lib/catalogFilters";
 export type CatalogFeedStart = { filters: Filters; items: Card[]; nextCursor: string | null; index?: number };
 const MetadataGapFilter = lazy(() => import("./MetadataGapFilter"));
 const CatalogTools = lazy(() => import("./CatalogTools"));
+const LocalSceneSearch = lazy(() => import("./LocalSceneSearch"));
 const empty = EMPTY_CATALOG_FILTERS;
 // A cursor depends on all filter fields, including inactive ones omitted by the URL.
 // Send and remember the same defaults so returning from details can resume the next page.
@@ -75,6 +77,7 @@ export function UnifiedCatalogView({ workspace, mode, onOpenWork, onOpenActor, i
   const [workError, setWorkError] = useState<{ message: string; retry: "first" | "more" | "restart" } | null>(null);
   const [facetError, setFacetError] = useState("");
   const [showFilters, setShowFilters] = useState(false);
+  const [scenesOpen, setScenesOpen] = useState(false);
   const [showTags, setShowTags] = useState(false);
   const [loadingFacets, setLoadingFacets] = useState(false);
   const [showMore, setShowMore] = useState(false);
@@ -352,12 +355,19 @@ export function UnifiedCatalogView({ workspace, mode, onOpenWork, onOpenActor, i
         </div>}
       {showingWorks && <div className="library-actions">
         {picker}
+        {mode === "works" && !workspace && <button className="ghost" type="button"
+          aria-expanded={scenesOpen} onClick={() => setScenesOpen(value => !value)}>台词与画面</button>}
         {onStartFeed && <button type="button" className="library-play"
           aria-label="按当前筛选刷片" title="按当前筛选刷片" disabled={!hasCurrentRows || rows.length === 0 || loading}
           onClick={() => startFeed(0)}><Icon name="play" size={16} filled />刷片</button>}
       </div>}
     </div>
 
+    {scenesOpen && mode === "works" && !workspace && (
+      <Suspense fallback={<p role="status">正在打开本地检索…</p>}>
+        <LocalSceneSearch rows={hasCurrentRows ? rows : []} openWork={openWork} />
+      </Suspense>
+    )}
     {actions.message && <p className="library-feedback" role="status">{actions.message}</p>}
     {error && <p role="alert">{error}</p>}
     {workError?.retry === "first" && <div className="catalog-error" role="alert"><span>{workError.message}</span>
@@ -413,6 +423,8 @@ export function UnifiedCatalogView({ workspace, mode, onOpenWork, onOpenActor, i
           </div>}
         </div>
       </article>}
+      {selectedPerson && <ActorFilmography key={selectedPerson.id + ":" + selectedPerson.revision}
+        personId={selectedPerson.id} onOpenWork={onOpenWork} />}
       {!initialPersonRef && peopleEditor}
     </>}
     {showingWorks && !waitingForPerson && <>

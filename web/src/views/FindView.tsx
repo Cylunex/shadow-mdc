@@ -9,6 +9,8 @@ import { Grid, StationDetail, TvBoxSwipe, useDirectory } from "./TvBoxChannels";
 
 type Target = "library" | "online" | "both";
 type Search = { query: string; target: Target; site: string };
+type Results = Awaited<ReturnType<typeof api.swipeFeed>>;
+type RetryState = { pages: Results[]; busy?: boolean; error?: boolean };
 type Props = {
   onWork?: (id: string) => void;
   initial?: string;
@@ -53,9 +55,25 @@ function Matches({ find, onWork }: { find: Search; onWork?: Props["onWork"] }) {
   const { query, site, target } = find;
   const [item, setItem] = useState<ChannelCard>();
   const [swipe, setSwipe] = useState(false);
+  const [visibleSite, setVisibleSite] = useState("");
+  const [retryState, setRetryState] = useState<Record<string, RetryState>>({});
+  const [start] = useState(() => performance.now());
+  const [firstHit, setFirstHit] = useState<number>();
+  const [batchReady, setBatchReady] = useState<number>();
+  const requests = useRef(new Map<string, AbortController>());
+  useEffect(() => () => {
+    for (const controller of requests.current.values()) controller.abort();
+    requests.current.clear();
+  }, []);
   const online = target !== "library";
   const directory = useDirectory(online);
-  const searchable = directory.data?.sites.filter(s => s.capabilities.includes("search")) ?? [];
+  // Each submitted query has a separate Matches instance. Keep its original scope
+  // even if the directory changes while a retry or a later page is in flight.
+  const [scope, setScope] = useState(directory.data?.sites);
+  useEffect(() => {
+    if (!scope && directory.data) setScope(directory.data.sites);
+  }, [directory.data, scope]);
+  const searchable = (scope ?? []).filter(s => s.capabilities.includes("search"));
   // [] means the legacy recommendation pool, so never use it for an explicit search.
   const sites = searchable.filter(s => !site || s.id === site).map(s => s.id);
   const local = useInfiniteQuery({
@@ -66,12 +84,61 @@ function Matches({ find, onWork }: { find: Search; onWork?: Props["onWork"] }) {
   const remote = useInfiniteQuery({
     queryKey: ["find", "online", query, sites], enabled: online && sites.length > 0 && sites.length <= 512,
     initialPageParam: null as string | null, getNextPageParam: (p: Awaited<ReturnType<typeof api.swipeFeed>>) => p.nextCursor,
-    queryFn: ({ signal, pageParam }) => api.swipeFeed({ query, sites, limit: 24, cursor: pageParam }, signal),
+    queryFn: ({ signal, pageParam }) => api.swipeFeed({
+      query, sites, limit: 24, cursor: pageParam, progressive: true, retryPages: true,
+    }, signal),
     retry: false, refetchOnWindowFocus: false, gcTime: 0,
   }, queryClient);
   const works = local.data?.pages.flatMap(p => p.items) ?? [];
-  const cards = remote.data?.pages.flatMap(p => p.items) ?? [];
-  const failures = new Set(remote.data?.pages.flatMap(p => p.failures ?? []));
+  const pages = remote.data?.pages ?? [];
+  const retries = pages.flatMap(page => page.retries ?? []);
+  const loaded = retries.flatMap(row => retryState[row.cursor]?.pages ?? []);
+  const cards = [...new Map([...pages, ...loaded].flatMap(p => p.items)
+    .map(card => [JSON.stringify([card.site, card.kind, card.id]), card])).values()];
+  const failures = new Set(pages.flatMap(page =>
+    page.failures?.filter(name => !page.retries?.some(row => row.name === name)) ?? []));
+  const shown = visibleSite ? cards.filter(card => card.site === visibleSite) : cards;
+  const stationStates = new Map([...pages, ...loaded].flatMap(page => Object.entries(page.siteStates ?? {})));
+  const counts = new Map<string, number>();
+  for (const card of cards) counts.set(card.site, (counts.get(card.site) ?? 0) + 1);
+  for (const row of retries) {
+    const state = retryState[row.cursor];
+    if (state?.busy) stationStates.set(row.site, "waiting");
+    else if (state?.error) stationStates.set(row.site, "failed");
+  }
+  const waiting = retries.some(row => retryState[row.cursor]?.busy ||
+    (row.stage === "waiting" && !retryState[row.cursor]));
+  useEffect(() => {
+    const elapsed = Math.round(performance.now() - start);
+    if (cards.length) setFirstHit(previous => previous ?? elapsed);
+    if (remote.isSuccess && !waiting) setBatchReady(previous => previous ?? elapsed);
+  }, [start, cards.length, remote.isSuccess, waiting]);
+  async function retry(key: string, cursor: string) {
+    if (requests.current.has(key)) return;
+    const controller = new AbortController();
+    requests.current.set(key, controller);
+    const previous = retryState[key]?.pages ?? [];
+    setRetryState(old => ({ ...old, [key]: { pages: previous, busy: true } }));
+    try {
+      const result = await api.swipeFeed({ query, sites, cursor, limit: 24 }, controller.signal);
+      if (!controller.signal.aborted) {
+        setRetryState(old => ({ ...old, [key]: {
+          pages: [...previous, result], error: Boolean(result.retries?.length),
+        } }));
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        setRetryState(old => ({ ...old, [key]: { pages: previous, error: true } }));
+      }
+    } finally {
+      if (requests.current.get(key) === controller) requests.current.delete(key);
+    }
+  }
+  useEffect(() => {
+    for (const row of retries) {
+      if (row.stage === "waiting" && !retryState[row.cursor]) void retry(row.cursor, row.cursor);
+    }
+  });
   return <>
     {target !== "online" && <section className="search-results">
       <h2>片库 {local.data && <span>{local.data.pages[0]?.total} 部</span>}</h2>
@@ -94,15 +161,51 @@ function Matches({ find, onWork }: { find: Search; onWork?: Props["onWork"] }) {
         {cards.length > 0 && <button className="secondary" onClick={() => setSwipe(true)}>刷这组</button>}</div>
       {directory.isLoading && <p role="status">正在读取站点…</p>}
       {directory.error && <p role="alert">{directory.error.message} <button className="ghost" onClick={() => void directory.refetch()}>重新读取站点</button></p>}
-      {directory.isSuccess && !sites.length && <p>没有可用的搜索站点，请更换范围或检查来源。</p>}
+      {scope && !sites.length && <p>没有可用的搜索站点，请更换范围或检查来源。</p>}
       {sites.length > 512 && <p>站点过多，请选择单站搜索。</p>}
       {remote.isLoading && <p role="status">正在跨站查找…</p>}
-      {remote.error && <p role="alert">{remote.error.message} <button className="ghost" onClick={() => void remote.refetch()}>重试在线搜索</button></p>}
+      {stationStates.size > 0 && <details>
+        <summary>站点进度 · {counts.size} 个站点返回影片</summary>
+        <p className="muted">
+          {firstHit != null && "首个有效结果 " + firstHit + " ms　"}
+          {batchReady != null && "首批响应收齐 " + batchReady + " ms"}
+        </p>
+        {searchable.map(s => {
+          const state = stationStates.get(s.id);
+          if (!state) return null;
+          const label = { queued: "等待下一批", waiting: "查找中", complete: "已完成",
+            more: "还有下一页", failed: "请求失败", stopped: "翻页停止" }[state];
+          return <p className="muted" key={s.id}>{s.name} · {label} · {counts.get(s.id) ?? 0} 部</p>;
+        })}
+      </details>}
+      {remote.error && <p role="alert">{remote.error.message} <button className="ghost" disabled={remote.isFetching}
+        onClick={() => remote.isFetchNextPageError ? void remote.fetchNextPage({ cancelRefetch: false }) : void remote.refetch()}>重试在线搜索</button></p>}
       {failures.size > 0 && <p className="muted">未返回结果的站点 · {[...failures].join("、")}</p>}
-      {remote.isSuccess && !cards.length && <p className="muted">本批站点没有找到影片。</p>}
-      <Grid cards={cards} open={setItem} showSite />
+      {retries.map(row => {
+        const state = retryState[row.cursor];
+        const last = state?.pages.at(-1);
+        const cursor = last ? last.retries?.[0]?.cursor ?? last.nextCursor : row.cursor;
+        return <div key={row.cursor} className="flow-actions">
+          <span>{row.name} · {state?.busy ? "查找中…" : state?.error || !last ? "暂时不可用" : cursor ? "已恢复" : "已完成"}</span>
+          {cursor && <button className="ghost" disabled={state?.busy} onClick={() => void retry(row.cursor, cursor)}>
+            {state?.error || !last ? "重试" : "继续查找"} {row.name}</button>}
+        </div>;
+      })}
+      {[...pages, ...loaded].flatMap(page => page.stops ?? []).map(stop =>
+        <p className="muted" key={stop.site}>{searchable.find(row => row.id === stop.site)?.name ?? stop.site} · {{
+          cursor_cycle: "翻页游标重复", no_new_items: "连续多页没有新结果", page_limit: "达到翻页上限",
+          source_changed: "站点已变更",
+        }[stop.reason]}，已停止翻页。</p>)}
+      {remote.isSuccess && !cards.length && !retries.length && !failures.size && <p className="muted">本批站点没有找到影片。</p>}
+      {cards.length > 0 && sites.length > 1 && <select aria-label="筛选已返回的结果" value={visibleSite}
+        onChange={event => setVisibleSite(event.target.value)}>
+        <option value="">全部结果（{cards.length}）</option>
+        {searchable.filter(s => cards.some(c => c.site === s.id)).map(s =>
+          <option key={s.id} value={s.id}>{s.name}（{cards.filter(c => c.site === s.id).length}）</option>)}
+      </select>}
+      <Grid cards={shown} open={setItem} showSite />
       {remote.hasNextPage && <button className="ghost" disabled={remote.isFetching}
-        onClick={() => void remote.fetchNextPage()}>{remote.isFetching ? "查找中…" : "继续查找"}</button>}
+        onClick={() => void remote.fetchNextPage({ cancelRefetch: false })}>{remote.isFetching ? "查找中…" : "继续查找"}</button>}
       {item && <StationPanel start={item} close={() => setItem(undefined)} />}
       {swipe && <TvBoxSwipe filter={{ sites, query }} onExit={() => setSwipe(false)} />}
     </section>}

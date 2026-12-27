@@ -98,6 +98,38 @@ async def test_one_source_cannot_exhaust_its_pool_or_global_slots() -> None:
     assert counter.maximum == 2 and other.maximum == 1
 
 
+async def test_same_query_shares_only_inflight_work_and_survives_one_cancel() -> None:
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[str] = []
+
+    class TrackingProvider:
+        descriptor = ProviderDescriptor(
+            id="fixture", name="fixture", query_modes=frozenset({QueryMode.CODE}), families=frozenset(),
+        )
+
+        async def search(self, hints: IdentityHints) -> list[ProviderRecord]:
+            calls.append(hints.term)
+            entered.set()
+            await release.wait()
+            return []
+
+    registry = ProviderRegistry([TrackingProvider()])
+    hints = IdentityHints(term="ABC-123", mode=QueryMode.CODE, code="ABC-123")
+    first = asyncio.create_task(registry.search(hints))
+    await entered.wait()
+    other = asyncio.create_task(registry.search(hints))
+    await asyncio.sleep(0)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    release.set()
+    assert not (await other).failures
+    assert calls == ["ABC-123"]
+    await registry.search(hints)
+    assert len(calls) == 2
+
+
 @pytest.mark.asyncio
 async def test_source_queue_wait_is_bounded_without_blaming_upstream() -> None:
     registry = ProviderRegistry([LimitedProvider("busy", CallCounter())],

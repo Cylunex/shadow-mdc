@@ -7,7 +7,18 @@ import { tvboxRequest, type TvBoxGroup, type TvBoxSite } from "./tvboxApi";
 
 type Binding = { needs_rotation?: boolean; id: string; name: string; group_id: string | null; revoked: boolean; expires_at: string | null };
 type Issued = Binding & { path: string };
-type Pack = { id: string; label: string; site_count: number; checked_at: string; sync_minutes: number; remote: boolean };
+type Pack = {
+  id: string; label: string; site_count: number; checked_at: string; sync_minutes: number; remote: boolean;
+  status?: string; warnings?: string[]; stale_count?: number; site_ids?: string[]; stale_ids?: string[];
+};
+const packStatus: Record<string, string> = {
+  complete: "清单完整", empty: "清单明确为空", partial: "部分更新", invalid: "清单无效",
+  truncated: "已达到导入上限", failed: "获取失败",
+};
+const stageLabel: Record<string, string> = {
+  catalog: "目录", categories: "分类", listing: "影片列表", detail: "详情", episodes: "分集", media: "媒体预检",
+};
+const stageState = { pending: "未检查", passed: "通过", failed: "失败" };
 type RelayRevision = { id: string; source: string; state: string };
 
 export function TvBoxManage({ sites, groups, onImport, allowHttp, section }: {
@@ -18,6 +29,14 @@ export function TvBoxManage({ sites, groups, onImport, allowHttp, section }: {
   const [showRelay, setShowRelay] = useState(false);
   const [legacy, setLegacy] = useState("");
   const [siteHistory, setSiteHistory] = useState("");
+  const [removing, setRemoving] = useState<Pack>();
+  const removePack = useMutation({
+    mutationFn: (pack: Pack) => tvboxRequest<{ withdrawn: string[]; retained_shared: string[] }>(
+      "/packs/" + pack.id + "?checked_at=" + encodeURIComponent(pack.checked_at), "DELETE",
+    ),
+    onSuccess: () => setRemoving(undefined),
+    onSettled: () => cache.invalidateQueries({ queryKey: ["tvbox"] }),
+  });
   const [siteName, setSiteName] = useState("");
   const [groupId, setGroupId] = useState("");
   const [groupName, setGroupName] = useState("");
@@ -73,12 +92,23 @@ export function TvBoxManage({ sites, groups, onImport, allowHttp, section }: {
       {sites.length === 0 && <p className="muted">导入源后可在这里管理。</p>}
       <ul className="tvbox-manage-list">{sites.map((site) => <li key={site.id}>
         <div><strong>{site.name}</strong>
-          <p className="muted">{site.enabled ? site.active_revision ? "可使用" : "待通过测试" : "已停用"}
+          <p className="muted">{site.withdrawn ? "已撤回，重新导入后可恢复"
+            : site.enabled ? site.active_revision ? "可使用" : "待通过测试" : "已停用"}
+            {site.stale && !site.withdrawn ? " · 沿用上次记录" : ""}
             {site.hidden ? " · 已隐藏" : ""}{site.pinned ? " · 已固定版本" : ""}
+            {site.searchable === false ? " · 仅可浏览" : ""}
             {site.failure ? ` · ${site.failure}` : ""}</p>
+          {!!site.stages?.length && <details>
+            <summary>最近一次检测</summary>
+            {site.stages.map(stage => <p key={stage.name} className="muted">
+              {stageLabel[stage.name] ?? stage.name} · {stageState[stage.state]}
+              {stage.attempts > 1 && ` · 检查 ${stage.attempts} 次`}
+              {stage.note && ` · ${stage.note}`}
+            </p>)}
+          </details>}
         </div>
         <div className="tvbox-actions">
-          <button type="button" className="ghost" disabled={mutate.isPending} onClick={() =>
+          <button type="button" className="ghost" disabled={mutate.isPending || site.withdrawn} onClick={() =>
             mutate.mutate({ path: `/sites/${site.id}/refresh`, method: "POST" })}>重测</button>
           <button type="button" className="ghost" disabled={mutate.isPending} onClick={() =>
             mutate.mutate({ path: `/sites/${site.id}`, method: "PATCH", data: { enabled: !site.enabled } })}>
@@ -92,7 +122,7 @@ export function TvBoxManage({ sites, groups, onImport, allowHttp, section }: {
           <button type="button" className="ghost" onClick={() => {
             setSiteHistory(siteHistory === site.id ? "" : site.id); setSiteName(site.name);
           }}>名称与修订</button>
-          <button type="button" className="ghost" disabled={mutate.isPending || !site.previous_revision} onClick={() =>
+          <button type="button" className="ghost" disabled={mutate.isPending || site.withdrawn || !site.previous_revision} onClick={() =>
             mutate.mutate({ path: `/sites/${site.id}`, method: "PATCH", data: { rollback: true } })}>回滚</button>
           <button type="button" className="ghost" disabled={mutate.isPending || site.priority >= 1000} onClick={() =>
             mutate.mutate({ path: `/sites/${site.id}`, method: "PATCH", data: { priority: site.priority + 1 } })}>提升优先级</button>
@@ -103,7 +133,7 @@ export function TvBoxManage({ sites, groups, onImport, allowHttp, section }: {
         }}>
           <label>站点名称<input value={siteName} maxLength={200} onChange={(event) => setSiteName(event.target.value)} /></label>
           <button disabled={mutate.isPending || !siteName.trim()}>保存名称</button>
-          <label>切换到历史修订<select value={site.active_revision ?? ""} disabled={mutate.isPending}
+          <label>切换到历史修订<select value={site.active_revision ?? ""} disabled={mutate.isPending || site.withdrawn}
             onChange={(event) => mutate.mutate({ path: `/sites/${site.id}`, method: "PATCH", data: { revision_id: event.target.value } })}>
             <option value="" disabled>选择修订</option>
             {revisions.data?.map((rev) => <option key={rev.id} value={rev.id}>
@@ -115,13 +145,35 @@ export function TvBoxManage({ sites, groups, onImport, allowHttp, section }: {
     </section>
     <section className="tvbox-surface">
       <h2>配置更新与迁移记录</h2>
+      {removePack.data && <p role="status">已移除配置，撤回 {removePack.data.withdrawn.length} 站，
+        其他配置仍保留 {removePack.data.retained_shared.length} 站。</p>}
+      {removePack.error && <p role="alert">{removePack.error.message}</p>}
       <ul className="tvbox-manage-list">{packs.data?.map((pack) => <li key={pack.id}>
         <div>{pack.label} · {pack.site_count} 站
+          {pack.status && packStatus[pack.status] && ` · ${packStatus[pack.status]}`}
+          {!!pack.stale_count && ` · ${pack.stale_count} 站沿用上次记录`}
+          {!!pack.site_ids?.length && <details><summary>查看成员</summary>
+            {pack.site_ids.map(id => <p key={id} className="muted">
+              {sites.find(site => site.id === id)?.name ?? "未知成员"}
+              {pack.stale_ids?.includes(id) && " · 等待上游确认"}
+            </p>)}
+          </details>}
+          {pack.warnings?.map(warning => <p key={warning} className="muted">{warning}</p>)}
           <p className="muted">{new Date(pack.checked_at).toLocaleString()}
             {pack.remote ? pack.sync_minutes > 0 ? ` · 每 ${pack.sync_minutes} 分钟更新` : " · 手动更新" : ""}</p>
         </div>
-        {pack.remote && <button type="button" className="ghost" disabled={job.isPending} onClick={() =>
+        {pack.remote && <button type="button" className="ghost" disabled={job.isPending || removePack.isPending} onClick={() =>
           job.mutate(`/packs/${pack.id}/refresh`)}>立即更新</button>}
+        {removing?.id === pack.id && removing.checked_at === pack.checked_at
+          ? <div className="tvbox-actions">
+            <span>确认移除此配置？独占站点会从目录、搜索和订阅中撤回，共享站点保留。</span>
+            <button type="button" className="ghost" disabled={removePack.isPending}
+              onClick={() => removePack.mutate(pack)}>确认移除</button>
+            <button type="button" className="ghost" disabled={removePack.isPending}
+              onClick={() => setRemoving(undefined)}>取消</button>
+          </div>
+          : <button type="button" className="ghost" disabled={removePack.isPending}
+            onClick={() => { removePack.reset(); setRemoving(pack); }}>移除配置</button>}
       </li>)}</ul>
       <details open={showRelay} onToggle={(event) => setShowRelay(event.currentTarget.open)}>
         <summary>Relay 历史修订</summary>

@@ -4,13 +4,27 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Callable
+from datetime import datetime
 from typing import TYPE_CHECKING, Annotated
 
 import httpx
 from fastapi import APIRouter, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
-from .services.tvbox import Category, Detail, ImportJob, PackView, Page, Playback, RevisionView, SiteStatus
+from .services.tvbox import (
+    Category,
+    Detail,
+    ImportJob,
+    ImportResult,
+    PackView,
+    Page,
+    Playback,
+    PlaybackPolicy,
+    RevisionView,
+    SiteStatus,
+    identity,
+)
 from .services.tvbox_http import TvBoxError
 from .services.tvbox_publish import BindingInput, BindingView, GroupInput, GroupView, IssuedBinding
 from .services.tvbox_relay import RelayRevisionView, historical_config, read_relay_upload, relay_history
@@ -44,6 +58,13 @@ class SitePatch(BaseModel):
 
 class Selection(BaseModel):
     episode_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    playlist_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    policy: PlaybackPolicy = "auto"
+
+
+class SearchRetryRequest(BaseModel):
+    token: str = Field(min_length=1, max_length=100)
+    group_id: str | None = Field(default=None, max_length=36)
 
 
 def build_tvbox_router(runtime: Callable[[Request], "Runtime"], *, management: bool) -> APIRouter:
@@ -52,7 +73,13 @@ def build_tvbox_router(runtime: Callable[[Request], "Runtime"], *, management: b
 
     @router.get("/groups")
     def groups(request: Request) -> dict[str, list[GroupView]]:
-        return {"items": runtime(request).tvbox_publishing.groups()}
+        return {"items": runtime(request).tvbox_publishing.groups(active_only=not management)}
+
+    def read_scope(request: Request) -> str:
+        return identity(
+            stream_prefix, request.headers.get("authorization", ""),
+            request.headers.get("x-catalog-owner", ""),
+        )
 
     @router.get("/sites")
     def sites(request: Request) -> dict[str, list[SiteStatus]]:
@@ -74,31 +101,60 @@ def build_tvbox_router(runtime: Callable[[Request], "Runtime"], *, management: b
         page: Annotated[int, Query(ge=1, le=500)] = 1,
     ) -> Page:
         try:
-            return await runtime(request).tvbox.page(site_id, category, q.strip(), page)
+            return await runtime(request).tvbox.page(
+                site_id, category, q.strip(), page, scope=read_scope(request),
+            )
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from exc
         except TvBoxError as exc:
             raise HTTPException(502, str(exc)) from exc
 
-    @router.get("/search")
+    def search_members(request: Request, group_id: str | None) -> set[str] | None:
+        if not group_id:
+            return None
+        groups = runtime(request).tvbox_publishing.groups()
+        group = next((group for group in groups if group.id == group_id), None)
+        if group is None:
+            raise HTTPException(404, "仓库不存在")
+        return set(group.site_ids)
+
+    @router.get("/search", response_model=Page)
     async def search(
         request: Request,
+        response: Response,
         q: Annotated[str, Query(min_length=1, max_length=200)],
         page: Annotated[int, Query(ge=1, le=500)] = 1,
         group_id: Annotated[str | None, Query(max_length=36)] = None,
-    ) -> Page:
+        progressive: bool = False,
+    ) -> Page | StreamingResponse:
+        response.headers["Cache-Control"] = "private, no-store"
         if not q.strip():
             return Page(items=[])
-        rt = runtime(request)
-        group = next((group for group in rt.tvbox_publishing.groups() if group.id == group_id), None)
-        if group_id and group is None:
-            raise HTTPException(404, "仓库不存在")
-        return await rt.tvbox.search(q.strip(), page, site_ids=set(group.site_ids) if group else None)
+        service = runtime(request).tvbox
+        site_ids = search_members(request, group_id)
+        scope = identity(read_scope(request), group_id or "")
+        if progressive:
+            return StreamingResponse(
+                service.search_updates(q.strip(), page, site_ids=site_ids, scope=scope),
+                media_type="application/x-ndjson",
+                headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"},
+            )
+        return await service.search(q.strip(), page, site_ids=site_ids, scope=scope)
+
+    @router.post("/search/retry")
+    async def retry_search(request: Request, data: SearchRetryRequest) -> Page:
+        try:
+            return await runtime(request).tvbox.retry_search(
+                data.token, site_ids=search_members(request, data.group_id),
+                scope=identity(read_scope(request), data.group_id or ""),
+            )
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
 
     @router.get("/sites/{site_id}/items/{item_id}")
     async def detail(request: Request, site_id: str, item_id: str) -> Detail:
         try:
-            return await runtime(request).tvbox.detail(site_id, item_id)
+            return await runtime(request).tvbox.detail(site_id, item_id, scope=read_scope(request))
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from exc
         except TvBoxError as exc:
@@ -124,7 +180,10 @@ def build_tvbox_router(runtime: Callable[[Request], "Runtime"], *, management: b
     ) -> Playback:
         try:
             response.headers["Cache-Control"] = "private, no-store"
-            return await runtime(request).tvbox.resolve(site_id, item_id, selection.episode_id)
+            return await runtime(request).tvbox.resolve(
+                site_id, item_id, selection.episode_id, policy=selection.policy,
+                playlist_id=selection.playlist_id,
+            )
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from exc
         except TvBoxError as exc:
@@ -137,7 +196,8 @@ def build_tvbox_router(runtime: Callable[[Request], "Runtime"], *, management: b
         response.headers["Cache-Control"] = "private, no-store"
         try:
             return await runtime(request).tvbox.watch(
-                site_id, item_id, selection.episode_id, stream_prefix=stream_prefix,
+                site_id, item_id, selection.episode_id, stream_prefix=stream_prefix, policy=selection.policy,
+                playlist_id=selection.playlist_id,
             )
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from exc
@@ -208,6 +268,15 @@ def build_tvbox_router(runtime: Callable[[Request], "Runtime"], *, management: b
         @router.get("/packs")
         def packs(request: Request) -> list[PackView]:
             return runtime(request).tvbox.packs()
+
+        @router.delete("/packs/{pack_id}")
+        async def remove_pack(request: Request, pack_id: str, checked_at: datetime) -> ImportResult:
+            try:
+                return runtime(request).tvbox.remove_pack(pack_id, checked_at)
+            except LookupError as exc:
+                raise HTTPException(404, str(exc)) from exc
+            except TvBoxError as exc:
+                raise HTTPException(409, str(exc)) from exc
 
         @router.post("/packs/{pack_id}/refresh", status_code=202)
         async def refresh_pack(request: Request, pack_id: str) -> ImportJob:

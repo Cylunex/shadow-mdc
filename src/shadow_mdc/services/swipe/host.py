@@ -23,7 +23,8 @@ from ..tvbox_proxy import connect_proxy
 PluginId = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")]
 Identifier = Annotated[str, Field(min_length=1, max_length=256)]
 Action = Literal[
-    "describe", "list", "categories", "resolve", "home", "filters", "suggest", "articles", "detail"
+    "describe", "list", "categories", "resolve", "home", "filters", "suggest", "articles",
+    "detail", "episodes",
 ]
 Filters = Annotated[
     dict[Identifier, Annotated[list[Identifier], Field(min_length=1, max_length=40)]], Field(max_length=24)
@@ -33,6 +34,7 @@ Filters = Annotated[
 class Registration(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     id: PluginId
+    source_id: PluginId | None = None
     hosts: frozenset[str] = Field(max_length=32)
     media_hosts: frozenset[str] = Field(default_factory=frozenset, max_length=64)
     read_post_urls: frozenset[str] = Field(default_factory=frozenset, max_length=24)
@@ -67,6 +69,7 @@ class Registration(BaseModel):
         return hash(
             (
                 self.id,
+                self.source_id,
                 self._proxy,
                 self.hosts,
                 self.media_hosts,
@@ -109,6 +112,16 @@ class Selection(BaseModel):
     playlistId: Identifier | None = None
 
 
+class Episode(Selection):
+    line: str | None = Field(default=None, max_length=128)
+    title: str = Field(max_length=200)
+    season: int | None = Field(default=None, ge=0)
+    episodeNumber: int | None = Field(default=None, ge=0)
+    index: int | None = Field(default=None, ge=0)
+    ambiguous_line: bool = False
+    truncated_line: bool = False
+
+
 class PageParams(BaseModel):
     cursor: str | None = Field(default=None, max_length=2048)
     query: str = Field(default="", max_length=160)
@@ -120,10 +133,21 @@ class PageParams(BaseModel):
 
 class ResolveParams(BaseModel):
     mediaId: Identifier
+    season: int | None = Field(default=None, ge=0)
     article: bool = False
     entryEpisodeId: Identifier | None
     reason: Literal["play", "preload", "refresh"]
     selection: Selection | None
+    issued: Episode | None = None
+
+
+class EpisodeParams(BaseModel):
+    mediaId: Identifier
+    playlistId: Identifier
+    cursor: str | None = Field(default=None, max_length=2048)
+    offset: int = Field(default=0, ge=0)
+    label: str | None = None
+    season: int | None = Field(default=None, ge=0)
 
 
 class Invocation(BaseModel):
@@ -132,7 +156,7 @@ class Invocation(BaseModel):
     settings: dict[str, str | int | bool | float]
     endpoint: str | None
     action: Action
-    params: PageParams | ResolveParams | None
+    params: PageParams | ResolveParams | EpisodeParams | None
     cached: dict[str, object]
 
 
@@ -354,7 +378,7 @@ def _store(module: Module, writes: list[CacheWrite]) -> None:
 async def invoke(
     module: Module,
     action: Action,
-    params: PageParams | ResolveParams | None = None,
+    params: PageParams | ResolveParams | EpisodeParams | None = None,
 ) -> object:
     config = module.config
     call = Invocation(
