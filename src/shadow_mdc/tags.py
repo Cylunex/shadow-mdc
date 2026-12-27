@@ -247,6 +247,28 @@ def _display_chips_cached(
     max_genres: int,
     max_total: int,
 ) -> tuple[str, ...]:
+    return chips_from_genres(
+        normalize_tags(tags)[:max_genres],
+        category=category,
+        family=family,
+        studio=studio,
+        label=label,
+        series=series,
+        max_total=max_total,
+    )
+
+
+def chips_from_genres(
+    genres: Sequence[str],
+    *,
+    category: str | None,
+    family: str | None,
+    studio: str | None,
+    label: str | None,
+    series: str | None,
+    max_total: int,
+) -> tuple[str, ...]:
+    """Build chips when the caller also needs the normalized genre list."""
     values: list[str] = []
     seen: set[str] = set()
 
@@ -262,7 +284,6 @@ def _display_chips_cached(
         seen.add(key)
         values.append(text)
 
-    genres = normalize_tags(tags)[:max_genres]
     for genre in genres:
         add(genre)
     add(category)

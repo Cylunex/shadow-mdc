@@ -9,7 +9,18 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, event
 
 from shadow_mdc.api import app
-from shadow_mdc.db.models import Actor, CatalogPersonCredit, Work, WorkActor
+from shadow_mdc.db.models import (
+    Actor,
+    CatalogOrganization,
+    CatalogPersonCredit,
+    CatalogSeries,
+    CatalogWorkOrganization,
+    CatalogWorkSeries,
+    Collection,
+    Work,
+    WorkActor,
+    WorkCollection,
+)
 from shadow_mdc.db.people_index_schema import init_people_index
 from shadow_mdc.services.actor_catalog import ActorProfile, ActorWorkReference
 from shadow_mdc.services.catalog_people import MergeRequest, PersonDocument, import_people, merge_people
@@ -420,3 +431,78 @@ def test_indexed_catalog_order_preserves_null_keys_and_cursor_ties(
     assert cursor is None
     if sort == "code":
         assert any("coalesce(works.primary_code, '')" in sql for sql in statements)
+
+
+def test_search_expands_only_matching_organization_and_series_relations(
+    client: TestClient, statements: list[str]
+) -> None:
+    with app.state.runtime.database.session() as session:
+        session.add_all(Work(id=k, title="Fixture " + k) for k in ["a", "b", "c", "d", "e"])
+        for k in ["parent", "child", "leaf", "unrelated", "old-series"]:
+            session.add(
+                Collection(
+                    id=k,
+                    name=k,
+                    normalized_name=k,
+                    kind="series" if k == "old-series" else "studio",
+                    aliases=["Parent%Alias"] if k == "parent" else [],
+                )
+            )
+        session.add(
+            CatalogSeries(
+                id="old-series", name="Canonical", normalized_name="canonical", aliases=["New Alias"]
+            )
+        )
+        session.flush()
+        session.add_all(
+            [
+                CatalogOrganization(id="child", parent_id="parent"),
+                CatalogOrganization(id="leaf", parent_id="child"),
+                WorkCollection(work_id="a", collection_id="leaf"),
+                CatalogWorkOrganization(work_id="b", organization_id="child", role="studio"),
+                CatalogWorkOrganization(work_id="e", organization_id="unrelated", role="studio"),
+                WorkCollection(work_id="c", collection_id="old-series"),
+                CatalogWorkSeries(series_id="old-series", work_id="d"),
+            ]
+        )
+    url = "/api/catalog/works/query"
+    for query, expected in [("parent%alias", {"a", "b"}), ("new alias", {"c", "d"}), ("parent_alias", set())]:
+        response = client.post(url, json={"q": query})
+        response.raise_for_status()
+        assert {row["id"] for row in response.json()["items"]} == expected
+    statements.clear()
+    facets = client.post("/api/catalog/facets", json={"q": "parent%alias"})
+    facets.raise_for_status()
+    assert {row["name"]: row["count"] for row in facets.json()["organizations"]} == {
+        "parent": 2,
+        "child": 2,
+        "leaf": 1,
+    }
+    assert sum("mdc_people_work_names n WHERE instr" in sql for sql in statements) == 1
+
+
+def test_artwork_revalidation_avoids_large_work_columns_and_preserves_replacements(
+    client: TestClient, statements: list[str], tmp_path: Path
+) -> None:
+    with app.state.runtime.database.session() as session:
+        session.add(Work(id="test-cover", title="Sample"))
+    directory = tmp_path / "artwork" / "test-cover"
+    directory.mkdir(parents=True)
+    path = directory / "thumb.jpg"
+    path.write_bytes(b"first")
+    url = "/api/works/test-cover/artwork/thumb"
+    statements.clear()
+    first = client.get(url)
+    assert first.content == b"first"
+    tag = first.headers["etag"]
+    cached = client.get(url, headers={"If-None-Match": f'"older", W/{tag}'})
+    assert cached.status_code == 304 and cached.content == b""
+    assert cached.headers["etag"] == tag and cached.headers["cache-control"] == "private, no-cache"
+    assert not any("works.artwork" in query or "works.plot" in query for query in statements)
+    updated = directory / "updated.jpg"
+    updated.write_bytes(b"other")
+    updated.replace(path)
+    second = client.get(url, headers={"If-None-Match": tag})
+    assert second.status_code == 200 and second.content == b"other" and second.headers["etag"] != tag
+    path.unlink()
+    assert client.get(url, headers={"If-None-Match": "*"}).status_code == 404

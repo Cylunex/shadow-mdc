@@ -299,6 +299,18 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS ix_works_code_id ON works (coalesce(primary_code, ''), id)"
             )
             connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_works_title_id ON works (title, id)")
+            # Trigram FTS cannot serve one- or two-character searches. Scan
+            # only public text, keeping plots, artwork and other large JSON off the path.
+            connection.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_works_search_text "
+                "ON works (id, title, original_title, primary_code, studio, label, series)"
+            )
+            connection.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_work_series_lookup ON catalog_work_series(series_id, work_id)"
+            )
+            connection.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_org_parent ON catalog_organizations(parent_id, id)"
+            )
             if "field_sources" not in work_columns:
                 connection.exec_driver_sql(
                     "ALTER TABLE works ADD COLUMN field_sources JSON NOT NULL DEFAULT '{}'"
@@ -353,6 +365,15 @@ class Database:
                 str(row[1]) for row in connection.exec_driver_sql("PRAGMA table_info(pan_offline_tasks)")
             }
             # Nullable ADD COLUMN is a metadata-only change in SQLite (no table rewrite).
+            if "created_at" in offline_columns:
+                connection.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_pan_offline_created ON pan_offline_tasks(created_at)"
+                )
+            if {"status", "work_id"} <= offline_columns:
+                connection.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_pan_offline_status_work "
+                    "ON pan_offline_tasks(status, work_id)"
+                )
             if "strm_path" in offline_columns:
                 # Status comes first so both availability filters and single pages use the index.
                 connection.exec_driver_sql(

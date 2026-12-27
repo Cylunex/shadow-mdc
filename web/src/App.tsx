@@ -33,35 +33,51 @@ function readActorRefFromUrl(): string | null {
   }
 }
 
+// Fetch the code chunk on navigation intent. Data reads stay with the mounted page.
+const pageModules = {
+  categories: () => import("./views/CategoriesView"),
+  inbox: () => import("./panels"),
+  tasks: () => import("./components/TaskCenter"),
+  tvbox: () => import("./views/TvBoxView"),
+  search: () => import("./views/FindView"),
+  sources: () => import("./views/SourceCenter"),
+  intake: () => import("./views/CollectionViews"),
+  settings: () => import("./views/SettingsView"),
+  rankings: () => import("./components/DiscoverPanel"),
+  subscriptions: () => import("./views/SubscriptionsView"),
+  swipe: () => import("./views/SwipeFeedView"),
+};
+const navigationModules: Partial<Record<PageView, () => Promise<unknown>>> = {
+  ...pageModules,
+  libraries: pageModules.inbox,
+  stations: pageModules.sources,
+  imports: pageModules.sources,
+  publish: pageModules.sources,
+  downloads: pageModules.intake,
+};
+function preparePage(view: PageView) {
+  void navigationModules[view]?.().catch(() => {
+    // Navigation retries if a speculative chunk load fails.
+  });
+}
+
 const CategoriesView = lazy(() =>
-  import("./views/CategoriesView").then((module) => ({ default: module.CategoriesView })),
+  pageModules.categories().then((module) => ({ default: module.CategoriesView })),
 );
-const Inbox = lazy(() => import("./panels").then((module) => ({ default: module.Inbox })));
-const Libraries = lazy(() => import("./panels").then((module) => ({ default: module.Libraries })));
-const TaskCenter = lazy(() =>
-  import("./components/TaskCenter").then((module) => ({ default: module.TaskCenter })),
-);
+const Inbox = lazy(() => pageModules.inbox().then((module) => ({ default: module.Inbox })));
+const Libraries = lazy(() => pageModules.inbox().then((module) => ({ default: module.Libraries })));
+const TaskCenter = lazy(() => pageModules.tasks().then((module) => ({ default: module.TaskCenter })));
 const WorkDetailView = lazy(() =>
   import("./views/WorkDetailView").then((module) => ({ default: module.WorkDetailView })),
 );
-const TvBoxView = lazy(() => import("./views/TvBoxView").then((module) => ({ default: module.TvBoxView })));
+const TvBoxView = lazy(() => pageModules.tvbox().then((module) => ({ default: module.TvBoxView })));
 
-const FindView = lazy(() => import("./views/FindView").then((module) => ({ default: module.FindView })));
-const PanelDialog = lazy(() =>
-  import("./views/FindView").then((module) => ({ default: module.PanelDialog })),
-);
-const SourceCenter = lazy(() =>
-  import("./views/SourceCenter").then((module) => ({ default: module.SourceCenter })),
-);
-const StationsView = lazy(() =>
-  import("./views/SourceCenter").then((module) => ({ default: module.StationsView })),
-);
-const IntakeView = lazy(() =>
-  import("./views/CollectionViews").then((module) => ({ default: module.IntakeView })),
-);
-const DownloadsView = lazy(() =>
-  import("./views/CollectionViews").then((module) => ({ default: module.DownloadsView })),
-);
+const FindView = lazy(() => pageModules.search().then((module) => ({ default: module.FindView })));
+const PanelDialog = lazy(() => pageModules.search().then((module) => ({ default: module.PanelDialog })));
+const SourceCenter = lazy(() => pageModules.sources().then((module) => ({ default: module.SourceCenter })));
+const StationsView = lazy(() => pageModules.sources().then((module) => ({ default: module.StationsView })));
+const IntakeView = lazy(() => pageModules.intake().then((module) => ({ default: module.IntakeView })));
+const DownloadsView = lazy(() => pageModules.intake().then((module) => ({ default: module.DownloadsView })));
 
 /** Deep link for a top-nav tab (`?view=actors`); detail params win over it. */
 function readViewFromUrl(): AppView | null {
@@ -143,18 +159,14 @@ function applyWorksFilterPatch(
   });
 }
 
-const SettingsView = lazy(() =>
-  import("./views/SettingsView").then((module) => ({ default: module.SettingsView })),
-);
+const SettingsView = lazy(() => pageModules.settings().then((module) => ({ default: module.SettingsView })));
 const DiscoverPanel = lazy(() =>
-  import("./components/DiscoverPanel").then((module) => ({ default: module.DiscoverPanel })),
+  pageModules.rankings().then((module) => ({ default: module.DiscoverPanel })),
 );
 const SubscriptionsView = lazy(() =>
-  import("./views/SubscriptionsView").then((module) => ({ default: module.SubscriptionsView })),
+  pageModules.subscriptions().then((module) => ({ default: module.SubscriptionsView })),
 );
-const SwipeFeedView = lazy(() =>
-  import("./views/SwipeFeedView").then((module) => ({ default: module.SwipeFeedView })),
-);
+const SwipeFeedView = lazy(() => pageModules.swipe().then((module) => ({ default: module.SwipeFeedView })));
 const CatalogFeedView = lazy(() =>
   import("./views/CatalogFeedView").then((module) => ({ default: module.CatalogFeedView })),
 );
@@ -624,6 +636,7 @@ export function App() {
   return (
     <div className={view === "swipe" ? "app-shell swipe-mode" : "app-shell"}>
       <TopNav
+        onPrepare={preparePage}
         view={view}
         onChange={navigate}
         badges={badges}

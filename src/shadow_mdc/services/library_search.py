@@ -16,7 +16,7 @@ from ..db.models import Work
 from ..normalize_code import normalize_code, to_comparison_key
 from ..normalize_code import normalize_query as normalize_query
 from ..tag_models import TagRegistry
-from ..tags import current_registry, display_chips, normalize_tags, work_matches_tags
+from ..tags import chips_from_genres, current_registry, normalize_tags, work_matches_tags
 
 _CODEISH = re.compile(r"^[A-Za-z]{1,10}[-_\s]?\d{2,7}[A-Za-z]?$", re.ASCII)
 
@@ -285,8 +285,8 @@ class LibrarySearchIndex:
     @staticmethod
     def _load(session: Session) -> dict[str, _Entry]:
         @lru_cache(maxsize=2048)
-        def genres(tags: tuple[str, ...]) -> frozenset[str]:
-            return frozenset(normalize_tags(tags))
+        def genres(tags: tuple[str, ...]) -> tuple[str, ...]:
+            return tuple(normalize_tags(tags))
 
         statement = select(
             Work.id,
@@ -307,14 +307,14 @@ class LibrarySearchIndex:
         for row in session.execute(statement.execution_options(yield_per=512)):
             tags = tuple(row.tags or ())
             # Search every credit and genre, even those beyond the preview card limits.
-            chips = display_chips(
+            labels = genres(tags)
+            chips = chips_from_genres(
+                labels,
                 category=row.category,
                 family=row.family,
                 studio=row.studio,
                 series=row.series,
                 label=row.label,
-                tags=tags,
-                max_genres=max(12, len(tags)),
                 max_total=max(16, len(tags) + 5),
             )
             entries[row.id] = _Entry(
@@ -329,7 +329,7 @@ class LibrarySearchIndex:
                 category=row.category,
                 tags=tags,
                 chips=_normalized_terms(tuple(chips) or tags),
-                genres=genres(tags),
+                genres=frozenset(labels),
                 release_order=-row.release_date.toordinal() if row.release_date else 0,
             )
         return entries

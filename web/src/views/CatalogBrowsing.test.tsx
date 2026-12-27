@@ -1060,3 +1060,43 @@ it("tracks saves on two different cards until each request finishes", async () =
   expect(container.querySelectorAll('button[title="取消想看"]')).toHaveLength(2);
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+it("shares the prefetched next page without advancing the cursor until clicked", async () => {
+  const fetch = mockTwoPages();
+  await act(async () => renderLibrary());
+  const next = button("加载下一页");
+  await act(async () => next.focus());
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(container.querySelectorAll(".work-tile")).toHaveLength(1);
+  await act(async () => next.click());
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(container.querySelectorAll(".work-tile")).toHaveLength(2);
+});
+
+it("keeps counts across a sort change and prioritizes the first covers", async () => {
+  const fetch = vi.fn(async (url: string) => {
+    if (url.endsWith("/facets")) return Response.json({});
+    if (url.endsWith("/metadata-gaps")) return Response.json([]);
+    const items = Array.from({ length: 6 }, (_, i) => ({
+      id: String(i),
+      title: "Item " + i,
+      actors: [],
+      tags: [],
+      poster: "/api/works/" + i + "/artwork/thumb",
+    }));
+    return Response.json({ items, total: 6, next_cursor: null });
+  });
+  vi.stubGlobal("fetch", fetch);
+  await act(async () => renderLibrary());
+  const covers = container.querySelectorAll(".cover-main");
+  expect(covers.item(0).getAttribute("fetchpriority")).toBe("high");
+  expect(covers.item(0).getAttribute("loading")).toBe("eager");
+  expect(covers.item(5).getAttribute("loading")).toBe("lazy");
+  await act(async () => button("分类与筛选").click());
+  await change("排序", "title");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 240));
+  });
+  expect(fetch.mock.calls.filter(([url]) => url.endsWith("/facets"))).toHaveLength(1);
+  expect(fetch.mock.calls.filter(([url]) => url.endsWith("/works/query"))).toHaveLength(2);
+});

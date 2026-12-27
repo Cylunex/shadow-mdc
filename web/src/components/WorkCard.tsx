@@ -77,7 +77,15 @@ export const WorkCard = memo(function WorkCard({
   return (
     <article className="work work-tile" onClick={() => onSelect(work.id)}>
       <div className="poster">
-        {thumb ? <CoverImage src={thumb} /> : <div className="poster-fallback" aria-hidden />}
+        {thumb ? (
+          <CoverImage
+            src={thumb}
+            loading={index < 4 ? "eager" : "lazy"}
+            fetchPriority={index < 2 ? "high" : undefined}
+          />
+        ) : (
+          <div className="poster-fallback" aria-hidden />
+        )}
         {onPlay && (
           <button
             type="button"

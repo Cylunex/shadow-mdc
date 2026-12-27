@@ -72,10 +72,19 @@ type Props = {
   status: string;
   error: boolean;
   onChange: (view: PageView) => void;
+  onPrepare?: (view: PageView) => void;
   badges?: Partial<Record<AppView, number>>;
 };
 
-export const TopNav = memo(function TopNav({ view, onChange, badges, status, error, onRefresh }: Props) {
+export const TopNav = memo(function TopNav({
+  view,
+  onChange,
+  onPrepare,
+  badges,
+  status,
+  error,
+  onRefresh,
+}: Props) {
   const page = parentPage(view);
   const section = ITEMS.find((group) => group.pages.some(([id]) => id === page))!;
   const current = section.id;
@@ -113,6 +122,8 @@ export const TopNav = memo(function TopNav({ view, onChange, badges, status, err
                 type="button"
                 aria-current={current === item.id ? "page" : undefined}
                 className={current === item.id ? "top-nav-item active" : "top-nav-item"}
+                onPointerEnter={() => onPrepare?.(item.id)}
+                onFocus={() => onPrepare?.(item.id)}
                 onClick={() => onChange(item.id)}
               >
                 <Icon name={item.icon} />
@@ -128,6 +139,8 @@ export const TopNav = memo(function TopNav({ view, onChange, badges, status, err
               <button
                 key={item.id}
                 type="button"
+                onPointerEnter={() => onPrepare?.(item.id)}
+                onFocus={() => onPrepare?.(item.id)}
                 onClick={() => onChange(item.id)}
                 aria-current={current === item.id ? "page" : undefined}
               >
@@ -160,6 +173,8 @@ export const TopNav = memo(function TopNav({ view, onChange, badges, status, err
               key={id}
               className="ghost"
               aria-current={page === id ? "page" : undefined}
+              onPointerEnter={() => onPrepare?.(id)}
+              onFocus={() => onPrepare?.(id)}
               onClick={() => onChange(id)}
             >
               {label}

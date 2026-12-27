@@ -58,12 +58,13 @@ from .catalog_management import (
     organization_relationships,
     playlist_owner,
 )
-from .catalog_series import find_series, series_relationships
+from .catalog_series import ORGANIZATION_KINDS, find_series, series_relationships
 from .classifications import DURATION_FORM_IDS, ClassificationSelection, classification_dimensions
 from .db.catalog_index import refresh_work_codes, work_codes
 from .db.models import (
     Actor,
     CatalogClassificationTerm,
+    CatalogOrganization,
     CatalogPersonCredit,
     CatalogPersonMerge,
     CatalogPersonRecord,
@@ -71,6 +72,8 @@ from .db.models import (
     CatalogPlaylist,
     CatalogPlaylistRule,
     CatalogSeries,
+    CatalogWorkOrganization,
+    CatalogWorkSeries,
     Collection,
     MediaAsset,
     MediaEmbyBinding,
@@ -580,8 +583,9 @@ def _actor_text_match(query: str) -> ColumnElement[bool]:
     # Detached credits can still exist in the original scraped cast. Only suppress
     # that specific name on that work; another credited person can share its alias.
     actor_works = text("""
-        SELECT cw.work_id FROM mdc_people_cards p JOIN mdc_people_card_works cw ON cw.person_id=p.id
-        WHERE instr(p.search,:name_query)>0
+        SELECT work_id FROM mdc_people_card_works WHERE person_id IN (
+            SELECT id FROM mdc_people_cards WHERE instr(search,:name_query)>0
+        )
         UNION ALL
         SELECT n.work_id FROM mdc_people_work_names n WHERE instr(n.name,:name_query)>0 AND NOT EXISTS (
             SELECT 1 FROM mdc_people_excluded_names x WHERE x.work_id=n.work_id AND x.name=n.name
@@ -627,33 +631,52 @@ def catalog_text_match(
     if not query:
         return actor_filter
 
-    links = organization_relationships()
-    organizations = (
-        select(links.c.work_id)
-        .join(
-            Collection,
-            Collection.id == links.c.organization_id,
-        )
+    # Start with matching names, then follow only their memberships. Expanding
+    # every credit and its ancestors on each keystroke was the dominant cost.
+    matched_orgs = (
+        select(Collection.id)
         .where(
+            Collection.kind.in_(ORGANIZATION_KINDS),
             or_(
                 Collection.name.icontains(query, autoescape=True),
                 _json_name_contains(Collection.aliases, query),
-            )
+            ),
         )
+        .cte(recursive=True)
     )
-    memberships = series_relationships()
-    series = (
-        select(memberships.c.work_id)
-        .join(
-            CatalogSeries,
-            CatalogSeries.id == memberships.c.series_id,
-        )
+    matched_orgs = matched_orgs.union(
+        select(CatalogOrganization.id)
+        .join(matched_orgs, matched_orgs.c.id == CatalogOrganization.parent_id)
+        .join(Collection, Collection.id == CatalogOrganization.id)
+        .where(Collection.kind.in_(ORGANIZATION_KINDS))
+    )
+    org_ids = select(matched_orgs.c.id)
+    organizations = union_all(
+        select(WorkCollection.work_id).where(WorkCollection.collection_id.in_(org_ids)),
+        select(CatalogWorkOrganization.work_id).where(
+            CatalogWorkOrganization.organization_id.in_(org_ids),
+            CatalogWorkOrganization.role != "series",
+        ),
+    )
+    matched_series = (
+        select(CatalogSeries.id)
         .where(
             or_(
                 CatalogSeries.name.icontains(query, autoescape=True),
                 _json_name_contains(CatalogSeries.aliases, query),
             )
         )
+        .cte()
+        .prefix_with("MATERIALIZED")
+    )
+    series_ids = select(matched_series.c.id)
+    series = union_all(
+        select(CatalogWorkSeries.work_id).where(CatalogWorkSeries.series_id.in_(series_ids)),
+        select(WorkCollection.work_id).where(
+            WorkCollection.collection_id.in_(
+                select(Collection.id).where(Collection.kind == "series", Collection.id.in_(series_ids))
+            )
+        ),
     )
     local_match = or_(
         Work.title.icontains(query, autoescape=True),
@@ -1100,9 +1123,30 @@ def build_catalog_router(
             )
         )
 
+    def page_text_match(
+        filters: CatalogFilter, request: Request, session: Session
+    ) -> ColumnElement[bool] | None:
+        q = filters.q.strip()
+        if not (q or filters.actor_name or filters.actors):
+            return None
+        condition = catalog_text_match(
+            runtime(request),
+            session,
+            q,
+            actor_name=filters.actor_name,
+            actors=filters.actors,
+            actors_all=filters.actors_all,
+        )
+        # The same search feeds the count, page and many independent facet
+        # dimensions. Keep one request-local set without SQLite variable limits.
+        ids = list(session.scalars(select(Work.id).where(condition)))
+        if not ids:
+            return false()
+        return Work.id.in_(select(func.json_each(json.dumps(ids)).table_valued("value").c.value))
+
     def query_works(filters: CatalogFilter, request: Request, session: Session) -> CatalogPage:
         started = time.perf_counter()
-        statement = filtered_statement(filters, request, session)
+        statement = filtered_statement(filters, request, session, page_text_match(filters, request, session))
         order = work_order(filters, request)
         order_column, ascending = order.column, order.ascending
         scope_fields = {"cursor", "limit"}
@@ -1445,17 +1489,7 @@ def build_catalog_router(
     @router.post("/facets")
     def facets(filters: CatalogFilter, request: Request) -> dict[str, list[Facet | TagFacet]]:
         with runtime(request).database.session() as session:
-            q = filters.q.strip()
-            text_match = None
-            if q or filters.actor_name or filters.actors:
-                text_match = catalog_text_match(
-                    runtime(request),
-                    session,
-                    q,
-                    actor_name=filters.actor_name,
-                    actors=filters.actors,
-                    actors_all=filters.actors_all,
-                )
+            text_match = page_text_match(filters, request, session)
 
             def matching(selected: CatalogFilter) -> Select[tuple[Work]]:
                 return filtered_statement(selected, request, session, text_match)
@@ -1548,6 +1582,16 @@ def build_catalog_router(
             )
             organization_facets: dict[str, list[Facet]] = {}
             for field, kind in (("labels", "label"), ("platforms", "platform")):
+                # With neither dimension selected, the organization aggregate
+                # already contains the exact counts for labels and platforms.
+                selected_organizations = filters.labels if field == "labels" else filters.platforms
+                if not selected_organizations and not filters.organizations and not filters.organization_role:
+                    organization_facets[field] = [
+                        Facet(id=k, name=n, role=kind, count=v)
+                        for k, n, role, v in organizations
+                        if role == kind
+                    ]
+                    continue
                 matching_rows = matching(filters.model_copy(update={field: []})).subquery()
                 credit_counts = session.execute(
                     select(
