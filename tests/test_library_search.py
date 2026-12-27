@@ -164,3 +164,48 @@ def test_normalized_code_prefix_outranks_an_interior_match(query: str) -> None:
     page, total = rank_work_dicts(query, rows, limit=2, offset=1)
     assert total == 3
     assert [row["id"] for row in page] == ["prefix", "contains"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "query", "reason"),
+    [
+        ("title", "\uff21\uff22\uff23", "abc", "title_exact"),
+        ("title", "山\u200b海", "山海", "title_exact"),
+        ("original_title", "北\u3000 站", "北\t站", "title_exact"),
+        ("title", "第二季\u2014\u2014上", "第二季_上", "title_exact"),
+        ("actors", ["\uff2day"], "m\ufeffay", "actor_exact"),
+        ("tags", ["\uff2eight"], "NIGHT", "tag"),
+        ("directors", ["\uff21lice"], "Alice", "director"),
+        ("plot", "雨夜\u3000 等车", "雨夜 等车", "plot"),
+        ("original_plot", "\uff34rain", "train", "plot"),
+    ],
+)
+def test_local_metadata_search_normalizes_both_sides(
+    field: str,
+    value: object,
+    query: str,
+    reason: str,
+) -> None:
+    row: dict[str, object] = {"id": "work", field: value}
+    assert rank_work_dicts(query, [row]) == ([row], 1)
+    hit = score_work_fields(
+        query,
+        work_id="work",
+        title=str(row.get("title", "")),
+        original_title=str(row.get("original_title", "")),
+        primary_code=None,
+        actors=[str(value[0])] if field == "actors" and isinstance(value, list) else [],
+        studio=None,
+        series=None,
+        tags=[str(value[0])] if field == "tags" and isinstance(value, list) else [],
+        directors=[str(value[0])] if field == "directors" and isinstance(value, list) else [],
+        plot=str(row.get("plot", "")),
+        original_plot=str(row.get("original_plot", "")),
+    )
+    assert hit and hit.reason == reason
+
+
+def test_empty_normalized_input_and_unmatched_query_terms_do_not_expand_results() -> None:
+    rows: list[dict[str, object]] = [{"id": "a", "title": "山海", "actors": ["林可"]}]
+    assert rank_work_dicts("\u200b \ufeff", rows) == ([], 0)
+    assert rank_work_dicts("林可 第二季", rows) == ([], 0)

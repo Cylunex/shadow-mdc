@@ -14,7 +14,8 @@ from shadow_mdc.matching import rank_candidates
 
 
 def test_manual_candidate_captures_scoring_inputs_and_reports_disagreement(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'replay.db'}")
@@ -30,8 +31,12 @@ def test_manual_candidate_captures_scoring_inputs_and_reports_disagreement(
             library = Library(name="Test", root_path=str(tmp_path))
             session.add(library)
             session.flush()
-            asset = MediaAsset(library_id=library.id, path=str(tmp_path / "file.mp4"), size=0,
-                               hints=hints.model_dump(mode="json"))
+            asset = MediaAsset(
+                library_id=library.id,
+                path=str(tmp_path / "file.mp4"),
+                size=0,
+                hints=hints.model_dump(mode="json"),
+            )
             session.add(asset)
             session.flush()
             asset_id = asset.id
@@ -39,7 +44,10 @@ def test_manual_candidate_captures_scoring_inputs_and_reports_disagreement(
             chosen = next(row.id for row in candidates if row.external_id == "manual")
         assert client.post(f"/api/candidates/{chosen}/accept").status_code == 200
         assert client.get("/api/matching/replay").json()["without_code"] == {
-            "samples": 1, "manual_review": 0, "automatic": 1, "disagreed": 1,
+            "samples": 1,
+            "manual_review": 0,
+            "automatic": 1,
+            "disagreed": 1,
         }
         with runtime.database.session() as session:
             feedback = session.get(MatchFeedback, asset_id)

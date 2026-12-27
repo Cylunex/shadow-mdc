@@ -55,9 +55,7 @@ _DOWNLOADS = re.compile(r"metric-value\">\s*([\d,]+)<span[^>]*>\s*downloads", re
 _LANG_LINK = re.compile(r'id="download_(?P<lang>zh-(?:CN|TW))"[^>]*?href="(?P<href>[^"]+\.srt)"')
 _NON_ALNUM = re.compile(r"[^0-9a-z]+")
 _CODE_TOKENS = re.compile(r"[a-z]+|[0-9]+")
-_UNCENSORED_CUT = re.compile(
-    r"(?i)(?<![a-z0-9])(?:uncensored|u|uc)(?![a-z0-9])|无码|無碼|去码|去碼"
-)
+_UNCENSORED_CUT = re.compile(r"(?i)(?<![a-z0-9])(?:uncensored|u|uc)(?![a-z0-9])|无码|無碼|去码|去碼")
 _LEAKED_CUT = re.compile(r"(?i)(?<![a-z0-9])leaked(?![a-z0-9])|流出")
 _EXTENDED_CUT = re.compile(r"(?i)(?<![a-z0-9])extended(?![a-z0-9])|加长版|加長版")
 _REMASTERED_CUT = re.compile(r"(?i)(?<![a-z0-9])remaster(?:ed)?(?![a-z0-9])|重制版|重製版")
@@ -90,10 +88,14 @@ def _code_in_name(name: str, code: str) -> bool:
 def _edition(name: str) -> frozenset[str]:
     normalized = unicodedata.normalize("NFKC", name)
     labels = frozenset(
-        label for label, pattern in (
-            ("uncensored", _UNCENSORED_CUT), ("leaked", _LEAKED_CUT),
-            ("extended", _EXTENDED_CUT), ("remastered", _REMASTERED_CUT),
-        ) if pattern.search(normalized)
+        label
+        for label, pattern in (
+            ("uncensored", _UNCENSORED_CUT),
+            ("leaked", _LEAKED_CUT),
+            ("extended", _EXTENDED_CUT),
+            ("remastered", _REMASTERED_CUT),
+        )
+        if pattern.search(normalized)
     )
     if any(parse_remaster_identity(match.group()) for match in _REMASTER_CODE.finditer(normalized)):
         return labels | {"remastered"}
@@ -118,8 +120,7 @@ def _timing_warning(directory: Path, stem: str, timing: SrtTiming) -> str | None
     except (OSError, ValueError):
         return None
     if runtime and (
-        timing.end_seconds > runtime + 120
-        or timing.end_seconds < runtime - max(180, runtime * 0.25)
+        timing.end_seconds > runtime + 120 or timing.end_seconds < runtime - max(180, runtime * 0.25)
     ):
         return f"subtitle ends at {timing.end_seconds:g}s, NFO runtime {runtime}s ({timing.cues} cues)"
     return None
@@ -152,7 +153,11 @@ class SubtitleFetchResult:
 
 
 def parse_search(
-    page: str, code: str, base_url: str, *, edition: frozenset[str] = frozenset(),
+    page: str,
+    code: str,
+    base_url: str,
+    *,
+    edition: frozenset[str] = frozenset(),
     part: int | None = None,
 ) -> list[SubtitleCatHit]:
     """Rows with a matching catalogue number and edition, best first."""
@@ -162,8 +167,7 @@ def parse_search(
         normalized = unicodedata.normalize("NFKC", name)
         suffix = Path(normalized).suffix
         stem = (
-            subtitle_media_stem(Path(normalized))
-            if suffix.casefold() in SUBTITLE_EXTENSIONS else normalized
+            subtitle_media_stem(Path(normalized)) if suffix.casefold() in SUBTITLE_EXTENSIONS else normalized
         )
         if not _code_in_name(stem, code) or _edition(stem) != edition:
             continue
@@ -217,8 +221,11 @@ def chinese_subtitle_state(directory: Path, stem: str) -> Literal["exists", "amb
     if media_stem_is_ambiguous(siblings, stem):
         return "ambiguous"
     for entry in siblings:
-        if (entry.suffix.casefold() in SUBTITLE_EXTENSIONS and (entry.is_symlink() or entry.is_file())
-                and subtitle_satisfies_chinese_backfill(entry, stem, siblings)):
+        if (
+            entry.suffix.casefold() in SUBTITLE_EXTENSIONS
+            and (entry.is_symlink() or entry.is_file())
+            and subtitle_satisfies_chinese_backfill(entry, stem, siblings)
+        ):
             return "exists"
     # The destination may itself be another video's exact stem (Film.zh.strm).
     if not subtitle_satisfies_chinese_backfill(directory / f"{stem}{SUBTITLE_SUFFIX}", stem, siblings):
@@ -303,7 +310,11 @@ class SubtitleCatFetcher:
         return response
 
     def lookup(
-        self, code: str, *, edition: frozenset[str] | None = None, part: int | None = None,
+        self,
+        code: str,
+        *,
+        edition: frozenset[str] | None = None,
+        part: int | None = None,
     ) -> SubtitleCatPick | None:
         """Best zh-CN (else zh-TW) subtitle for ``code``; None when not found."""
 

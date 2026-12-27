@@ -226,9 +226,14 @@ def score_browse_pages(
 
             if bucket is None:
                 bucket = _ChartBucket(
-                    key=key, provider=item.provider, external_id=item.external_id,
-                    source_url=item.source_url, code=item.code, title=item.title,
-                    state=item.state, thumb_url=item.thumb_url,
+                    key=key,
+                    provider=item.provider,
+                    external_id=item.external_id,
+                    source_url=item.source_url,
+                    code=item.code,
+                    title=item.title,
+                    state=item.state,
+                    thumb_url=item.thumb_url,
                 )
                 buckets[key] = bucket
             else:
@@ -252,9 +257,7 @@ def score_browse_pages(
             provider_index[provider_key] = key
             points = appearance_score(list_name, index, weights=table)
             bucket.appearances.append(
-                ChartAppearance(
-                    list_name=list_name, rank=index, weight=weight, points=points
-                )
+                ChartAppearance(list_name=list_name, rank=index, weight=weight, points=points)
             )
             bucket.score += points
 
@@ -395,9 +398,7 @@ async def collect_browse_pages(
                 continue
             key = browse_page_key(provider_id, list_name)
             try:
-                result = await discover.browse(
-                    repo, provider=provider_id, list_name=list_name, page=page
-                )
+                result = await discover.browse(repo, provider=provider_id, list_name=list_name, page=page)
                 if sources is not None and result.source:
                     detail = f"{provider_id}/{list_name}: {result.source}"
                     if result.note:
@@ -443,9 +444,7 @@ async def seed_daily_chart(
         if candidate.code and repo.find_work_by_code(candidate.code) is not None:
             existing_codes.add(candidate.code.strip().upper())
 
-    targets, skipped = select_seed_targets(
-        considered, limit=limit, existing_codes=existing_codes
-    )
+    targets, skipped = select_seed_targets(considered, limit=limit, existing_codes=existing_codes)
 
     seeded: list[SeededWorkSummary] = []
     failures: list[SeedFailure] = [

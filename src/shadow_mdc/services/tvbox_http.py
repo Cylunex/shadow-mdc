@@ -2,10 +2,12 @@
 
 import asyncio
 import ipaddress
+import re
 import socket
-from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Iterator
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from functools import lru_cache
 from time import monotonic
 from urllib.parse import urljoin
@@ -20,11 +22,58 @@ class TvBoxError(ValueError):
     pass
 
 
+@dataclass(slots=True)
+class MediaProbe:
+    steps: list[str] = field(default_factory=list)
+    fallback_variants: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+
+_probe: ContextVar[MediaProbe | None] = ContextVar("tvbox_media_probe", default=None)
+
+
+@contextmanager
+def trace_media() -> Iterator[MediaProbe]:
+    trace = MediaProbe()
+    token = _probe.set(trace)
+    try:
+        yield trace
+    finally:
+        _probe.reset(token)
+
+
+def _note(step: str) -> None:
+    if trace := _probe.get():
+        trace.steps.append(step)
+
+
 @dataclass(frozen=True, slots=True)
 class Download:
     url: str
     mime: str
     body: bytes
+    status: int = 200
+    total_length: int | None = None
+
+
+def partial_extent(requested: str | None, response: httpx.Response) -> tuple[int, int]:
+    """Validate a 206 against a single byte range, including suffix and open-ended reads."""
+    request = re.fullmatch(r"bytes=([0-9]{0,18})-([0-9]{0,18})", requested or "")
+    content = re.fullmatch(
+        r"bytes ([0-9]{1,18})-([0-9]{1,18})/([0-9]{1,18})",
+        response.headers.get("content-range", ""),
+        re.I,
+    )
+    if not request or not content or not (request[1] or request[2]):
+        raise TvBoxError("分段响应缺少有效字节范围")
+    start, end, total = map(int, content.groups())
+    first = int(request[1]) if request[1] else max(0, total - int(request[2]))
+    last = min(total - 1, int(request[2])) if request[1] and request[2] else total - 1
+    length = end - start + 1
+    if start != first or end != last or length <= 0:
+        raise TvBoxError("分段响应与请求范围不符")
+    if response.headers.get("content-length", str(length)) != str(length):
+        raise TvBoxError("分段响应长度与字节范围不符")
+    return length, total
 
 
 def http_url(value: str, *, allow_http: bool) -> httpx.URL:
@@ -109,7 +158,9 @@ async def open_remote(
                     async with asyncio.timeout(7):
                         ip = await _public_address(url, proxy)
                         request_headers = {
-                            "Accept-Encoding": "identity", **(headers or {}), "Host": url.netloc.decode(),
+                            "Accept-Encoding": "identity",
+                            **(headers or {}),
+                            "Host": url.netloc.decode(),
                         }
                         request = client.build_request(
                             method,
@@ -167,8 +218,11 @@ async def download(
         ):
             response.raise_for_status()
             mime = response.headers.get("content-type", "").split(";", 1)[0].lower()
+            expected = total = None
+            if response.status_code == 206:
+                expected, total = partial_extent((headers or {}).get("Range"), response)
             body = bytearray()
-            async for chunk in response.aiter_raw(chunk_size=16384):
+            async for chunk in response.aiter_raw(chunk_size=min(16384, max_bytes)):
                 if prefix_only:
                     body.extend(chunk[: max_bytes - len(body)])
                     if len(body) >= max_bytes:
@@ -177,7 +231,9 @@ async def download(
                     raise TvBoxError("上游响应超过大小限制")
                 else:
                     body.extend(chunk)
-            return Download(str(url), mime, bytes(body))
+            if expected is not None and len(body) != min(expected, max_bytes):
+                raise TvBoxError("上游分段响应截断")
+            return Download(str(url), mime, bytes(body), response.status_code, total)
     except httpx.HTTPStatusError as exc:
         raise TvBoxError(f"上游返回 HTTP {exc.response.status_code}") from exc
     except (OSError, TimeoutError, httpx.HTTPError) as exc:
@@ -185,7 +241,11 @@ async def download(
 
 
 async def playback_mime(
-    url: str, *, allow_http: bool, headers: dict[str, str], proxy: httpx.URL | None = None,
+    url: str,
+    *,
+    allow_http: bool,
+    headers: dict[str, str],
+    proxy: httpx.URL | None = None,
 ) -> str:
     response = await download(
         url,
@@ -197,51 +257,156 @@ async def playback_mime(
     )
     text = response.body.decode("utf-8-sig", errors="replace")
     if validate_m3u8_playlist_text(text) is None:
+        _note("HLS 主清单")
         try:
             async with asyncio.timeout(8):
-                await _check_hls_media(
-                    response.url, text, allow_http=allow_http, headers=headers, proxy=proxy,
-                )
+                await _HlsProbe(allow_http, headers, proxy).playlist(response.url, text)
         except TimeoutError as exc:
             raise TvBoxError("HLS 分片读取超时") from exc
         return "application/vnd.apple.mpegurl"
-    if len(response.body) > 12 and response.body[4:8] == b"ftyp":
+    body = response.body
+    first_size = int.from_bytes(body[:4])
+    if (
+        body[4:8] == b"ftyp"
+        and 16 <= first_size <= len(body) - 8
+        and body[first_size + 4 : first_size + 8] in {b"moov", b"mdat", b"free", b"wide", b"sidx", b"moof"}
+    ):
         return "video/mp4"
     raise TvBoxError("线路未返回可确认的 HLS 或 MP4")
 
 
-async def _check_hls_media(
-    url: str, text: str, *, allow_http: bool, headers: dict[str, str], proxy: httpx.URL | None,
-) -> None:
-    for _ in range(3):
-        lines = [line.strip() for line in text.splitlines()]
-        tag = ""
-        for line in lines:
-            if line.startswith(("#EXTINF:", "#EXT-X-STREAM-INF:")):
-                tag = line
-            elif tag and line and not line.startswith("#"):
-                resource = line
-                break
-        else:
-            raise TvBoxError("HLS 清单没有可读取的媒体")
-        resolved = urljoin(url, resource)
-        if tag.startswith("#EXTINF:"):
-            sample = await download(
-                resolved, allow_http=allow_http, max_bytes=1024, prefix_only=True,
-                headers=headers, proxy=proxy,
-            )
-            head = sample.body[:64].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
-            if not sample.body or head.startswith((b"<!doctype", b"<html", b"#extm3u")) or sample.mime in {
-                "text/html", "application/json",
-            }:
-                raise TvBoxError("HLS 分片未返回媒体")
-            return
-        variant = await download(
-            resolved, allow_http=allow_http, max_bytes=256 * 1024, prefix_only=True,
-            headers=headers, proxy=proxy,
+def _attributes(line: str) -> dict[str, str]:
+    return {
+        key: value.strip('"')
+        for key, value in re.findall(r'(?:^|,)([A-Z0-9-]+)=("[^"]*"|[^,]*)', line.partition(":")[2])
+    }
+
+
+@dataclass(slots=True)
+class _HlsProbe:
+    """A bounded admission check. It cannot confirm decoding or audio output."""
+
+    allow_http: bool
+    headers: dict[str, str]
+    proxy: httpx.URL | None
+    remaining: int = 16
+
+    async def fetch(self, url: str, limit: int, byte_range: str | None = None) -> Download:
+        if self.remaining <= 0:
+            raise TvBoxError("HLS 探测请求次数超限")
+        self.remaining -= 1
+        headers = self.headers.copy()
+        offset = length = 0
+        if byte_range is not None:
+            # We inspect the first segment only, so no previous byte offset is available.
+            match = re.fullmatch(r"([0-9]{1,15})@([0-9]{1,15})", byte_range)
+            if not match or not int(match[1]):
+                raise TvBoxError("HLS 字节范围无效")
+            length, offset = int(match[1]), int(match[2])
+            limit = min(limit, length)
+            headers["Range"] = f"bytes={offset}-{offset + limit - 1}"
+        result = await download(
+            url,
+            allow_http=self.allow_http,
+            max_bytes=limit,
+            prefix_only=True,
+            headers=headers,
+            proxy=self.proxy,
         )
-        text = variant.body.decode("utf-8-sig", errors="replace")
+        if byte_range is not None:
+            if result.status != 206 or result.total_length is None:
+                raise TvBoxError("上游未确认 HLS 字节范围")
+            if result.total_length < offset + length or len(result.body) != limit:
+                raise TvBoxError("HLS 字节范围越界")
+            _note("范围读取通过")
+        return result
+
+    async def media(self, base: str, path: str, byte_range: str | None) -> None:
+        sample = await self.fetch(urljoin(base, path), 1024, byte_range)
+        head = sample.body[:128].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+        if (
+            not sample.body
+            or head.startswith((b"<", b"#extm3u", b"{", b"["))
+            or sample.mime in {"text/html", "application/json", "application/xml"}
+            or all(byte in (9, 10, 13) or 32 <= byte < 127 for byte in sample.body[:128])
+        ):
+            raise TvBoxError("HLS 资源未返回媒体")
+
+    async def child(self, url: str, depth: int) -> None:
+        if depth > 2:
+            raise TvBoxError("HLS 子清单层数超过限制")
+        response = await self.fetch(url, 256 * 1024)
+        text = response.body.decode("utf-8-sig", errors="replace")
         if validate_m3u8_playlist_text(text) is not None:
             raise TvBoxError("HLS 子清单无效")
-        url = variant.url
-    raise TvBoxError("HLS 子清单层数超过限制")
+        await self.playlist(response.url, text, depth)
+
+    async def playlist(self, url: str, text: str, depth: int = 0) -> None:
+        audio: dict[str, list[dict[str, str]]] = {}
+        variants: list[tuple[str, str | None, str]] = []
+        stream: dict[str, str] | None = None
+        descriptor = ""
+        init: dict[str, str] | None = None
+        byte_range: str | None = None
+        segment = False
+        for raw in text.splitlines():
+            line = raw.strip()
+            if line.startswith("#EXT-X-MEDIA:"):
+                attrs = _attributes(line)
+                if attrs.get("TYPE") == "AUDIO" and attrs.get("GROUP-ID"):
+                    audio.setdefault(attrs["GROUP-ID"], []).append(attrs)
+            elif line.startswith("#EXT-X-STREAM-INF:"):
+                stream = _attributes(line)
+                descriptor = line
+            elif line.startswith("#EXT-X-MAP:"):
+                init = _attributes(line)
+            elif line.startswith("#EXT-X-BYTERANGE:"):
+                byte_range = line.partition(":")[2]
+            elif line.startswith("#EXTINF:"):
+                segment = True
+            elif line and not line.startswith("#"):
+                if stream is not None:
+                    variants.append((line, stream.get("AUDIO"), descriptor))
+                    stream = None
+                elif segment:
+                    if init is not None:
+                        if not init.get("URI"):
+                            raise TvBoxError("HLS 初始化段缺少地址")
+                        _note("初始化段")
+                        await self.media(url, init["URI"], init.get("BYTERANGE"))
+                    await self.media(url, line, byte_range)
+                    _note("首分片通过")
+                    return
+        failure = TvBoxError("HLS 清单没有可读取的媒体")
+        candidates = variants[:3]
+        for index, (path, group, descriptor) in enumerate(candidates):
+            try:
+                _note(f"档位 {index + 1}")
+                # Reserve part of the eight-second overall budget for later variants.
+                async with asyncio.timeout(3 if index + 1 < len(candidates) else 8):
+                    if group is not None:
+                        tracks = audio.get(group)
+                        if not tracks:
+                            raise TvBoxError("HLS 音轨组不存在")
+                        primary = next((t for t in tracks if t.get("DEFAULT") == "YES"), tracks[0])
+                        if "URI" in primary:
+                            if not primary["URI"]:
+                                raise TvBoxError("HLS 音轨地址无效")
+                            _note("外置音轨")
+                            await self.child(urljoin(url, primary["URI"]), depth + 1)
+                        else:
+                            _note("内嵌音轨")
+                    await self.child(urljoin(url, path), depth + 1)
+            except TimeoutError:
+                _note("档位超时")
+                failure = TvBoxError("HLS 档位探测超时")
+                continue
+            except TvBoxError as exc:
+                failure = exc
+                _note("档位失败")
+                continue
+            trace = _probe.get()
+            if index and trace is not None:
+                trace.fallback_variants[url] = (descriptor, path)
+            return
+        raise failure

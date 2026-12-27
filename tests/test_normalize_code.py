@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from shadow_mdc.normalize_code import normalize_code, to_comparison_key
 
-_FULLWIDTH_FC2 = (
-    "\uff26\uff23\uff12\uff0d\uff13\uff10\uff16\uff11\uff16\uff12\uff15"  # fullwidth FC2-3061625
-)
+_FULLWIDTH_FC2 = "\uff26\uff23\uff12\uff0d\uff13\uff10\uff16\uff11\uff16\uff12\uff15"  # fullwidth FC2-3061625
 
 
 def test_normalize_code_spaces_dashes_underscores() -> None:

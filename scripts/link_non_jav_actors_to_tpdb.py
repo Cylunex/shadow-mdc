@@ -40,27 +40,27 @@ from typing import Any
 
 import httpx
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
-if str(ROOT / "scripts") not in sys.path:
-    sys.path.insert(0, str(ROOT / "scripts"))
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from actor_avatars import detect_image_ext, image_filename, theporndb_token_from_env  # noqa: E402
-from enrich_non_jav_incomplete import scene_to_record  # noqa: E402
-
-from shadow_mdc.config import Settings  # noqa: E402
-from shadow_mdc.http_clients import ExternalClient  # noqa: E402
-from shadow_mdc.db.repository import Database, Repository  # noqa: E402
-from shadow_mdc.domain import ProviderRecord  # noqa: E402
-from shadow_mdc.enums import ContentFamily, MediaCategory  # noqa: E402
-from shadow_mdc.media import directory_index  # noqa: E402
-from shadow_mdc.services.non_jav_actor_catalog import (  # noqa: E402
+from scripts.actor_avatars import detect_image_ext, image_filename, theporndb_token_from_env
+from scripts.enrich_non_jav_incomplete import scene_to_record
+from shadow_mdc.config import Settings
+from shadow_mdc.db.repository import Database, Repository
+from shadow_mdc.domain import ProviderRecord
+from shadow_mdc.enums import ContentFamily, MediaCategory
+from shadow_mdc.http_clients import ExternalClient
+from shadow_mdc.media import directory_index
+from shadow_mdc.services.non_jav_actor_catalog import (
     NonJavActorCatalog,
     NonJavActorCatalogStore,
     NonJavActorProfile,
 )
-from shadow_mdc.services.studio_guard import classify_non_jav_actor_rejection  # noqa: E402
+from shadow_mdc.services.studio_guard import classify_non_jav_actor_rejection
+
+ROOT = Path(__file__).resolve().parents[1]
 
 API = "https://api.theporndb.net"
 UA = "ShadowMDC/0.1 (+https://github.com/Cylunex/shadow-mdc)"
@@ -256,7 +256,9 @@ def performer_bio(performer: dict[str, Any]) -> str | None:
             cut = text[:320].rsplit(" ", 1)[0]
             return f"{cut or text[:320]}…"
         return text
-    extras = performer.get("extras") if isinstance(performer.get("extras"), dict) else {}
+    extras = performer.get("extras")
+    if not isinstance(extras, dict):
+        return None
     parts: list[str] = []
     for key, label in (("ethnicity", "族裔"), ("birthplace", "出生地"), ("birthday", "生日")):
         value = extras.get(key)
@@ -330,6 +332,7 @@ def main() -> int:
                 works_categories.setdefault(key, Counter())[str(work.category)] += 1
 
     wanted = {_normalize(name) for name in (arguments.name or [])}
+
     def _already_linked(actor: NonJavActorProfile) -> bool:
         return "theporndb performer" in (actor.notes or "").casefold()
 
@@ -353,17 +356,20 @@ def main() -> int:
     updated_profiles: dict[str, NonJavActorProfile] = {}
     created_records: list[tuple[ProviderRecord, dict[str, Any], NonJavActorProfile]] = []
 
-    with ExternalClient(
-        timeout=settings.request_timeout_seconds,
-        follow_redirects=True,
-        proxy=settings.proxy_url,
-        headers={"User-Agent": UA, "Accept": "application/json"},
-    ) as anonymous, ExternalClient(
-        timeout=settings.request_timeout_seconds,
-        follow_redirects=True,
-        proxy=settings.proxy_url,
-        headers={"User-Agent": UA, "Accept": "application/json", "Authorization": f"Bearer {token}"},
-    ) as client:
+    with (
+        ExternalClient(
+            timeout=settings.request_timeout_seconds,
+            follow_redirects=True,
+            proxy=settings.proxy_url,
+            headers={"User-Agent": UA, "Accept": "application/json"},
+        ) as anonymous,
+        ExternalClient(
+            timeout=settings.request_timeout_seconds,
+            follow_redirects=True,
+            proxy=settings.proxy_url,
+            headers={"User-Agent": UA, "Accept": "application/json", "Authorization": f"Bearer {token}"},
+        ) as client,
+    ):
         for profile in targets:
             stats.actors_seen += 1
             performers = performer_candidates(client, profile)
@@ -471,10 +477,10 @@ def main() -> int:
     if updated_profiles and not arguments.dry_run:
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         shutil.copy2(data_dir / "non-jav-actors.json", data_dir / f"non-jav-actors.json.bak-tpdb-{stamp}")
-        actors = [updated_profiles.get(actor.name, actor) for actor in catalog.actors]
+        profiles = [updated_profiles.get(actor.name, actor) for actor in catalog.actors]
         store.save(
             NonJavActorCatalog.model_validate(
-                {"version": catalog.version, "source": catalog.source, "actors": actors}
+                {"version": catalog.version, "source": catalog.source, "actors": profiles}
             )
         )
 

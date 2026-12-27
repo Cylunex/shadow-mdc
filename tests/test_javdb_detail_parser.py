@@ -28,8 +28,7 @@ def test_detail_panel_fields_ignore_site_navbar() -> None:
     assert record.code == "DLDSS-546"
     assert record.external_id == "AqJ5AK"
     assert record.title == (
-        "市民プールそのうち出禁確定。 \u2019バグった\u2019"
-        "競泳水着の人妻が週3泳ぎにやってきますー。 叶愛"
+        "市民プールそのうち出禁確定。 \u2019バグった\u2019競泳水着の人妻が週3泳ぎにやってきますー。 叶愛"
     )
     assert record.title != record.code
     # Female performers only; the four male actors are unmarked in the panel.

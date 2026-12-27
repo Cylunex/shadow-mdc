@@ -23,8 +23,10 @@ def initialize_tag_index(connection: Connection) -> None:
         "WHERE j.type='text'"
     )
     connection.exec_driver_sql("CREATE INDEX mdc_work_tag_raw ON mdc_work_tag_values(raw, work_id)")
-    add = ("INSERT INTO mdc_work_tag_values SELECT DISTINCT new.id, value FROM json_each(new.tags) "
-           "WHERE type='text';")
+    add = (
+        "INSERT INTO mdc_work_tag_values SELECT DISTINCT new.id, value FROM json_each(new.tags) "
+        "WHERE type='text';"
+    )
     remove = "DELETE FROM mdc_work_tag_values WHERE work_id=old.id;"
     for suffix, event, body in (
         ("insert", "INSERT", "DELETE FROM mdc_work_tag_values WHERE work_id=new.id;" + add),

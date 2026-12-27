@@ -154,26 +154,47 @@ async def test_auto_offline_keeps_exhausted_magnets_terminal_and_allows_new_cand
     failed_hash = "A" * 40
     with database.session() as session:
         repo = Repository(session)
-        work = repo.upsert_provider_record(ProviderRecord(
-            provider="fixture", external_id="exhausted", code="ABC-123", title="Title",
-            family=ContentFamily.JAV,
-        ), overwrite=True)
+        work = repo.upsert_provider_record(
+            ProviderRecord(
+                provider="fixture",
+                external_id="exhausted",
+                code="ABC-123",
+                title="Title",
+                family=ContentFamily.JAV,
+            ),
+            overwrite=True,
+        )
         work_id = work.id
-        repo.save_work_magnets(work, [{
-            "uri": "magnet:?xt=urn:btih:" + failed_hash, "info_hash": failed_hash,
-            "name": "ABC-123-C", "size_bytes": 10 << 30, "has_subtitle": True,
-        }], provider="fixture")
+        repo.save_work_magnets(
+            work,
+            [
+                {
+                    "uri": "magnet:?xt=urn:btih:" + failed_hash,
+                    "info_hash": failed_hash,
+                    "name": "ABC-123-C",
+                    "size_bytes": 10 << 30,
+                    "has_subtitle": True,
+                }
+            ],
+            provider="fixture",
+        )
         state = seed_recovery(info_hash=failed_hash, magnet_id=None, url=None)
         state.exhausted = True
         task = repo.create_pan_offline_task(
-            work_id=work_id, info_hash=failed_hash, directory_id="target", recovery_json=state.to_dict(),
+            work_id=work_id,
+            info_hash=failed_hash,
+            directory_id="target",
+            recovery_json=state.to_dict(),
         )
         repo.update_pan_offline_task(task, status="failed", error="code: 10004, message: 错误的链接")
 
     for _ in range(2):
         stats = await enqueue_seeded_offline(
-            database=database, pan=pan, discover=discover,  # type: ignore[arg-type]
-            work_ids=[work_id], pace_seconds=0,
+            database=database,
+            pan=pan,
+            discover=discover,  # type: ignore[arg-type]
+            work_ids=[work_id],
+            pace_seconds=0,
         )
         assert stats.submitted == 0 and stats.hunting == 1
     submit.assert_not_awaited()
@@ -182,13 +203,24 @@ async def test_auto_offline_keeps_exhausted_magnets_terminal_and_allows_new_cand
         repo = Repository(session)
         stored_work = repo.get_work(work_id)
         assert stored_work is not None
-        repo.save_work_magnets(stored_work, [{
-            "uri": "magnet:?xt=urn:btih:" + "B" * 40, "info_hash": "B" * 40,
-            "name": "ABC-123", "size_bytes": 1 << 30,
-        }], provider="new-source")
+        repo.save_work_magnets(
+            stored_work,
+            [
+                {
+                    "uri": "magnet:?xt=urn:btih:" + "B" * 40,
+                    "info_hash": "B" * 40,
+                    "name": "ABC-123",
+                    "size_bytes": 1 << 30,
+                }
+            ],
+            provider="new-source",
+        )
     stats = await enqueue_seeded_offline(
-        database=database, pan=pan, discover=discover,  # type: ignore[arg-type]
-        work_ids=[work_id], pace_seconds=0,
+        database=database,
+        pan=pan,
+        discover=discover,  # type: ignore[arg-type]
+        work_ids=[work_id],
+        pace_seconds=0,
     )
     assert stats.submitted == 1
     assert submit.await_args is not None and submit.await_args.kwargs["info_hash_hint"] == "B" * 40

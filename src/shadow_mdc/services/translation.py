@@ -406,7 +406,10 @@ class WorkTranslator:
                 repository._session.refresh(work)
             except (ObjectDeletedError, InvalidRequestError):
                 return TranslationResult(
-                    work_id=work_id, status="skipped", source=source, field_name=field_name,
+                    work_id=work_id,
+                    status="skipped",
+                    source=source,
+                    field_name=field_name,
                     detail="work deleted during translation",
                 )
             if (
@@ -415,7 +418,10 @@ class WorkTranslator:
                 or _field_source_text(work, field_name) != source
             ):
                 return TranslationResult(
-                    work_id=work.id, status="skipped", source=source, field_name=field_name,
+                    work_id=work.id,
+                    status="skipped",
+                    source=source,
+                    field_name=field_name,
                     detail="field changed during translation",
                 )
             _apply_translation(
@@ -522,9 +528,7 @@ def _apply_translation(
         repository.apply_title_translation(work, source=source, translated=translated, provider=provider)
         return
     if field_name == "plot":
-        repository.apply_plot_translation(
-            work, source=source, translated=translated, provider=provider
-        )
+        repository.apply_plot_translation(work, source=source, translated=translated, provider=provider)
 
 
 def _google_translated_text(payload: object) -> str:

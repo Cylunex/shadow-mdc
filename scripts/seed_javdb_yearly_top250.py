@@ -19,7 +19,6 @@ Examples::
 Magnets are never auto-downloaded.
 """
 
-
 from __future__ import annotations
 
 import argparse
@@ -28,19 +27,18 @@ import os
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from shadow_mdc.config import Settings  # noqa: E402
-from shadow_mdc.db.repository import Database, Repository  # noqa: E402
-from shadow_mdc.services.javdb_yearly_top250_seed import (  # noqa: E402
+from shadow_mdc.config import Settings
+from shadow_mdc.db.repository import Database, Repository
+from shadow_mdc.services.javdb_yearly_top250_seed import (
     DEFAULT_YEAR_END,
     DEFAULT_YEAR_START,
     list_available_years,
     seed_javdb_yearly_top250,
 )
-from shadow_mdc.services.post_ingest import run_script_with_post_ingest  # noqa: E402
+from shadow_mdc.services.post_ingest import run_script_with_post_ingest
 
 
 def _parse_years(raw: str | None) -> list[int] | None:
@@ -134,7 +132,7 @@ def main() -> int:
         ] or available
     print(
         f"sqlite={sqlite_path} available_years={available} selected={years} "
-        f"proxy={settings.proxy_url!r}"
+        f"proxy_enabled={bool(settings.proxy_url)}"
     )
 
     database = Database(settings.database_url)

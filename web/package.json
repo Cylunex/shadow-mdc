@@ -7,7 +7,10 @@
     "dev": "vite",
     "test": "vitest run --environment jsdom",
     "build": "tsc -b && vite build",
-    "check": "tsc -b --pretty false"
+    "check": "pnpm run format:check && pnpm run lint && tsc -b --pretty false",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "oxlint --deny-warnings src vite.config.ts && oxlint --react-plugin -A all -D react/rules-of-hooks -D react/exhaustive-deps -D react/jsx-key -D react/purity -D react/refs src"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.105.0",
@@ -19,7 +22,9 @@
     "@types/react": "^19.1.10",
     "@types/react-dom": "^19.1.7",
     "@vitejs/plugin-react": "^5.0.0",
-    "jsdom": "^26.1.0",
+    "jsdom": "^29.1.1",
+    "oxlint": "^1.99.0",
+    "prettier": "^3.10.3",
     "typescript": "^5.9.2",
     "vite": "^7.1.0",
     "vitest": "^3.2.7"

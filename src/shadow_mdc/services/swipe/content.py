@@ -8,7 +8,8 @@ from typing import Annotated, ClassVar, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from ..playback import type_name_banned
-from .host import Identifier, Selection
+from .host import Episode as Episode
+from .host import Identifier
 
 
 class Option(BaseModel):
@@ -80,6 +81,8 @@ class Card(Metadata):
     id: str
     title: str
     ticket: str
+    season: int | None = Field(default=None, ge=0)
+    recovery: str | None = None
     cover: str | None
     duration: int | str | None = None
     views: str | None = None
@@ -107,9 +110,23 @@ class Home(BaseModel):
     nextCursor: str | None
 
 
-class Episode(Selection):
-    line: str | None = Field(default=None, max_length=128)
-    title: str = Field(max_length=200)
+class Counts(BaseModel):
+    episodeCount: int | None = Field(default=None, ge=0)
+    totalEpisodes: int | None = Field(default=None, ge=0)
+
+
+class Playlist(Counts):
+    id: Identifier
+    season: int | None = Field(default=None, ge=0)
+    label: str | None = Field(default=None, max_length=128)
+    nextCursor: str | None
+    loaded: int
+    complete: bool
+
+
+class EpisodePage(BaseModel):
+    episodes: list[Episode]
+    playlist: Playlist
 
 
 BlockType = Literal["text", "heading", "quote", "image"]
@@ -121,8 +138,9 @@ class Block(BaseModel):
     image: str | None = None
 
 
-class Detail(Card):
+class Detail(Card, Counts):
     episodes: list[Episode]
+    playlists: list[Playlist] = Field(default_factory=list)
     related: list[Card] = Field(default_factory=list)
     blocks: list[Block] = Field(default_factory=list)
     linked: Card | None = None

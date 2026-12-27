@@ -2,7 +2,13 @@ import { orderedSources } from "../lib/playbackSources";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { invalidateCatalogReturn } from "../lib/catalogFilters";
-import { appendCatalogItems, InvalidCatalogCursor, queryCatalog, type CatalogCard, type CatalogPage } from "../lib/catalogQuery";
+import {
+  appendCatalogItems,
+  InvalidCatalogCursor,
+  queryCatalog,
+  type CatalogCard,
+  type CatalogPage,
+} from "../lib/catalogQuery";
 import { InAppPlayer, type PlayerSource } from "../components/InAppPlayer";
 import type { CatalogFeedStart } from "./UnifiedCatalogView";
 
@@ -33,8 +39,15 @@ export function CatalogFeedView({ initial, onState, onClose, onOpenWork }: Props
   }
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
         return;
       }
       if (event.key === "Escape") {
@@ -53,16 +66,20 @@ export function CatalogFeedView({ initial, onState, onClose, onOpenWork }: Props
   });
   async function more() {
     if (!cursor || pageRequest.current) return;
-    setLoadingMore(true); setError("");
+    setLoadingMore(true);
+    setError("");
     const controller = new AbortController();
     pageRequest.current = controller;
     try {
       const page = await queryCatalog<CatalogPage>(
-        "works/query", { ...initial.filters, cursor }, controller.signal,
+        "works/query",
+        { ...initial.filters, cursor },
+        controller.signal,
       );
       if (controller.signal.aborted) return;
       const next = appendCatalogItems(items, page.items);
-      setItems(next); setCursor(page.next_cursor);
+      setItems(next);
+      setCursor(page.next_cursor);
       onState({ ...initial, items: next, nextCursor: page.next_cursor, index: currentIndex.current });
     } catch (e) {
       if (controller.signal.aborted) return;
@@ -77,39 +94,77 @@ export function CatalogFeedView({ initial, onState, onClose, onOpenWork }: Props
       if (!controller.signal.aborted) setLoadingMore(false);
     }
   }
-  return <section className="panel-section catalog-feed"
-    onTouchStart={e => { touchStart.current = e.touches[0]?.clientY ?? null; }}
-    onTouchEnd={e => {
-      const end = e.changedTouches[0]?.clientY;
-      if (touchStart.current !== null && end !== undefined && Math.abs(end - touchStart.current) > 70) {
+  return (
+    <section
+      className="panel-section catalog-feed"
+      onTouchStart={(e) => {
+        touchStart.current = e.touches[0]?.clientY ?? null;
+      }}
+      onTouchEnd={(e) => {
+        const end = e.changedTouches[0]?.clientY;
+        if (touchStart.current !== null && end !== undefined && Math.abs(end - touchStart.current) > 70) {
+          const target = e.target as HTMLElement;
+          if (!target.closest("button,input,select,textarea")) move(end < touchStart.current ? 1 : -1);
+        }
+        touchStart.current = null;
+      }}
+      onWheel={(e) => {
         const target = e.target as HTMLElement;
-        if (!target.closest("button,input,select,textarea")) move(end < touchStart.current ? 1 : -1);
-      }
-      touchStart.current = null;
-    }}
-    onWheel={e => {
-      const target = e.target as HTMLElement;
-      if (target.closest("button,input,select,textarea") || Math.abs(e.deltaY) < 35 ||
-        Date.now() - lastGesture.current < 700) return;
-      lastGesture.current = Date.now(); move(e.deltaY > 0 ? 1 : -1);
-    }}>
-    <header><button type="button" className="ghost" onClick={onClose}>← 返回筛选结果</button><span className="muted">{index + 1} / {items.length}</span></header>
-    {current && <>
-      <div className="catalog-feed-title-row">
-        <div>
-          <h1>{current.title}</h1>
-          <p className="muted">{[current.code, current.year ?? "年份待补", current.actors.join(" / ")].filter(Boolean).join(" · ")}</p>
-        </div>
-        <button type="button" className="secondary" onClick={() => onOpenWork(current.id)}>作品详情</button>
-      </div>
-      <FeedPlayer key={current.id} work={current} onClose={onClose} />
-    </>}
-    {error && <p role="alert">{error}</p>}
-    <footer><button type="button" className="ghost" disabled={index === 0} onClick={() => move(-1)}>上一部</button>
-      <button type="button" className="ghost" disabled={index >= items.length - 1} onClick={() => move(1)}>下一部</button>
-      {cursor && <button type="button" className="secondary" disabled={loadingMore} onClick={() => void more()}>{loadingMore ? "正在追加…" : "继续加载同一筛选"}</button>}
-    </footer>
-  </section>;
+        if (
+          e.ctrlKey ||
+          e.metaKey ||
+          e.defaultPrevented ||
+          target.closest("button,input,select,textarea") ||
+          Math.abs(e.deltaY) < 35 ||
+          Date.now() - lastGesture.current < 700
+        )
+          return;
+        lastGesture.current = Date.now();
+        move(e.deltaY > 0 ? 1 : -1);
+      }}
+    >
+      <header>
+        <button type="button" className="ghost" onClick={onClose}>
+          ← 返回筛选结果
+        </button>
+        <span className="muted">
+          {index + 1} / {items.length}
+        </span>
+      </header>
+      {current && (
+        <>
+          <div className="catalog-feed-title-row">
+            <div>
+              <h1>{current.title}</h1>
+              <p className="muted">
+                {[current.code, current.year ?? "年份待补", current.actors.join(" / ")]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            </div>
+            <button type="button" className="secondary" onClick={() => onOpenWork(current.id)}>
+              作品详情
+            </button>
+          </div>
+          <FeedPlayer key={current.id} work={current} onClose={onClose} />
+        </>
+      )}
+      {error && <p role="alert">{error}</p>}
+      <footer>
+        <button type="button" className="ghost" disabled={index === 0} onClick={() => move(-1)}>
+          上一部
+        </button>
+        <button type="button" className="ghost" disabled={index >= items.length - 1} onClick={() => move(1)}>
+          下一部
+        </button>
+        {cursor && (
+          <button type="button" className="secondary" disabled={loadingMore} onClick={() => void more()}>
+            {loadingMore ? "正在追加…" : "继续加载同一筛选"}
+          </button>
+        )}
+      </footer>
+    </section>
+  );
 }
 
 // Keep the resolved sources and playback key in the same per-work lifetime.
@@ -120,23 +175,52 @@ function FeedPlayer({ work, onClose }: { work: CatalogCard; onClose: () => void 
   const [message, setMessage] = useState("");
   useEffect(() => {
     const controller = new AbortController();
-    api.workPlayResolve(work.id, controller.signal).then(result => {
-      if (!controller.signal.aborted) setSources(orderedSources(result));
-    }).catch(e => { if (!controller.signal.aborted) setError(String(e)); });
+    api
+      .workPlayResolve(work.id, controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) setSources(orderedSources(result));
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(String(e));
+      });
     return () => controller.abort();
   }, [work.id, retry]);
-  if (error) return <p role="alert">{error} <button type="button" className="ghost"
-    onClick={() => { setError(""); setRetry(value => value + 1); }}>重试播放来源</button></p>;
+  if (error)
+    return (
+      <p role="alert">
+        {error}{" "}
+        <button
+          type="button"
+          className="ghost"
+          onClick={() => {
+            setError("");
+            setRetry((value) => value + 1);
+          }}
+        >
+          重试播放来源
+        </button>
+      </p>
+    );
   if (!sources) return <p role="status">正在读取播放来源…</p>;
   if (!sources.length) return <p className="muted">暂无已配置的播放来源，可查看作品详情。</p>;
-  return <>
-    <InAppPlayer title={work.title} playbackKey={"work:" + work.id} sources={sources}
-      onRefreshSource={async (source, signal) => {
-        const result = await api.workPlayResolve(work.id, signal);
-        return result.sources.find(item => item.source_id === source.source_id &&
-          item.version_id === source.version_id) ?? null;
-      }}
-      onClose={onClose} onReport={setMessage} />
-    {message && <p role="alert">{message}</p>}
-  </>;
+  return (
+    <>
+      <InAppPlayer
+        title={work.title}
+        playbackKey={"work:" + work.id}
+        sources={sources}
+        onRefreshSource={async (source, signal) => {
+          const result = await api.workPlayResolve(work.id, signal);
+          return (
+            result.sources.find(
+              (item) => item.source_id === source.source_id && item.version_id === source.version_id,
+            ) ?? null
+          );
+        }}
+        onClose={onClose}
+        onReport={setMessage}
+      />
+      {message && <p role="alert">{message}</p>}
+    </>
+  );
 }

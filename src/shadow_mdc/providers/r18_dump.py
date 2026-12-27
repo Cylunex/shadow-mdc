@@ -291,7 +291,10 @@ class R18ServiceProvider:
             try:
                 async with asyncio.timeout(timeout):
                     response = await self._client.request(
-                        method, path, params=params, json={"codes": codes} if codes is not None else None,
+                        method,
+                        path,
+                        params=params,
+                        json={"codes": codes} if codes is not None else None,
                         timeout=request_timeout,
                     )
             except (TimeoutError, httpx.TimeoutException):

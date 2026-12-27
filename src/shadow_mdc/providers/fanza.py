@@ -526,7 +526,6 @@ class FanzaProvider(HttpProvider):
         )
 
 
-
 def _merge_fanza_enrichment(base: ProviderRecord, detail: ProviderRecord) -> ProviderRecord:
     if (base.provider, base.external_id) != (detail.provider, detail.external_id):
         return base

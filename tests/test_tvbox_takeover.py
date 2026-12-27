@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
@@ -31,7 +32,7 @@ def mdc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]
         yield client
 
 
-def wait_for_job(client: TestClient, job: httpx.Response) -> dict[str, object]:
+def wait_for_job(client: TestClient, job: httpx2.Response) -> dict[str, object]:
     assert job.status_code == 202, job.text
     for _ in range(50):
         response = client.get("/api/tvbox/imports/" + job.json()["id"])
@@ -79,8 +80,13 @@ def test_browser_hls_and_range_are_scoped_to_a_resolved_episode(
 
     @asynccontextmanager
     async def open_stream(
-        url: str, *, allow_http: bool, headers: dict[str, str], proxy: httpx.URL | None = None,
-        method: str = "GET", timeout: float = 4,
+        url: str,
+        *,
+        allow_http: bool,
+        headers: dict[str, str],
+        proxy: httpx.URL | None = None,
+        method: str = "GET",
+        timeout: float = 4,
         allowed_hosts: frozenset[str] | None = None,
     ) -> AsyncIterator[tuple[httpx.URL, httpx.Response]]:
         assert headers.get("Referer") == "https://example.com/"
@@ -142,8 +148,15 @@ def test_browser_hls_and_range_are_scoped_to_a_resolved_episode(
     assert mdc.get(root + "/made-up").status_code == 404
     app.state.runtime.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_MOBILE_TOKEN"))
     auth = {"Authorization": "Bearer REPLACE_MOBILE_TOKEN"}
-    mobile = mdc.post(item.replace("/api/tvbox", "/api/media/v1/tvbox") + "/watch",
-                      headers=auth, json={"episode_id": episode}).raise_for_status().json()["url"]
+    mobile = (
+        mdc.post(
+            item.replace("/api/tvbox", "/api/media/v1/tvbox") + "/watch",
+            headers=auth,
+            json={"episode_id": episode},
+        )
+        .raise_for_status()
+        .json()["url"]
+    )
     assert mdc.get(mobile).status_code == 401
     assert "#EXT-X-STREAM-INF" in mdc.get(mobile, headers=auth).raise_for_status().text
     assert mdc.get(mobile.replace("/api/media/v1/tvbox", "/api/tvbox")).status_code == 404
@@ -170,7 +183,8 @@ def test_relay_archive_restores_type_zero_group_and_revocable_binding(
     async def fetch(url: str, **options: object) -> Download:
         query = parse_qs(urlsplit(url).query)
         if url.endswith("/file"):
-            return Download(url, "video/mp4", b"\0\0\0\x20ftypisom\0\0\0\0")
+            media = b"\0\0\0\x18ftypisom" + bytes(12) + b"\0\0\0\x10mdat" + bytes(8)
+            return Download(url, "video/mp4", media)
         assert query.get("ac") in (None, ["videolist"])
         return Download(url, "application/xml", XML)
 

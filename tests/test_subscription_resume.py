@@ -106,7 +106,8 @@ class _FakePan:
 
 
 async def test_watch_loads_only_subscribed_credits_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     database = _database(tmp_path)
     store = LibraryPrefsStore(tmp_path / "prefs.json")
@@ -126,7 +127,10 @@ async def test_watch_loads_only_subscribed_credits_once(
     pan.config_store.load.return_value.subscription_auto_offline = True
     pan.status.return_value = {"connected": False}
     service = SubscriptionWatchService(
-        database=database, pan=pan, discover=Mock(), library_prefs_store=store,
+        database=database,
+        pan=pan,
+        discover=Mock(),
+        library_prefs_store=store,
         state_store=SubscriptionWatchStateStore(tmp_path / "state.json"),
     )
     processed: list[str] = []
@@ -145,9 +149,14 @@ async def test_watch_loads_only_subscribed_credits_once(
     try:
         await service.run_once()
         initial = len(queries)
-        store.upsert_subscription(ActorSubscription(
-            actor_key=artist.id, actor_name="Previous Name", start_date=date(2026, 9, 30), max_cast=1,
-        ))
+        store.upsert_subscription(
+            ActorSubscription(
+                actor_key=artist.id,
+                actor_name="Previous Name",
+                start_date=date(2026, 9, 30),
+                max_cast=1,
+            )
+        )
         await service.run_once()
     finally:
         event.remove(database.engine, "before_cursor_execute", capture)

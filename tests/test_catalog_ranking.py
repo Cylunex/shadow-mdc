@@ -23,11 +23,13 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'catalog.db'}")
     with TestClient(app) as client:
         with app.state.runtime.database.session() as session:
-            session.add_all([
-                Work(id="a", title="First", primary_code="AAA-001"),
-                Work(id="b", title="Second", primary_code="BBB-002"),
-                Work(id="c", title="Third", primary_code="FC2\u2014PPV\u2014123456"),
-            ])
+            session.add_all(
+                [
+                    Work(id="a", title="First", primary_code="AAA-001"),
+                    Work(id="b", title="Second", primary_code="BBB-002"),
+                    Work(id="c", title="Third", primary_code="FC2\u2014PPV\u2014123456"),
+                ]
+            )
         yield client
 
 
@@ -58,16 +60,21 @@ def test_ranked_cursor_rejects_reordered_honors(client: TestClient, monkeypatch:
 
 
 def test_fc2_dash_variants_share_rank_and_badge_snapshot(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    honors = build_honors_map([
-        SearchVideo(videoId=1, title="Third", code="FC2\u2014PPV\u2014123456", rank=1),
-        SearchVideo(videoId=2, title="First", code="AAA-001", rank=2),
-    ])
+    honors = build_honors_map(
+        [
+            SearchVideo(videoId=1, title="Third", code="FC2\u2014PPV\u2014123456", rank=1),
+            SearchVideo(videoId=2, title="First", code="AAA-001", rank=2),
+        ]
+    )
     assert set(honors) == {"FC2123456", "AAA001"}
     snapshots = iter([honors, {}])
     monkeypatch.setattr(JavRankingIndexCache, "read_honors_map", lambda self: next(snapshots))
     page = client.post("/api/catalog/works/query", json={"sort": "ranked"}).json()
     assert [(card["id"], card["javranking_rank"]) for card in page["items"]] == [
-        ("c", 1), ("a", 2), ("b", None),
+        ("c", 1),
+        ("a", 2),
+        ("b", None),
     ]

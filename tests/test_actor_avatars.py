@@ -1,8 +1,11 @@
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from actor_avatars import initials_for, is_solid_placeholder, notes_indicate_placeholder
+from scripts.actor_avatars import (
+    collapse_name,
+    initials_for,
+    is_solid_placeholder,
+    notes_indicate_placeholder,
+)
 
 
 def test_initials_and_placeholder_notes() -> None:
@@ -35,7 +38,6 @@ def test_is_solid_placeholder_for_tiny_file(tmp_path: Path) -> None:
 
 
 def test_collapse_name_pinyin_spacing() -> None:
-    from actor_avatars import collapse_name
 
     assert collapse_name("Xia Qing Zi") == collapse_name("Xia Qingzi")
     assert collapse_name("Su Chang") == "suchang"

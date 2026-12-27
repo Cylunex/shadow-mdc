@@ -137,8 +137,7 @@ class Organizer:
         targets = Counter(operation.destination.casefold() for operation in operations)
         operations = [
             operation.model_copy(update={"conflict": True})
-            if operation.detail in {"media", "subtitle"}
-            and targets[operation.destination.casefold()] > 1
+            if operation.detail in {"media", "subtitle"} and targets[operation.destination.casefold()] > 1
             else operation
             for operation in operations
         ]
@@ -515,7 +514,10 @@ def _target_root(value: str | None) -> Path:
 
 
 def _artwork_operations(
-    work: Work, destination_dir: Path, prefix: str, existing_artwork: dict[str, Path],
+    work: Work,
+    destination_dir: Path,
+    prefix: str,
+    existing_artwork: dict[str, Path],
 ) -> list[FileOperation]:
     operations: list[FileOperation] = []
     sources: dict[str, Path] = {}

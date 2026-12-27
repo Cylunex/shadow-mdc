@@ -74,10 +74,15 @@ def test_cleanup_generated_keeps_custom_files(tmp_path: Path) -> None:
     (folder / "SSIS-001.strm").write_text("x\n", encoding="utf-8")
     (folder / "bonus.strm").write_text("keep\n", encoding="utf-8")
     (folder / "notes.txt").write_text("keep\n", encoding="utf-8")
-    write_sidecar(folder, "SSIS-001", [], work_id=None, managed={
-        name: hashlib.sha256((folder / name).read_bytes()).hexdigest()
-        for name in ('SSIS-001.strm',)
-    })
+    write_sidecar(
+        folder,
+        "SSIS-001",
+        [],
+        work_id=None,
+        managed={
+            name: hashlib.sha256((folder / name).read_bytes()).hexdigest() for name in ("SSIS-001.strm",)
+        },
+    )
     deleted = cleanup_generated_export_files(folder, "SSIS-001")
     assert {path.name for path in deleted} >= {"SSIS-001.strm", ".shadow-strm.json"}
     assert sorted(path.name for path in folder.iterdir()) == ["bonus.strm", "notes.txt"]

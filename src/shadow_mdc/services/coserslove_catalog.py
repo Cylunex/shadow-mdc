@@ -21,9 +21,8 @@ BROWSER_UA = (
 )
 
 # [Sayo Momo] 绝区零 - 蕾米埃尔·丹[22P - 992MB]
-_ALBUM_ALT_RE = re.compile(
-    r"^\[([^\]]+)\]\s*(.+?)(?:\[(\d+)\s*P\s*[-]\s*([^\]]+)\])?\s*$"
-)
+_ALBUM_ALT_RE = re.compile(r"^\[([^\]]+)\]\s*(.+?)(?:\[(\d+)\s*P\s*[-]\s*([^\]]+)\])?\s*$")
+
 
 class CosersloveAlbumCard(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -106,7 +105,7 @@ def parse_home_html(html: str, *, base_url: str = DEFAULT_BASE_URL) -> Coserslov
         seen_cosers.add(coser_id)
         avatar = None
         av = re.search(
-            rf'https://img\.coserslove\.com/avatars/{re.escape(coser_id)}\.[a-z0-9]+',
+            rf"https://img\.coserslove\.com/avatars/{re.escape(coser_id)}\.[a-z0-9]+",
             match.group(0),
             re.IGNORECASE,
         )

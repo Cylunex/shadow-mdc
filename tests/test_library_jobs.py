@@ -39,7 +39,8 @@ def _wait_task(client: TestClient, task_id: str) -> dict[str, object]:
 
 
 def test_queue_deduplicates_and_cancel_has_a_terminal_state(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _env(tmp_path, monkeypatch)
     root = tmp_path / "library"
@@ -50,7 +51,12 @@ def test_queue_deduplicates_and_cancel_has_a_terminal_state(
     original = Scanner._scan_asset
 
     def pause(
-        self: Scanner, library: Library, base: Path, path: Path, *, sidecars: SidecarDirectory,
+        self: Scanner,
+        library: Library,
+        base: Path,
+        path: Path,
+        *,
+        sidecars: SidecarDirectory,
         diagnostics: list[str] | None = None,
     ) -> tuple[bool, bool, tuple[str, ...]]:
         started.set()
@@ -91,7 +97,8 @@ def test_queue_deduplicates_and_cancel_has_a_terminal_state(
 
 
 def test_startup_recovers_scan_without_reprocessing_a_committed_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = Database(_env(tmp_path, monkeypatch))
     db.initialize()
@@ -111,8 +118,11 @@ def test_startup_recovers_scan_without_reprocessing_a_committed_file(
         Scanner(repo).scan(library)
         state = LibraryJobState(library_id=library.id, operation="scan", scan=ScanRequest())
         repo.save_checkpoint(
-            CHECKPOINT_PREFIX + task_id, kind="scan", status="running",
-            cursor=state.model_dump(mode="json"), task_id=task_id,
+            CHECKPOINT_PREFIX + task_id,
+            kind="scan",
+            status="running",
+            cursor=state.model_dump(mode="json"),
+            task_id=task_id,
         )
         repo.save_library_scan_item(task_id, hashlib.sha256(str(done).encode()).hexdigest(), ())
     with TestClient(app) as client:
@@ -126,7 +136,8 @@ def test_startup_recovers_scan_without_reprocessing_a_committed_file(
 
 
 def test_identify_retries_only_failed_assets_and_schedule_is_opt_in(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _env(tmp_path, monkeypatch)
     root = tmp_path / "library"
@@ -162,7 +173,8 @@ def test_identify_retries_only_failed_assets_and_schedule_is_opt_in(
 
 
 def test_identify_does_not_share_same_title_results_across_different_cast(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _env(tmp_path, monkeypatch)
     root = tmp_path / "library"
@@ -195,7 +207,8 @@ def test_identify_does_not_share_same_title_results_across_different_cast(
 
 
 def test_retry_processes_only_the_failed_nfo_and_finishes_progress(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _env(tmp_path, monkeypatch)
     folder = tmp_path / "library"

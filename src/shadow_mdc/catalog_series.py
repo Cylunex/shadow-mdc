@@ -148,10 +148,14 @@ def _replace_memberships(session: Session, work_id: str, series_ids: set[str], *
 
 def work_series_names(session: Session, work_id: str) -> tuple[str, ...]:
     links = series_relationships()
-    return tuple(session.scalars(
-        select(CatalogSeries.name).join(links, links.c.series_id == CatalogSeries.id)
-        .where(links.c.work_id == work_id).order_by(CatalogSeries.normalized_name, CatalogSeries.id)
-    ))
+    return tuple(
+        session.scalars(
+            select(CatalogSeries.name)
+            .join(links, links.c.series_id == CatalogSeries.id)
+            .where(links.c.work_id == work_id)
+            .order_by(CatalogSeries.normalized_name, CatalogSeries.id)
+        )
+    )
 
 
 def migrate_series(engine: Engine) -> None:

@@ -22,13 +22,12 @@ from pathlib import Path
 
 import httpx
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from shadow_mdc.config import Settings
-from shadow_mdc.http_clients import ExternalAsyncClient  # noqa: E402
 from shadow_mdc.db.repository import Database, Repository
+from shadow_mdc.http_clients import ExternalAsyncClient
 from shadow_mdc.providers.base import ProviderRegistry
 from shadow_mdc.providers.fanza import FanzaProvider
 from shadow_mdc.providers.javdb import JavDBProvider
@@ -138,7 +137,13 @@ async def _run(arguments: argparse.Namespace) -> int:
     )
     try:
         if arguments.dry_run:
-            print(json.dumps({"day": day.isoformat(), "work_ids": work_ids, "dry_run": True}, ensure_ascii=False, indent=2))
+            print(
+                json.dumps(
+                    {"day": day.isoformat(), "work_ids": work_ids, "dry_run": True},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
             return 0
         stats = await enqueue_seeded_offline(
             database=database,
@@ -163,13 +168,23 @@ def main() -> None:
     parser.add_argument("--database-url", default=None)
     parser.add_argument("--day", default=None, help="YYYY-MM-DD (default today)")
     parser.add_argument("--today", action="store_true", help="today's run logs + day tags")
-    parser.add_argument("--created-today", action="store_true", help="works whose created_at is --day (local tz)")
-    parser.add_argument("--bundle", type=Path, action="append", default=[], help="catalog bundle dir; offline its works by code")
+    parser.add_argument(
+        "--created-today", action="store_true", help="works whose created_at is --day (local tz)"
+    )
+    parser.add_argument(
+        "--bundle",
+        type=Path,
+        action="append",
+        default=[],
+        help="catalog bundle dir; offline its works by code",
+    )
     parser.add_argument("--from-run-logs", action="store_true")
     parser.add_argument("--from-day-tags", action="store_true")
     parser.add_argument("--chart-only", action="store_true")
     parser.add_argument("--hot-only", action="store_true")
-    parser.add_argument("--include-existing", action="store_true", help="also re-check non-created run-log rows")
+    parser.add_argument(
+        "--include-existing", action="store_true", help="also re-check non-created run-log rows"
+    )
     parser.add_argument("--work-id", action="append", default=[])
     parser.add_argument("--code", action="append", default=[])
     parser.add_argument("--pace", type=float, default=2.0)
@@ -184,7 +199,9 @@ def main() -> None:
         or arguments.bundle
         or arguments.created_today
     ):
-        raise SystemExit("pass --today and/or --bundle/--work-id/--code/--created-today/--from-run-logs/--from-day-tags")
+        raise SystemExit(
+            "pass --today and/or --bundle/--work-id/--code/--created-today/--from-run-logs/--from-day-tags"
+        )
     raise SystemExit(asyncio.run(_run(arguments)))
 
 

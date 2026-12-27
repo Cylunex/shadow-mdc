@@ -5,7 +5,11 @@
 export async function copyToClipboard(value: string): Promise<boolean> {
   if (!value) return false;
   try {
-    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === "function"
+    ) {
       await navigator.clipboard.writeText(value);
       return true;
     }

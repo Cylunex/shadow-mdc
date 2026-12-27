@@ -108,7 +108,10 @@ def _uncertain(result: JsonValue, name: str) -> bool:
         if status is None:
             status = error.get("status")
     if status is not None and (
-        not isinstance(status, int) or status < 200 or status == 408 or status >= 500
+        not isinstance(status, int)
+        or status < 200
+        or status == 408
+        or status >= 500
         or (status >= 300 and result["ok"])
     ):
         return True
@@ -116,7 +119,8 @@ def _uncertain(result: JsonValue, name: str) -> bool:
 
 
 def check_batch(
-    manifest_path: Path, receipt_path: Path,
+    manifest_path: Path,
+    receipt_path: Path,
     call: Callable[[str, dict[str, JsonValue]], JsonValue],
 ) -> dict[str, JsonValue]:
     """Read original evidence for unknown items without replaying operations."""
@@ -151,10 +155,19 @@ def check_batch(
             lookup, target = "intake.job", {"job_id": job_id}
         elif isinstance(task_id, str) and task_id:
             lookup, target = "tasks.get", {"task_id": task_id}
-        elif isinstance(work_id, str) and work_id and operation.name in {
-            "works.want", "works.tags", "works.update", "works.fill",
-            "classifications.fill", "classifications.assign",
-        }:
+        elif (
+            isinstance(work_id, str)
+            and work_id
+            and operation.name
+            in {
+                "works.want",
+                "works.tags",
+                "works.update",
+                "works.fill",
+                "classifications.fill",
+                "classifications.assign",
+            }
+        ):
             lookup = (
                 "classifications.work" if operation.name.startswith("classifications.") else "works.detail"
             )
@@ -166,8 +179,10 @@ def check_batch(
         else:
             lookup, target = "", {}
         row: dict[str, JsonValue] = {
-            "index": index, "request_ref": f"{digest}:{index}",
-            "capability": operation.name, "state": "unknown",
+            "index": index,
+            "request_ref": f"{digest}:{index}",
+            "capability": operation.name,
+            "state": "unknown",
         }
         if lookup:
             result = call(lookup, target)
@@ -176,8 +191,18 @@ def check_batch(
                 value = value[0]
             if isinstance(value, dict):
                 public_fields: tuple[str, ...] = (
-                    "id", "job_id", "code", "status", "state", "stage",
-                    "work_id", "in_catalog", "in_library", "subtitle", "info_hash", "exported",
+                    "id",
+                    "job_id",
+                    "code",
+                    "status",
+                    "state",
+                    "stage",
+                    "work_id",
+                    "in_catalog",
+                    "in_library",
+                    "subtitle",
+                    "info_hash",
+                    "exported",
                 )
                 if lookup == "classifications.work":
                     public_fields += ("contents", "types", "forms", "languages", "regions", "release_year")
@@ -188,14 +213,17 @@ def check_batch(
                 if isinstance(jobs, list):
                     evidence["jobs"] = [
                         {key: candidate[key] for key in public_fields if key in candidate}
-                        for candidate in jobs[:8] if isinstance(candidate, dict)
+                        for candidate in jobs[:8]
+                        if isinstance(candidate, dict)
                     ]
                 row["evidence"] = evidence
             row["lookup"] = lookup
             row["target"] = target
         rows.append(row)
     return {
-        "ok": not rows, "unknown": rows, "total": len(receipt.items),
+        "ok": not rows,
+        "unknown": rows,
+        "total": len(receipt.items),
         "states": dict(Counter(item.state for item in receipt.items)),
     }
 
@@ -301,8 +329,12 @@ def prepare_batch(
                     canonical = catalog_code_key(code)
                     identity = "code:" + (canonical or normalize_code(code))
                     args: dict[str, JsonValue] = {**arguments, "code": canonical or code.strip()}
-                elif (isinstance(external_id, str) and external_id.strip()
-                      and isinstance(provider, str) and provider.strip()):
+                elif (
+                    isinstance(external_id, str)
+                    and external_id.strip()
+                    and isinstance(provider, str)
+                    and provider.strip()
+                ):
                     identity = "provider:" + provider + ":" + external_id
                     args = {**arguments, "external_ids": {provider: external_id}}
                 else:

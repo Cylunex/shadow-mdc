@@ -10,7 +10,7 @@ from shadow_mdc.config import Settings
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.services.non_jav_actor_catalog import NonJavActorCatalogStore
 from shadow_mdc.services.non_jav_work_seed import seed_non_jav_works
-from shadow_mdc.services.post_ingest import run_script_with_post_ingest  # noqa: E402
+from shadow_mdc.services.post_ingest import run_script_with_post_ingest
 
 
 def main() -> None:

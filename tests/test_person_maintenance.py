@@ -30,7 +30,9 @@ from shadow_mdc.services.gfriends_fill import GfriendsFillStats
 
 def test_source_placeholders_do_not_become_actor_identities() -> None:
     record = ProviderRecord(
-        provider="fixture", external_id="movie", title="Movie",
+        provider="fixture",
+        external_id="movie",
+        title="Movie",
         actors=("Named actor", "(YOKO)", "他", "\uff08その他\uff09", "unknown", "Uncredited", "---", " "),
     )
     assert record.actors == ("Named actor", "(YOKO)")
@@ -42,22 +44,49 @@ def test_merge_preserves_edited_source_details_and_undo(tmp_path: Path) -> None:
     with database.session() as session:
         session.add_all([Work(id="a", title="A"), Work(id="b", title="B")])
         session.flush()
-        import_people(session, [
-            PersonDocument(id="one", ref="jav:one", name="Original", aliases=["Old alias"], work_ids=["a"]),
-            PersonDocument(id="two", ref="jav:two", name="Source", work_ids=["b"]),
-        ])
-        edit_person(session, "one", PersonEdit(
-            name="Preferred", aliases=["Manual alias"], notes="Target note", groups=["Target"], revision=1,
-        ))
-        edit_person(session, "two", PersonEdit(
-            name="Source edited", aliases=["Source alias"], biography="Source biography",
-            image_url="https://example.com/portrait.jpg", notes="Source note",
-            match_names=["Hint"], revision=1,
-        ))
+        import_people(
+            session,
+            [
+                PersonDocument(
+                    id="one", ref="jav:one", name="Original", aliases=["Old alias"], work_ids=["a"]
+                ),
+                PersonDocument(id="two", ref="jav:two", name="Source", work_ids=["b"]),
+            ],
+        )
+        edit_person(
+            session,
+            "one",
+            PersonEdit(
+                name="Preferred",
+                aliases=["Manual alias"],
+                notes="Target note",
+                groups=["Target"],
+                revision=1,
+            ),
+        )
+        edit_person(
+            session,
+            "two",
+            PersonEdit(
+                name="Source edited",
+                aliases=["Source alias"],
+                biography="Source biography",
+                image_url="https://example.com/portrait.jpg",
+                notes="Source note",
+                match_names=["Hint"],
+                revision=1,
+            ),
+        )
         before = person(session, "one", private=True)
-        merged = merge_people(session, MergeRequest(
-            target_id="one", source_id="two", target_revision=2, source_revision=2,
-        ))
+        merged = merge_people(
+            session,
+            MergeRequest(
+                target_id="one",
+                source_id="two",
+                target_revision=2,
+                source_revision=2,
+            ),
+        )
         current = person(session, "two", private=True)
         assert current.id == "one" and current.name == "Preferred"
         assert set(current.aliases) >= {"Original", "Manual alias", "Source", "Source edited", "Source alias"}
@@ -89,30 +118,60 @@ def test_skill_merge_partial_update_and_image_echo(tmp_path: Path, monkeypatch: 
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'skill.db'}")
     monkeypatch.setenv("SHADOW_MDC_MCP_TOKEN", "REPLACE_TEST")
     with TestClient(app) as client:
-        first = client.post("/api/catalog/people", json={
-            "name": "One", "biography": "Keep", "notes": "Keep notes", "revision": 1,
-            "image_url": "https://example.com/a.jpg",
-        }).json()
+        first = client.post(
+            "/api/catalog/people",
+            json={
+                "name": "One",
+                "biography": "Keep",
+                "notes": "Keep notes",
+                "revision": 1,
+                "image_url": "https://example.com/a.jpg",
+            },
+        ).json()
         second = client.post("/api/catalog/people", json={"name": "Two", "revision": 1}).json()
         first = client.get("/api/catalog/people/" + first["id"]).json()
         client.headers.update({"Authorization": "Bearer REPLACE_TEST", "X-Catalog-Owner": "test-owner"})
-        response = client.post("/api/skill/v1/call", json={"name": "actors.update", "arguments": {
-            "person_id": first["id"], "name": "Renamed", "revision": 1, "image_url": first["image_url"],
-        }})
+        response = client.post(
+            "/api/skill/v1/call",
+            json={
+                "name": "actors.update",
+                "arguments": {
+                    "person_id": first["id"],
+                    "name": "Renamed",
+                    "revision": 1,
+                    "image_url": first["image_url"],
+                },
+            },
+        )
         assert response.json()["ok"], response.text
         assert response.json()["result"]["biography"] == "Keep"
         assert response.json()["result"]["notes"] == "Keep notes"
         with app.state.runtime.database.session() as session:
             assert person(session, first["id"], private=True).image_url == "https://example.com/a.jpg"
-        merged = client.post("/api/skill/v1/call", json={"name": "actors.merge", "arguments": {
-            "target_id": first["id"], "source_id": second["id"], "target_revision": 2, "source_revision": 1,
-        }}).json()
+        merged = client.post(
+            "/api/skill/v1/call",
+            json={
+                "name": "actors.merge",
+                "arguments": {
+                    "target_id": first["id"],
+                    "source_id": second["id"],
+                    "target_revision": 2,
+                    "source_revision": 1,
+                },
+            },
+        ).json()
         assert merged["ok"]
         history = client.post("/api/skill/v1/call", json={"name": "actors.merges"}).json()
         assert history["ok"] and len(history["result"]) == 1
-        undo = client.post("/api/skill/v1/call", json={"name": "actors.merge.undo", "arguments": {
-            "merge_id": merged["result"]["merge_id"],
-        }}).json()
+        undo = client.post(
+            "/api/skill/v1/call",
+            json={
+                "name": "actors.merge.undo",
+                "arguments": {
+                    "merge_id": merged["result"]["merge_id"],
+                },
+            },
+        ).json()
         assert undo["ok"]
 
 
@@ -130,16 +189,21 @@ def test_credit_case_fallback_uses_unique_identity(tmp_path: Path, monkeypatch: 
             session.add(CatalogPersonCredit(person_id=actor.id, work_id=work.id, role="actor"))
             session.flush()
             assert catalog_credit_names(runtime, session, [work])[work.id] == ["Rara"]
-            import_people(session, [
-                PersonDocument(id="two", ref="person:two", name="Rara", work_ids=[work.id]),
-            ])
+            import_people(
+                session,
+                [
+                    PersonDocument(id="two", ref="person:two", name="Rara", work_ids=[work.id]),
+                ],
+            )
             # A second linked person with the same name remains a distinct credit.
             assert catalog_credit_names(runtime, session, [work])[work.id].count("Rara") == 2
 
 
 @pytest.mark.parametrize("cleared", [False, True])
 def test_portrait_result_counts_visible_merged_profiles(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleared: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cleared: bool,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'portraits.db'}")
@@ -163,23 +227,38 @@ def test_portrait_result_counts_visible_merged_profiles(
     with TestClient(app) as client:
         runtime = app.state.runtime
         with runtime.database.session() as session:
-            session.add_all([
-                Actor(id="one", name="Source A", normalized_name="source a"),
-                Actor(id="two", name="Source B", normalized_name="source b"),
-            ])
+            session.add_all(
+                [
+                    Actor(id="one", name="Source A", normalized_name="source a"),
+                    Actor(id="two", name="Source B", normalized_name="source b"),
+                ]
+            )
             session.flush()
             read_catalog_people(runtime, session, private=True)
-            import_people(session, [PersonDocument(
-                id="target", ref="person:target", name="Preferred",
-                image_url="https://example.com/old.jpg" if cleared else None,
-            )])
+            import_people(
+                session,
+                [
+                    PersonDocument(
+                        id="target",
+                        ref="person:target",
+                        name="Preferred",
+                        image_url="https://example.com/old.jpg" if cleared else None,
+                    )
+                ],
+            )
             if cleared:
                 edit_person(session, "target", PersonEdit(name="Preferred", image_url=None, revision=1))
             for key in ("one", "two"):
                 current = person(session, "target", private=True)
-                merge_people(session, MergeRequest(
-                    target_id="target", source_id=key, target_revision=current.revision, source_revision=1,
-                ))
+                merge_people(
+                    session,
+                    MergeRequest(
+                        target_id="target",
+                        source_id=key,
+                        target_revision=current.revision,
+                        source_revision=1,
+                    ),
+                )
         response = client.post("/api/actors/fill-gfriends-images", json={})
         assert response.status_code == 200, response.text
         assert response.json()["filled"] == response.json()["downloaded"] == 2

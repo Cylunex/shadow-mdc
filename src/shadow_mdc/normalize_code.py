@@ -10,6 +10,13 @@ _FC2_PPV = re.compile(r"\bFC2[-_\s]*PPV[-_\s]*", re.IGNORECASE)
 _SEPARATORS_TO_DASH = re.compile(r"[\s_\u2014\u2013-]+")
 _SEPARATORS_STRIP = re.compile(r"[\s_\u2014\u2013-]+")
 _CATALOG_CODE = re.compile(r"(FC2|[0-9]*[A-Z]+)-?([0-9]+[A-Z]?)")
+_QUERY_SEPARATORS = re.compile(r"[\s_\u2010-\u2015-]+")
+_INVISIBLE = str.maketrans("", "", "\u200b\u200c\u200d\u2060\ufeff")
+
+
+def normalize_query(raw: str | None) -> str:
+    text = unicodedata.normalize("NFKC", (raw or "").translate(_INVISIBLE))
+    return _QUERY_SEPARATORS.sub(" ", text).strip().casefold()
 
 
 def normalize_code(raw: str | None) -> str:

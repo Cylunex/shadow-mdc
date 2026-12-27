@@ -21,25 +21,25 @@ from dataclasses import asdict
 from pathlib import Path
 from uuid import UUID, uuid4
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from shadow_mdc.config import Settings  # noqa: E402
-from shadow_mdc.db.repository import Database  # noqa: E402
-from shadow_mdc.enums import ContentFamily  # noqa: E402
-from shadow_mdc.identity import extract_code  # noqa: E402
-from shadow_mdc.providers.r18_dump import R18ServiceProvider, build_r18_provider  # noqa: E402
-from shadow_mdc.services.actress_names import normalize_actress_key  # noqa: E402
-from shadow_mdc.services.r18_dump import R18DumpStore  # noqa: E402
-from shadow_mdc.services.r18_dump_refresh import enrich_existing_jav_from_dump  # noqa: E402
-from shadow_mdc.services.r18_service_enrich import enrich_existing_jav_from_service  # noqa: E402
+from shadow_mdc.config import Settings
+from shadow_mdc.db.repository import Database
+from shadow_mdc.enums import ContentFamily
+from shadow_mdc.identity import extract_code
+from shadow_mdc.providers.r18_dump import R18ServiceProvider, build_r18_provider
+from shadow_mdc.services.actress_names import normalize_actress_key
+from shadow_mdc.services.r18_dump import R18DumpStore
+from shadow_mdc.services.r18_dump_refresh import enrich_existing_jav_from_dump
+from shadow_mdc.services.r18_service_enrich import enrich_existing_jav_from_service
 
 
 async def _enrich_from_service(settings: Settings, arguments: argparse.Namespace) -> int:
     requested = [extract_code(value.strip()) for value in arguments.codes.split(",") if value.strip()]
     if arguments.codes and (
-        not requested or any(
+        not requested
+        or any(
             code is None or family is not ContentFamily.JAV or code.startswith("FC2-")
             for code, family in requested
         )
@@ -54,9 +54,16 @@ async def _enrich_from_service(settings: Settings, arguments: argparse.Namespace
         print(f"R18 run ID: {run_id}", file=sys.stderr, flush=True)
     try:
         outcome = await enrich_existing_jav_from_service(
-            Database(settings.database_url), provider, codes=codes, year=arguments.year,
-            limit=arguments.limit, offset=arguments.offset, dry_run=arguments.dry_run,
-            commit_every=arguments.commit_every, run_id=run_id, resume=arguments.resume is not None,
+            Database(settings.database_url),
+            provider,
+            codes=codes,
+            year=arguments.year,
+            limit=arguments.limit,
+            offset=arguments.offset,
+            dry_run=arguments.dry_run,
+            commit_every=arguments.commit_every,
+            run_id=run_id,
+            resume=arguments.resume is not None,
         )
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
@@ -112,9 +119,15 @@ def main() -> int:
     if arguments.codes and not codes:
         parser.error("--codes requires at least one code")
     outcome = enrich_existing_jav_from_dump(
-        settings, sqlite_path=sqlite_path, limit=arguments.limit, offset=arguments.offset,
-        dry_run=arguments.dry_run, commit_every=arguments.commit_every,
-        codes=codes, year=arguments.year, include_complete=arguments.include_complete,
+        settings,
+        sqlite_path=sqlite_path,
+        limit=arguments.limit,
+        offset=arguments.offset,
+        dry_run=arguments.dry_run,
+        commit_every=arguments.commit_every,
+        codes=codes,
+        year=arguments.year,
+        include_complete=arguments.include_complete,
     )
     if arguments.update_actress_aliases and not arguments.dry_run:
         with R18DumpStore(sqlite_path) as store:

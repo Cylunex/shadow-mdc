@@ -16,6 +16,7 @@ import os
 import secrets
 import time as time_module
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -101,9 +102,19 @@ OFFLINE_EXISTS_CODE = 10008
 # gone, and must not trigger export cleanup.
 FILE_GONE_CODES = frozenset({20013, 20018, 31003, 50015, 70005, 70008, 90008, 430004})
 # The access token itself is dead/garbled: refresh once, then retry the call.
-ACCESS_TOKEN_CODES = frozenset({
-    99, 990001, 40101032, 40140116, 40140119, 40140123, 40140124, 40140125, 40140126,
-})
+ACCESS_TOKEN_CODES = frozenset(
+    {
+        99,
+        990001,
+        40101032,
+        40140116,
+        40140119,
+        40140123,
+        40140124,
+        40140125,
+        40140126,
+    }
+)
 # "Too frequent" answers (590075 web, 40140117 refresh throttled): back off, don't refresh.
 THROTTLE_CODES = frozenset({590075, 40140117})
 # refreshToken answers with these when the refresh token itself is dead
@@ -136,6 +147,8 @@ class SourceFingerprint:
     directory_id: str
     auth_version: int
     backend: str
+    read_scope: str = field(default="", repr=False)
+    account_scope: str = field(default="", repr=False)
 
 
 class PanCredentials(BaseModel):
@@ -146,6 +159,14 @@ class PanCredentials(BaseModel):
     expires_at: str  # ISO-8601 UTC
     user_id: str | None = None
     user_name: str | None = None
+    login_scope: str | None = None
+
+    def account_scope(self) -> str:
+        # A refresh may omit the user ID. Preserve its original credential
+        # lineage instead of treating every rotation as a different account.
+        if self.user_id:
+            return hashlib.sha256(("115:" + self.user_id).encode()).hexdigest()
+        return self.login_scope or hashlib.sha256(self.refresh_token.encode()).hexdigest()
 
 
 class PanSettings(BaseModel):
@@ -392,6 +413,7 @@ class Pan115Client:
         # Concurrent refreshes share one call: 115 rotates the refresh token, so
         # a second parallel refresh with the old one would be rejected.
         self._refresh_flight: SingleFlight[PanCredentials | None] = SingleFlight()
+        self._account_revision = 0
 
     def bind_tokens(
         self,
@@ -399,7 +421,10 @@ class Pan115Client:
         *,
         on_tokens: Any = None,
         on_rejected: Callable[[str, str], None] | None = None,
+        refreshed: bool = False,
     ) -> None:
+        if not refreshed:
+            self._account_revision += 1
         self._on_tokens = on_tokens
         if on_rejected is not None:
             self._on_rejected = on_rejected
@@ -651,7 +676,7 @@ class Pan115Client:
             # refresh was in flight: never overwrite the newer ones.
             return None
         credentials = self._credentials_from_token_payload(data)
-        self.bind_tokens(credentials, on_tokens=self._on_tokens)
+        self.bind_tokens(credentials, on_tokens=self._on_tokens, refreshed=True)
         if self._on_tokens:
             self._on_tokens(credentials)
         return credentials
@@ -771,14 +796,14 @@ class Pan115Client:
         # AuthRequestRaw-style: list may live under data, count at top-level.
         items_raw = payload.get("data")
         if not isinstance(items_raw, list):
-            items_raw = []
+            raise PanApiError("115 incomplete directory listing")
         entries: list[dict[str, Any]] = []
         for item in items_raw:
             if not isinstance(item, dict):
                 continue
             fid = str(item.get("fid") or item.get("cid") or "")
             name = str(item.get("fn") or item.get("file_name") or "")
-            fc = str(item.get("fc") or "")
+            fc = str(item.get("fc", ""))
             is_dir = fc in ("0", "folder") or (item.get("fid") is None and item.get("cid") is not None)
             # Open API: fc 0 folder, 1 file (string).
             if fc == "0":
@@ -796,9 +821,16 @@ class Pan115Client:
                 }
             )
         count = payload.get("count")
-        total = int(count) if isinstance(count, (int, float, str)) and str(count).isdigit() else len(entries)
+        if (
+            len(entries) != len(items_raw)
+            or not isinstance(count, (int, str))
+            or not str(count).isdecimal()
+            or str(payload.get("offset", offset)) != str(offset)
+        ):
+            raise PanApiError("115 incomplete directory page or total")
+        total = int(count)
         return {
-            "directory_id": str(payload.get("cid") or directory_id or "0"),
+            "directory_id": str(payload.get("cid", directory_id or "0")),
             "page": page,
             "limit": limit,
             "total": total,
@@ -1158,12 +1190,24 @@ class Pan115Client:
         breadth-first with ~350 ms + jitter between list calls.
         """
 
+        revision = self._account_revision
+
+        def check_account() -> None:
+            if revision != self._account_revision:
+                raise SourceChangedError("115 account changed during directory enumeration")
+
         pace = pacer or ScanPacer()
         await pace.wait()
+        check_account()
         info = await self.get_folder_info(root_id)
+        check_account()
+        if not info:
+            raise PanApiError("115 missing file or directory details")
         name = str(info.get("file_name") or info.get("fn") or info.get("name") or "")
-        category = str(info.get("file_category") or info.get("fc") or "")
-        is_dir = category in {"0", "folder"} or bool(info.get("is_dir"))
+        category = str(info.get("file_category", info.get("fc", "")))
+        is_dir = category in {"0", "folder"} or info.get("is_dir") in (True, "true", "1")
+        if not is_dir and not name:
+            raise PanApiError("115 incomplete file information")
         if not is_dir:
             if not name or not _is_video_name(name):
                 return []
@@ -1179,21 +1223,59 @@ class Pan115Client:
                 )
             ]
         found = VideoListing()
-        queue: list[tuple[str, str, int]] = [(str(root_id), name, 0)]
+        queue = deque([(str(root_id), name, 0)])
         seen = 0
+        visited = {str(root_id)}
         while queue:
-            folder_id, prefix, depth = queue.pop(0)
+            folder_id, prefix, depth = queue.popleft()
             page = 1
+            expected: int | None = None
+            consumed = 0
             while True:
                 await pace.wait()
+                check_account()
                 listing = await self.list_directory(folder_id, page=page, limit=200)
-                items = listing.get("items") or []
+                check_account()
+                items = listing.get("items")
+                total = listing.get("total")
+                if (
+                    not isinstance(items, list)
+                    or not isinstance(total, int)
+                    or isinstance(total, bool)
+                    or total < 0
+                ):
+                    found.complete = False
+                    break
+                if expected is None:
+                    expected = total
+                invalid = (
+                    total != expected
+                    or listing.get("directory_id", folder_id) != folder_id
+                    or listing.get("page", page) != page
+                )
                 for entry in items:
                     seen += 1
                     if seen > max_entries:
                         found.complete = False
                         return found
+                    if not isinstance(entry, dict):
+                        invalid = True
+                        continue
                     entry_name = str(entry.get("name") or "")
+                    entry_id = str(entry.get("id") or "")
+                    if (
+                        not entry_id
+                        or not entry_name
+                        or entry_id in visited
+                        or entry_name in {".", ".."}
+                        or "/" in entry_name
+                        or "\\" in entry_name
+                        or entry.get("parent_id") not in (None, "", folder_id)
+                    ):
+                        invalid = True
+                        continue
+                    visited.add(entry_id)
+                    consumed += 1
                     relative = f"{prefix}/{entry_name}" if prefix else entry_name
                     if entry.get("is_directory"):
                         if depth + 1 <= max_depth:
@@ -1211,8 +1293,10 @@ class Pan115Client:
                                 size=entry.get("size") if isinstance(entry.get("size"), int) else None,
                             )
                         )
-                total = int(listing.get("total") or 0)
-                if not items or page * 200 >= total:
+                if invalid or consumed > total or (not items and consumed < total):
+                    found.complete = False
+                    break
+                if consumed == total:
                     break
                 page += 1
         return found
@@ -1280,7 +1364,6 @@ class PanService:
             return settings.openlist_offline_path
         return settings.offline_directory_id
 
-
     def bump_auth_version(self) -> int:
         self._auth_version += 1
         return self._auth_version
@@ -1295,16 +1378,30 @@ class PanService:
         if backend == "openlist":
             creds = self.openlist_credentials.load()
             account = creds.username or ("token" if creds.token else "") or (cfg.openlist_base_url or "")
+            scope = self.openlist.read_scope()
+            binding = hashlib.sha256(
+                json.dumps(
+                    [
+                        cfg.openlist_base_url,
+                        creds.token,
+                        None if creds.token else creds.username,
+                    ]
+                ).encode()
+            ).hexdigest()
             directory = cfg.openlist_offline_path or ""
         else:
             stored = self.credentials_store.load()
             account = (stored.user_id if stored else None) or (stored.user_name if stored else None) or ""
+            scope = self._effective_client_id(cfg)
+            binding = stored.account_scope() if stored else ""
             directory = cfg.offline_directory_id or ""
         return SourceFingerprint(
             account_id=str(account),
             directory_id=str(directory),
             auth_version=self._auth_version,
             backend=backend,
+            read_scope=scope,
+            account_scope=binding,
         )
 
     async def read_after_check[T](self, factory: Callable[[], Awaitable[T]]) -> T:
@@ -1319,7 +1416,6 @@ class PanService:
                 f"{before.directory_id}@v{before.auth_version})"
             )
         return result
-
 
     def open115_connected(self) -> bool:
         creds = self.credentials_store.load()
@@ -1391,6 +1487,7 @@ class PanService:
                 update={
                     "user_id": credentials.user_id or existing.user_id,
                     "user_name": credentials.user_name or existing.user_name,
+                    "login_scope": existing.account_scope(),
                 }
             )
         self.credentials_store.save(merged)
@@ -1558,6 +1655,7 @@ class PanService:
         )
         self.credentials_store.save(credentials)
         self.auth_rejections.clear("115_open")
+        self.bump_auth_version()
         self.get_client().bind_tokens(credentials, on_tokens=self._persist_credentials)
         return self.status()
 
@@ -1597,22 +1695,19 @@ class PanService:
         session.state = state
         if state == "ok":
             try:
-                credentials = await client.exchange_token(
-                    uid=session.uid, code_verifier=session.verifier
-                )
+                credentials = await client.exchange_token(uid=session.uid, code_verifier=session.verifier)
                 # Enrich account meta when possible.
+                self.bump_auth_version()
                 client.bind_tokens(credentials)
                 try:
                     info = await client.fetch_user_info()
                     credentials = credentials.model_copy(
                         update={
                             "user_id": (
-                                str(info.get("user_id") or info.get("uid") or "")
-                                or credentials.user_id
+                                str(info.get("user_id") or info.get("uid") or "") or credentials.user_id
                             ),
                             "user_name": (
-                                str(info.get("user_name") or info.get("name") or "")
-                                or credentials.user_name
+                                str(info.get("user_name") or info.get("name") or "") or credentials.user_name
                             ),
                         }
                     )
@@ -1620,6 +1715,7 @@ class PanService:
                     pass
                 self.credentials_store.save(credentials)
                 self.auth_rejections.clear("115_open")
+                self.bump_auth_version()
                 client.bind_tokens(credentials, on_tokens=self._persist_credentials)
             except Exception as exc:
                 session.state = "error"
@@ -1741,6 +1837,7 @@ class PanService:
         saved = self.config_store.save(PanSettings.model_validate(data))
         new_client_id = self._effective_client_id(saved)
         if new_client_id != old_client_id:
+            self.bump_auth_version()
             self.credentials_store.clear()
             self._logins.clear()
             self.client_id = new_client_id

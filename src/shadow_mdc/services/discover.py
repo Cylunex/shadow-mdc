@@ -63,7 +63,8 @@ JAVDB_ONLY_LISTS: frozenset[str] = frozenset(
     {
         f"rankings_{period}_{zone}"
         for period in RankingPeriod
-        for zone in RankingZone if zone is not RankingZone.CENSORED
+        for zone in RankingZone
+        if zone is not RankingZone.CENSORED
     }
     | {"top250"}
 )
@@ -83,8 +84,9 @@ def javdb_ranking_spec(list_name: str) -> RankingSpec | None:
     if len(parts) not in (2, 3):
         return None
     try:
-        return RankingSpec(RankingZone(parts[2]) if len(parts) == 3 else RankingZone.CENSORED,
-                           RankingPeriod(parts[1]))
+        return RankingSpec(
+            RankingZone(parts[2]) if len(parts) == 3 else RankingZone.CENSORED, RankingPeriod(parts[1])
+        )
     except ValueError:
         return None
 
@@ -130,8 +132,6 @@ class DiscoverPage(BaseModel):
     note: str | None = None
 
 
-
-
 class ProviderSearchHit(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -149,6 +149,7 @@ class MultiSiteSearchResult(BaseModel):
     hits: tuple[ProviderSearchHit, ...]
     failures: tuple[str, ...] = ()
 
+
 class DiscoverSeedResult(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -158,9 +159,7 @@ class DiscoverSeedResult(BaseModel):
     primary_code: str | None
     # Set when online providers failed and the offline r18 dump built the entry.
     fallback: str | None = None
-    note: str = (
-        "Seeded from discover metadata only; not library media until files are scanned."
-    )
+    note: str = "Seeded from discover metadata only; not library media until files are scanned."
 
 
 # JavDB moved rankings from ``/rankings?period=…`` (now 404) to
@@ -191,7 +190,7 @@ def item_from_api_movie(movie: JavDBApiMovie, site_base_url: str) -> DiscoverIte
     code, _family = extract_code(movie.number) if movie.number else (None, None)
     title = movie.title or movie.number or movie.id
     if code and title.upper().startswith(code.upper()):
-        title = title[len(code):].strip(" -") or title
+        title = title[len(code) :].strip(" -") or title
     return DiscoverItem(
         provider="javdb",
         external_id=movie.id,
@@ -474,7 +473,11 @@ class DiscoverService:
         return self._sukebei is not None
 
     async def list_magnets(
-        self, *, provider: str, external_id: str, source_url: str | None = None,
+        self,
+        *,
+        provider: str,
+        external_id: str,
+        source_url: str | None = None,
     ) -> tuple[MagnetLink, ...]:
         if provider == "sukebei":
             if self._sukebei is None:
@@ -488,7 +491,9 @@ class DiscoverService:
         if self._javdb is not None:
             try:
                 html_magnets = await self._call_magnet_source(
-                    "javdb", self._javdb.magnets, source_url or external_id,
+                    "javdb",
+                    self._javdb.magnets,
+                    source_url or external_id,
                 )
             except Exception as exc:
                 html_error = exc
@@ -516,7 +521,10 @@ class DiscoverService:
             raise
 
     async def _call_magnet_source(
-        self, source: str, fetch: Callable[[str], Awaitable[tuple[MagnetLink, ...]]], query: str,
+        self,
+        source: str,
+        fetch: Callable[[str], Awaitable[tuple[MagnetLink, ...]]],
+        query: str,
     ) -> tuple[MagnetLink, ...]:
         async with self._magnet_locks[source]:
             remaining = self._magnet_cooldown.remaining(source, time.monotonic())
@@ -527,7 +535,8 @@ class DiscoverService:
             except ProviderError as exc:
                 reason = exc.reason
                 if (
-                    reason == "http" and isinstance(exc.__cause__, httpx.HTTPStatusError)
+                    reason == "http"
+                    and isinstance(exc.__cause__, httpx.HTTPStatusError)
                     and exc.__cause__.response.status_code >= 500
                 ):
                     reason = "network"
@@ -602,7 +611,8 @@ class DiscoverService:
                 return api_record
         if not batch.records:
             other_ids = tuple(
-                source for source in self._providers.eligible_ids(hints)
+                source
+                for source in self._providers.eligible_ids(hints)
                 if source != provider and (include_r18_fallback or source != R18_PROVIDER_ID)
             )
             batch = await self._providers.search(hints, provider_ids=other_ids)
@@ -698,9 +708,7 @@ def parse_javdb_list(html: str, base_url: str) -> list[DiscoverItem]:
         # Card layout (JHS list-item-reader): the code is ``.video-title strong``;
         # a bare first ``strong`` can be a score/badge on newer cards.
         code_node = (
-            node.css_first(".video-title strong")
-            or node.css_first(".uid")
-            or node.css_first("strong")
+            node.css_first(".video-title strong") or node.css_first(".uid") or node.css_first("strong")
         )
         code_text = code_node.text(strip=True) if code_node is not None else None
         parsed_code, _family = extract_code(code_text or raw_title)

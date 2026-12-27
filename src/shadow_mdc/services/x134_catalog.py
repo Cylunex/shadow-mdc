@@ -387,4 +387,3 @@ def _parse_duration_seconds(*candidates: str | None) -> int | None:
 def _extract_upload_date(html: str) -> str | None:
     match = re.search(r'"uploadDate"\s*:\s*"([^"]+)"', html)
     return match.group(1) if match else None
-

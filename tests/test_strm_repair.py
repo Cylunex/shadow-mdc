@@ -11,22 +11,36 @@ from shadow_mdc.services.strm_repair import apply_receipt, plan_receipt
 def test_receipt_repair_checks_ownership_changes_backup_and_replay(tmp_path: Path) -> None:
     db = Database(f"sqlite:///{tmp_path / 'test.db'}")
     db.initialize()
-    cfg = PanSettings(strm_enabled=True, strm_output_root=str(tmp_path / "strm"),
-                      pan_backend="openlist", openlist_base_url="http://example.test")
+    cfg = PanSettings(
+        strm_enabled=True,
+        strm_output_root=str(tmp_path / "strm"),
+        pan_backend="openlist",
+        openlist_base_url="http://example.test",
+    )
     rules = MediaPathFilter(["promo"])
     with db.session() as session:
         repo = Repository(session)
         work = Work(id="w", primary_code="ABC-123", title="Fixture")
         session.add(work)
         session.flush()
-        files = [RemoteVideo("/pack/" + n, n, relative_path="/pack/" + n)
-                 for n in ["promo.mp4", "ABC-123.mp4", "extra.mp4"]]
+        files = [
+            RemoteVideo("/pack/" + n, n, relative_path="/pack/" + n)
+            for n in ["promo.mp4", "ABC-123.mp4", "extra.mp4"]
+        ]
         export = export_work(settings=cfg, code="ABC-123", videos=files, work=work, source_scope="owner")
         root = export.directory
         entries = read_sidecar(root)
         promo = root / next(e.name for e in entries if "promo" in e.name)
-        task = PanOfflineTask(id="t", work_id="w", backend="openlist", status="done", directory_id="/",
-                              remote_path="/pack", info_hash="a" * 40, strm_path=str(promo))
+        task = PanOfflineTask(
+            id="t",
+            work_id="w",
+            backend="openlist",
+            status="done",
+            directory_id="/",
+            remote_path="/pack",
+            info_hash="a" * 40,
+            strm_path=str(promo),
+        )
         session.add(task)
         session.flush()
         assert not plan_receipt(task, "ABC-123", cfg, "foreign", rules)

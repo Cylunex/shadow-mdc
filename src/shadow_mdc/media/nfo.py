@@ -124,7 +124,10 @@ def build_nfo(
 
 
 def _append_series_and_cast(
-    movie: Element, work: Work, details: NfoDetails, series_names: tuple[str, ...] | None,
+    movie: Element,
+    work: Work,
+    details: NfoDetails,
+    series_names: tuple[str, ...] | None,
 ) -> None:
     def fold(value: str) -> str:
         return unicodedata.normalize("NFKC", value).casefold().strip()
@@ -174,7 +177,9 @@ def nfo_export_fields(content: str) -> dict[str, str]:
 
 
 def merge_export_nfo(
-    current: bytes | None, desired: str, baseline: Mapping[str, str],
+    current: bytes | None,
+    desired: str,
+    baseline: Mapping[str, str],
 ) -> tuple[str, dict[str, str]] | None:
     """Merge owned XML fields and keep external edits, including cleared fields."""
     proposed = nfo_export_fields(desired)

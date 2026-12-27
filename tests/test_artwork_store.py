@@ -67,7 +67,9 @@ async def test_derive_portrait_only_with_matching_reference_and_keep_manual_cove
     package.save(root / "fanart.jpg")
     front.resize((160, 240)).save(root / "poster.jpg")
     work = Work(
-        id="cover", title="Fixture", artwork=[
+        id="cover",
+        title="Fixture",
+        artwork=[
             {"url": "https://example.com/thumb.jpg", "kind": "poster"},
             {"url": "https://example.com/pack.jpg", "kind": "fanart"},
         ],
@@ -100,10 +102,12 @@ async def test_wide_cover_fallback_uses_dmm_front_only(tmp_path: Path, is_jacket
     package.save(root / "fanart.png")
     url = (
         "https://pics.dmm.co.jp/digital/video/sample00001/sample00001pl.jpg"
-        if is_jacket else "https://images.example.com/fanart.png"
+        if is_jacket
+        else "https://images.example.com/fanart.png"
     )
     work = Work(
-        id="cover", title="Fixture",
+        id="cover",
+        title="Fixture",
         artwork=[{"url": url, "kind": "fanart", "local_path": str(root / "fanart.png")}],
     )
 
@@ -124,9 +128,14 @@ async def test_wide_cover_fallback_uses_dmm_front_only(tmp_path: Path, is_jacket
     work.field_locks = []
     poster = tmp_path / "new-poster.jpg"
     Image.new("RGB", (400, 600), "red").save(poster)
-    work.artwork = [*work.artwork, {
-        "url": "https://images.example.com/poster.jpg", "kind": "poster", "local_path": str(poster),
-    }]
+    work.artwork = [
+        *work.artwork,
+        {
+            "url": "https://images.example.com/poster.jpg",
+            "kind": "poster",
+            "local_path": str(poster),
+        },
+    ]
     await ArtworkStore(tmp_path, None, max_bytes=1_000_000).acquire(work)
     assert (root / "poster.jpg").is_file()
     assert package_portrait(work, root) is None

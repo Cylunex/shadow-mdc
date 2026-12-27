@@ -100,7 +100,6 @@ def test_locators_relay_and_openlist_compat() -> None:
     )
 
 
-
 def test_export_relative_dir_studio_code_hierarchy() -> None:
     from shadow_mdc.services.strm_export import export_relative_dir
 
@@ -115,7 +114,6 @@ def test_export_relative_dir_studio_code_hierarchy() -> None:
 
 
 # ------------------------------------------------------------------ export order
-
 
 
 def test_export_writes_artwork_then_nfo_then_strm_atomically(
@@ -226,7 +224,9 @@ def test_rewrite_rotates_token_and_base_in_place(tmp_path: Path) -> None:
 
     no_token = _relay_settings(root, strm_public_base_url="https://media.example", strm_token=None)
     rewrite_strm_tree(root, no_token)
-    assert (root / "Unknown Studio" / "AAA-1" / "AAA-1.strm").read_text().strip() == "https://media.example/api/strm/play/101"
+    assert (
+        root / "Unknown Studio" / "AAA-1" / "AAA-1.strm"
+    ).read_text().strip() == "https://media.example/api/strm/play/101"
 
 
 def test_legacy_rotation_only_adopts_verified_streams(tmp_path: Path) -> None:
@@ -270,10 +270,14 @@ def test_rewrite_openlist_to_relay_uses_sidecar(tmp_path: Path) -> None:
     export_work(settings=settings, code="B-2", videos=[_video("55", "b.mp4", rel="dl/b.mp4")])
     result = rewrite_strm_tree(tmp_path, _relay_settings(tmp_path, strm_token=None))
     assert len(result.rewritten) == 1
-    assert (tmp_path / "Unknown Studio" / "B-2" / "B-2.strm").read_text().strip() == "http://nas.lan:8700/api/strm/play/55"
+    assert (
+        tmp_path / "Unknown Studio" / "B-2" / "B-2.strm"
+    ).read_text().strip() == "http://nas.lan:8700/api/strm/play/55"
     # and back to OpenList via the remembered remote path
     rewrite_strm_tree(tmp_path, settings)
-    assert (tmp_path / "Unknown Studio" / "B-2" / "B-2.strm").read_text().strip() == "http://ol/d/115/dl/b.mp4"
+    assert (
+        tmp_path / "Unknown Studio" / "B-2" / "B-2.strm"
+    ).read_text().strip() == "http://ol/d/115/dl/b.mp4"
 
 
 # ------------------------------------------------------------------ reconcile
@@ -355,8 +359,11 @@ def test_reexport_and_reconcile_preserve_manual_files(tmp_path: Path) -> None:
 
 
 def test_strm_quality_versions_and_short_explicit_parts(tmp_path: Path) -> None:
-    versions = export_work(settings=_relay_settings(tmp_path), code="ABC-123",
-                           videos=[_video("u", "ABC-123-4K.mp4", 100), _video("h", "ABC-123-1080p.mp4", 100)])
+    versions = export_work(
+        settings=_relay_settings(tmp_path),
+        code="ABC-123",
+        videos=[_video("u", "ABC-123-4K.mp4", 100), _video("h", "ABC-123-1080p.mp4", 100)],
+    )
     assert len(versions.strm_paths) == 2 and all("-cd" not in path.name for path in versions.strm_paths)
     stacked = plan_strm_entries(
         "ABC-456", [_video("p1", "movie-disc1.mp4", 100), _video("p2", "movie-disc2.mp4", 2)]
@@ -364,8 +371,11 @@ def test_strm_quality_versions_and_short_explicit_parts(tmp_path: Path) -> None:
     assert [entry.name for entry in stacked] == ["ABC-456-cd1.strm", "ABC-456-cd2.strm"]
     mixed = plan_strm_entries(
         "ABC-456",
-        [_video("p1", "movie-4K-disc1.mp4", 100), _video("p2", "movie-4K-disc2.mp4", 2),
-         _video("f", "movie-1080p.mp4", 100)],
+        [
+            _video("p1", "movie-4K-disc1.mp4", 100),
+            _video("p2", "movie-4K-disc2.mp4", 2),
+            _video("f", "movie-1080p.mp4", 100),
+        ],
         folder_name="Fixture collection",
     )
     assert {entry.file_id for entry in mixed} == {"p1", "p2", "f"}
@@ -378,16 +388,29 @@ def test_strm_quality_versions_and_short_explicit_parts(tmp_path: Path) -> None:
 def test_export_nfo_keeps_external_fields_across_reexports(tmp_path: Path) -> None:
     from shadow_mdc.db.models import Work
 
-    work = Work(id="work", primary_code="ABC-123", title="影片", plot="旧简介",
-                actors=[], tags=[], directors=["自动导演"], artwork=[])
+    work = Work(
+        id="work",
+        primary_code="ABC-123",
+        title="影片",
+        plot="旧简介",
+        actors=[],
+        tags=[],
+        directors=["自动导演"],
+        artwork=[],
+    )
     settings = _relay_settings(tmp_path)
     videos = [_video("id", "movie.mp4")]
     first = export_work(settings=settings, code="ABC-123", videos=videos, work=work)
     assert first.nfo_path is not None
     nfo = first.nfo_path
-    nfo.write_text(nfo.read_text().replace("自动导演", "手工导演").replace(
-        "</movie>", '<plugin data="manual" />\n</movie>',
-    ))
+    nfo.write_text(
+        nfo.read_text()
+        .replace("自动导演", "手工导演")
+        .replace(
+            "</movie>",
+            '<plugin data="manual" />\n</movie>',
+        )
+    )
     work.plot = "新简介"
     work.directors = ["另一自动导演"]
     export_work(settings=settings, code="ABC-123", videos=videos, work=work)
@@ -396,6 +419,7 @@ def test_export_nfo_keeps_external_fields_across_reexports(tmp_path: Path) -> No
     assert "手工导演" in nfo.read_text()
     assert 'data="manual"' in nfo.read_text()
     assert "再更新简介" in nfo.read_text()
+
 
 def test_file_gone_error_codes() -> None:
     assert is_file_gone_error(PanApiError("gone", code=430004))
@@ -552,13 +576,13 @@ def test_walk_videos_paced_and_recursive(monkeypatch: pytest.MonkeyPatch) -> Non
 
 # ------------------------------------------------------------------ relay
 
+
 def _fake_source() -> SourceFingerprint:
     return SourceFingerprint(account_id="a1", directory_id="d1", auth_version=1, backend="115_open")
 
 
 async def _passthrough_read[T](factory: Callable[[], Awaitable[T]]) -> T:
     return await factory()
-
 
 
 class _FakeRelayClient:
@@ -615,7 +639,8 @@ def test_relay_falls_back_to_play_url_and_default_ua() -> None:
 
 
 def test_relay_retries_overflow_scan_as_soon_as_root_returns(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from collections import deque
 
@@ -656,7 +681,8 @@ def test_relay_errors() -> None:
 
 
 def test_strm_play_without_user_agent_proxies_with_matching_headers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'app.db'}")
@@ -664,7 +690,11 @@ def test_strm_play_without_user_agent_proxies_with_matching_headers(
 
     @asynccontextmanager
     async def open_stream(
-        url: str, *, headers: dict[str, str], method: str, **_options: object,
+        url: str,
+        *,
+        headers: dict[str, str],
+        method: str,
+        **_options: object,
     ) -> AsyncIterator[tuple[httpx.URL, httpx.Response]]:
         path = httpx.URL(url).path
         received_range = headers.get("Range")
@@ -676,8 +706,10 @@ def test_strm_play_without_user_agent_proxies_with_matching_headers(
             )
         else:
             response = httpx.Response(
-                206, headers={"content-range": "bytes 0-2/9", "content-length": "3"},
-                stream=httpx.ByteStream(b"abc"), request=httpx.Request(method, url),
+                206,
+                headers={"content-range": "bytes 0-2/9", "content-length": "3"},
+                stream=httpx.ByteStream(b"abc"),
+                request=httpx.Request(method, url),
             )
         yield httpx.URL(url), response
 
@@ -865,8 +897,12 @@ def test_export_applies_scan_rules_and_preserves_real_parts(tmp_path: Path) -> N
     assert not plan_strm_entries("ABC-123", ads)
     assert strm_export.detect_part_number(main.name) is None
     rules = MediaPathFilter(["custom"])
-    videos = [_video("1", "ABC-123.mp4", 4, "/pack/custom/ABC-123.mp4"),
-              _video("2", "intro.mp4", 50), main, _video("3", "preview.mp4")]
+    videos = [
+        _video("1", "ABC-123.mp4", 4, "/pack/custom/ABC-123.mp4"),
+        _video("2", "intro.mp4", 50),
+        main,
+        _video("3", "preview.mp4"),
+    ]
     cfg = _relay_settings(tmp_path)
     result = export_work(settings=cfg, code="ABC-123", videos=videos, path_filter=rules)
     assert [e.file_id for e in read_sidecar(result.directory)] == ["m", "2"]

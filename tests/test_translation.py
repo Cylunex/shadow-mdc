@@ -43,15 +43,24 @@ async def test_translation_releases_writer_and_preserves_concurrent_edits(
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
         translator = GoogleTitleTranslator(
-            client, TranslationCache(tmp_path / "cache.db"), enabled=True,
-            endpoint="https://translate.example/translate", target_language="zh-CN",
+            client,
+            TranslationCache(tmp_path / "cache.db"),
+            enabled=True,
+            endpoint="https://translate.example/translate",
+            target_language="zh-CN",
         )
         with database.session() as session:
             repo = Repository(session)
-            work = repo.upsert_provider_record(ProviderRecord(
-                provider="fixture", external_id="one", title="Original title", plot="Original plot",
-                family=ContentFamily.JAV,
-            ), overwrite=True)
+            work = repo.upsert_provider_record(
+                ProviderRecord(
+                    provider="fixture",
+                    external_id="one",
+                    title="Original title",
+                    plot="Original plot",
+                    family=ContentFamily.JAV,
+                ),
+                overwrite=True,
+            )
             result = await translator.translate_work(repo, work)
             assert work.title == ("人工标题" if manual_edit else "中文标题")
             assert work.plot == "中文剧情"
@@ -272,7 +281,10 @@ async def test_google_retries_transient_failure_once(failure: str) -> None:
     [(429, 1, "google:cooldown"), (403, 2, "google:HTTP 403"), (502, 4, "google:HTTP 502")],
 )
 async def test_translation_limits_retries_and_redacts_error_details(
-    tmp_path: Path, status: int, expected_requests: int, second_detail: str,
+    tmp_path: Path,
+    status: int,
+    expected_requests: int,
+    second_detail: str,
 ) -> None:
     database = Database(f"sqlite:///{tmp_path / 'retry.db'}")
     database.initialize()
@@ -286,15 +298,24 @@ async def test_translation_limits_retries_and_redacts_error_details(
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
         translator = GoogleTitleTranslator(
-            client, TranslationCache(tmp_path / "cache.db"), enabled=True,
-            endpoint="https://example.com/translate", target_language="zh-CN",
+            client,
+            TranslationCache(tmp_path / "cache.db"),
+            enabled=True,
+            endpoint="https://example.com/translate",
+            target_language="zh-CN",
         )
         with database.session() as session:
             repo = Repository(session)
-            work = repo.upsert_provider_record(ProviderRecord(
-                provider="fixture", external_id="one", title="Original title", plot="Original plot",
-                family=ContentFamily.JAV,
-            ), overwrite=True)
+            work = repo.upsert_provider_record(
+                ProviderRecord(
+                    provider="fixture",
+                    external_id="one",
+                    title="Original title",
+                    plot="Original plot",
+                    family=ContentFamily.JAV,
+                ),
+                overwrite=True,
+            )
             results = await translator.translate_fields(repo, work, fields=("title", "plot"))
             assert [r.status for r in results] == ["failed", "failed"]
             assert [r.detail for r in results] == [f"google:HTTP {status}", second_detail]
@@ -333,15 +354,25 @@ async def test_translation_preserves_unlocked_manual_edit_with_same_original(tmp
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
         translator = GoogleTitleTranslator(
-            client, TranslationCache(tmp_path / "cache.db"), enabled=True,
-            endpoint="https://example.com/translate", target_language="zh-CN", translate_plot=False,
+            client,
+            TranslationCache(tmp_path / "cache.db"),
+            enabled=True,
+            endpoint="https://example.com/translate",
+            target_language="zh-CN",
+            translate_plot=False,
         )
         with database.session() as session:
             repo = Repository(session)
-            work = repo.upsert_provider_record(ProviderRecord(
-                provider="fixture", external_id="one", title="Fixture title",
-                original_title="Fixture title", family=ContentFamily.JAV,
-            ), overwrite=True)
+            work = repo.upsert_provider_record(
+                ProviderRecord(
+                    provider="fixture",
+                    external_id="one",
+                    title="Fixture title",
+                    original_title="Fixture title",
+                    family=ContentFamily.JAV,
+                ),
+                overwrite=True,
+            )
             work_id = work.id
             assert (await translator.translate_work(repo, work)).status == "skipped"
             assert not translator.work_needs_translation(work)
@@ -388,9 +419,16 @@ async def test_google_failed_chunk_does_not_cache_or_apply_partial_plot(tmp_path
         )
         with database.session() as session:
             repo = Repository(session)
-            work = repo.upsert_provider_record(ProviderRecord(
-                provider="fixture", external_id="one", title="标题", plot=source, family=ContentFamily.JAV,
-            ), overwrite=True)
+            work = repo.upsert_provider_record(
+                ProviderRecord(
+                    provider="fixture",
+                    external_id="one",
+                    title="标题",
+                    plot=source,
+                    family=ContentFamily.JAV,
+                ),
+                overwrite=True,
+            )
             result = await translator.translate_work(repo, work)
             assert result.status == "failed" and result.detail == "google:HTTP 400"
             assert work.plot == source

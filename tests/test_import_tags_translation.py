@@ -170,7 +170,11 @@ def test_seed_script_wrapper_runs_hook_and_preserves_exit(
     calls: list[object] = []
 
     async def fake(
-        settings: Settings, database: Database, *, since: datetime | None = None, **_: object,
+        settings: Settings,
+        database: Database,
+        *,
+        since: datetime | None = None,
+        **_: object,
     ) -> Never:
         calls.append(since)
         raise RuntimeError("translation down")

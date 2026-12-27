@@ -64,12 +64,8 @@ def test_score_browse_pages_consensus_and_merge() -> None:
             _item(code="AAA-001", title="Weekly One Longer Title", external_id="d1"),
             _item(code="CCC-003", title="Weekly Only", external_id="w3"),
         ),
-        "rankings_monthly": (
-            _item(code=None, title="No Code Yet", external_id="d1"),
-        ),
-        "latest": (
-            _item(code="DDD-004", title="Latest Only", external_id="l4"),
-        ),
+        "rankings_monthly": (_item(code=None, title="No Code Yet", external_id="d1"),),
+        "latest": (_item(code="DDD-004", title="Latest Only", external_id="l4"),),
     }
     ranked = score_browse_pages(pages)
     assert ranked
@@ -97,9 +93,7 @@ def test_select_seed_targets_skips_library_and_existing() -> None:
             )
         }
     )
-    selected, skipped = select_seed_targets(
-        candidates, limit=2, existing_codes={"EXIST-004"}
-    )
+    selected, skipped = select_seed_targets(candidates, limit=2, existing_codes={"EXIST-004"})
     assert [c.code for c in selected] == ["KEEP-001", "KEEP-005"]
     reasons = {s.code: s.reason for s in skipped}
     assert reasons["LIB-002"] == "already_in_library"
@@ -109,9 +103,7 @@ def test_select_seed_targets_skips_library_and_existing() -> None:
 
 def test_select_seed_targets_beyond_limit() -> None:
     pages = {
-        "latest": tuple(
-            _item(code=f"X-{i:03d}", title=f"T{i}", external_id=f"id{i}") for i in range(1, 6)
-        )
+        "latest": tuple(_item(code=f"X-{i:03d}", title=f"T{i}", external_id=f"id{i}") for i in range(1, 6))
     }
     candidates = score_browse_pages(pages)
     selected, skipped = select_seed_targets(candidates, limit=2)
@@ -135,9 +127,7 @@ def test_browse_page_key_and_fanza_weights() -> None:
 
 def test_score_browse_pages_merges_fanza_and_javdb() -> None:
     pages = {
-        "rankings_daily": (
-            _item(code="AAA-001", title="Daily", external_id="d1"),
-        ),
+        "rankings_daily": (_item(code="AAA-001", title="Daily", external_id="d1"),),
         "fanza_rankings_daily": (
             DiscoverItem(
                 provider="fanza",

@@ -1,4 +1,5 @@
 """Mobile and Web clients share versioned playlists, not entire membership arrays."""
+
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -21,8 +22,13 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
         runtime = app.state.runtime
         runtime.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_MOBILE_TOKEN"))
         with runtime.database.session() as db:
-            db.add_all([Work(id="a", title="Sea Wind"), Work(id="b", title="Sea Bird"),
-                        Work(id="c", title="Sun", rating_value=4, rating_max=5)])
+            db.add_all(
+                [
+                    Work(id="a", title="Sea Wind"),
+                    Work(id="b", title="Sea Bird"),
+                    Work(id="c", title="Sun", rating_value=4, rating_max=5),
+                ]
+            )
             db.flush()
             db.add(WorkTaxonomy(work_id="c", release_year=2026))
         assert session.get(f"{ROOT}/playlist-summaries").status_code == 401
@@ -34,9 +40,13 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
 
 def test_mobile_pages_keep_manual_order_and_use_card_metadata(client: TestClient) -> None:
     assert "playlist_pages_v1" in client.get("/api/media/v1/capabilities").json()["features"]
-    playlist = client.post("/api/catalog/playlists", json={
-        "name": "Trips", "work_ids": ["c", "a", "b"],
-    }).json()
+    playlist = client.post(
+        "/api/catalog/playlists",
+        json={
+            "name": "Trips",
+            "work_ids": ["c", "a", "b"],
+        },
+    ).json()
     path = f"{ROOT}/playlists/{playlist['id']}/page"
     first = client.get(path, params={"limit": 1}).json()
     assert first["total"] == 3 and first["next_offset"] == 1
@@ -91,6 +101,14 @@ def test_dynamic_playlist_search_intersects_saved_query_and_tracks_changes(clien
     [summary] = client.get(f"{ROOT}/playlist-summaries").json()["items"]
     assert summary["work_count"] == 3 and summary["dynamic"]
     assert client.get(f"{ROOT}/playlist-summaries?work_id=b").json()["items"] == []
-    assert client.post(f"{base}/membership", json={
-        "work_id": "b", "revision": 1, "present": False,
-    }).status_code == 409
+    assert (
+        client.post(
+            f"{base}/membership",
+            json={
+                "work_id": "b",
+                "revision": 1,
+                "present": False,
+            },
+        ).status_code
+        == 409
+    )

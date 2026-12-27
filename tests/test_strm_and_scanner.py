@@ -81,8 +81,12 @@ def test_scanner_indexes_strm_without_opening_remote_media(tmp_path: Path) -> No
         )
 
         historical, _ = repository.upsert_asset(
-            library_id=library.id, path=str(apple_double), size=4,
-            duration_seconds=None, oshash=None, hints=IdentityHints(term="001", mode=QueryMode.TEXT),
+            library_id=library.id,
+            path=str(apple_double),
+            size=4,
+            duration_seconds=None,
+            oshash=None,
+            hints=IdentityHints(term="001", mode=QueryMode.TEXT),
         )
         result = Scanner(repository, default_alias_rules()).scan(library)
         assets = repository.list_assets()
@@ -315,7 +319,10 @@ def test_incremental_scan_batches_unchanged_assets(tmp_path: Path) -> None:
     with database.session() as session:
         repo = Repository(session)
         library = repo.create_library(
-            name="test", root_path=str(folder), recursive=True, organize_template="{title}",
+            name="test",
+            root_path=str(folder),
+            recursive=True,
+            organize_template="{title}",
         )
         scanner = Scanner(repo)
         assert scanner.scan(library).discovered == 52
@@ -347,7 +354,10 @@ def test_scan_batches_media_only_and_checks_each_filter_once(tmp_path: Path) -> 
     with database.session() as session:
         repo = Repository(session)
         library = repo.create_library(
-            name="test", root_path=str(folder), recursive=True, organize_template="{title}",
+            name="test",
+            root_path=str(folder),
+            recursive=True,
+            organize_template="{title}",
         )
         scanner = Scanner(repo, path_filter=filters)
         with (
@@ -356,7 +366,10 @@ def test_scan_batches_media_only_and_checks_each_filter_once(tmp_path: Path) -> 
             patch.object(repo, "get_asset_by_path", side_effect=AssertionError("redundant asset lookup")),
         ):
             result = scanner.scan(
-                library, only_new=True, release_writes=repo.commit, progress=progress.append,
+                library,
+                only_new=True,
+                release_writes=repo.commit,
+                progress=progress.append,
                 completed=lambda path: path.name == "Film-1.strm",
             )
         assert not result.errors and result.discovered == 29 and result.filtered == 1

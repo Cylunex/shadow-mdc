@@ -28,10 +28,12 @@ beforeEach(() => {
   vi.stubGlobal("fetch", request);
   notifyManager.setScheduler(queueMicrotask);
   vi.mocked(api.swipeSites).mockResolvedValue({ sites: directory, unavailable: 0 });
-  vi.mocked(api.swipeFeed).mockResolvedValue({ items: [
-    { site: "hpp:a", id: 1, title: "同名", ticket: "a" },
-    { site: "tvbox:b", id: 1, title: "同名", ticket: "b" },
-  ] });
+  vi.mocked(api.swipeFeed).mockResolvedValue({
+    items: [
+      { site: "hpp:a", id: 1, title: "同名", ticket: "a" },
+      { site: "tvbox:b", id: 1, title: "同名", ticket: "b" },
+    ],
+  });
   el = document.createElement("div");
   root = createRoot(el);
 });
@@ -49,28 +51,53 @@ async function setField(selector: string, value: string) {
   });
 }
 async function submit(index = 0) {
-  await act(async () => { el.querySelectorAll("form")[index]!.dispatchEvent(
-    new Event("submit", { bubbles: true, cancelable: true })); });
+  await act(async () => {
+    el.querySelectorAll("form")[index]!.dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    );
+  });
 }
 
 it("maps each address to one section and surfaces pending counts at both levels", async () => {
   expect(pageViews.size).toBe(sections.reduce((n, row) => n + row.pages.length, 0));
-  await act(async () => root.render(<TopNav view="inbox" badges={{ inbox: 2 }} status="" error={false}
-    onRefresh={vi.fn()} onChange={vi.fn()} />));
+  await act(async () =>
+    root.render(
+      <TopNav
+        view="inbox"
+        badges={{ inbox: 2 }}
+        status=""
+        error={false}
+        onRefresh={vi.fn()}
+        onChange={vi.fn()}
+      />,
+    ),
+  );
   expect(el.querySelector(".top-nav-items [aria-current]")?.textContent).toBe("整理2");
   expect(el.querySelector(".section-nav [aria-current]")?.textContent).toBe("待确认2");
 });
 
 it("searches only on submit, retains both online identities and excludes unsupported sites", async () => {
   const open = vi.fn();
-  request.mockImplementation(async () => Response.json({ items: [{ id: "local", title: "同名" }], total: 1 }));
-  await act(async () => root.render(<QueryClientProvider client={queryClient}><FindView onWork={open} /></QueryClientProvider>));
+  request.mockImplementation(async () =>
+    Response.json({ items: [{ id: "local", title: "同名" }], total: 1 }),
+  );
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <FindView onWork={open} />
+      </QueryClientProvider>,
+    ),
+  );
   await setField('[aria-label="查找影片"]', "同名");
   expect(api.swipeFeed).not.toHaveBeenCalled();
   await submit();
-  expect(api.swipeFeed).toHaveBeenCalledWith(expect.objectContaining({
-    query: "同名", sites: ["hpp:a", "tvbox:b"],
-  }), expect.anything());
+  expect(api.swipeFeed).toHaveBeenCalledWith(
+    expect.objectContaining({
+      query: "同名",
+      sites: ["hpp:a", "tvbox:b"],
+    }),
+    expect.anything(),
+  );
   expect(el.querySelectorAll(".tvbox-film")).toHaveLength(3);
   await act(async () => el.querySelector<HTMLButtonElement>(".local-results button")!.click());
   expect(open).toHaveBeenCalledWith("local");
@@ -84,48 +111,81 @@ it("searches only on submit, retains both online identities and excludes unsuppo
 
 it("filters the directory by capability and never substitutes a different site for a stale link", async () => {
   const open = vi.fn();
-  await act(async () => root.render(<QueryClientProvider client={queryClient}>
-    <SourceCenter navigate={vi.fn()} open={open} />
-  </QueryClientProvider>));
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <SourceCenter navigate={vi.fn()} open={open} />
+      </QueryClientProvider>,
+    ),
+  );
   await setField('[aria-label="接入方式"]', "tvbox");
   await setField('[aria-label="站点能力"]', "search");
   expect(el.querySelectorAll(".flow-list li")).toHaveLength(1);
   await act(async () => el.querySelector<HTMLButtonElement>(".flow-list button")!.click());
   expect(open).toHaveBeenCalledWith("tvbox:b");
-  await act(async () => root.render(<QueryClientProvider client={queryClient}>
-    <StationsView siteId="missing" onSelect={vi.fn()} />
-  </QueryClientProvider>));
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <StationsView siteId="missing" onSelect={vi.fn()} />
+      </QueryClientProvider>,
+    ),
+  );
   expect(el.textContent).toContain("所选站点已不可用");
   expect(api.swipeFeed).not.toHaveBeenCalled();
 });
 
 it("submits only a uniquely matched work ID and keeps ambiguous numbers out of the offline queue", async () => {
-  vi.mocked(api.panStatus).mockResolvedValue(panStatusSchema.parse({
-    provider: "fixture", configured: true, available: true, connected: true, offline_directory_id: "0", reason: "ok",
-  }));
-  request.mockImplementationOnce(async () => Response.json([{ status: "ambiguous" }]))
+  vi.mocked(api.panStatus).mockResolvedValue(
+    panStatusSchema.parse({
+      provider: "fixture",
+      configured: true,
+      available: true,
+      connected: true,
+      offline_directory_id: "0",
+      reason: "ok",
+    }),
+  );
+  request
+    .mockImplementationOnce(async () => Response.json([{ status: "ambiguous" }]))
     .mockImplementationOnce(async () => Response.json([{ status: "matched", work: { id: "work-id" } }]));
   vi.mocked(api.panOfflineIntake).mockRejectedValue(new Error("fixture"));
-  await act(async () => root.render(<IntakeView onOpenWork={vi.fn()} navigate={vi.fn()} onChanged={vi.fn()} />));
-  await setField('form:nth-of-type(2) input', "TEST-1");
-  await setField('input[pattern]', "https://example.com/file");
+  await act(async () =>
+    root.render(<IntakeView onOpenWork={vi.fn()} navigate={vi.fn()} onChanged={vi.fn()} />),
+  );
+  await setField("form:nth-of-type(2) input", "TEST-1");
+  await setField("input[pattern]", "https://example.com/file");
   await submit(1);
   expect(el.textContent).toContain("对应多部作品");
   expect(api.panOfflineIntake).not.toHaveBeenCalled();
-  await setField('form:nth-of-type(2) input', "TEST-2");
+  await setField("form:nth-of-type(2) input", "TEST-2");
   await submit(1);
   expect(api.panOfflineIntake).toHaveBeenCalledWith({ work_id: "work-id", url: "https://example.com/file" });
 });
 
 it("adds a resource to the open work without a number lookup", async () => {
-  vi.mocked(api.panStatus).mockResolvedValue(panStatusSchema.parse({
-    provider: "fixture", configured: true, available: true, connected: true, offline_directory_id: "0", reason: "ok",
-  }));
+  vi.mocked(api.panStatus).mockResolvedValue(
+    panStatusSchema.parse({
+      provider: "fixture",
+      configured: true,
+      available: true,
+      connected: true,
+      offline_directory_id: "0",
+      reason: "ok",
+    }),
+  );
   vi.mocked(api.panOfflineIntake).mockRejectedValue(new Error("fixture"));
-  await act(async () => root.render(<IntakeView work={{ id: "direct", title: "没有番号" }}
-    onOpenWork={vi.fn()} navigate={vi.fn()} onChanged={vi.fn()} />));
+  await act(async () =>
+    root.render(
+      <IntakeView
+        work={{ id: "direct", title: "没有番号" }}
+        onOpenWork={vi.fn()}
+        navigate={vi.fn()}
+        onChanged={vi.fn()}
+      />,
+    ),
+  );
   expect(el.textContent).toContain("没有番号");
-  await setField('input[pattern]', "https://example.com/link");
+  await setField("input[pattern]", "https://example.com/link");
   await submit();
   expect(request).not.toHaveBeenCalled();
   expect(api.panOfflineIntake).toHaveBeenCalledWith({ work_id: "direct", url: "https://example.com/link" });

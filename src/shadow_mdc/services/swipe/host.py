@@ -16,13 +16,23 @@ from urllib.parse import urlencode
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationInfo, field_validator
 
+from ..pan_common import SingleFlight
 from ..tvbox_http import TvBoxError, http_url, open_remote
 from ..tvbox_proxy import connect_proxy
 
 PluginId = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")]
 Identifier = Annotated[str, Field(min_length=1, max_length=256)]
 Action = Literal[
-    "describe", "list", "categories", "resolve", "home", "filters", "suggest", "articles", "detail"
+    "describe",
+    "list",
+    "categories",
+    "resolve",
+    "home",
+    "filters",
+    "suggest",
+    "articles",
+    "detail",
+    "episodes",
 ]
 Filters = Annotated[
     dict[Identifier, Annotated[list[Identifier], Field(min_length=1, max_length=40)]], Field(max_length=24)
@@ -32,6 +42,7 @@ Filters = Annotated[
 class Registration(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     id: PluginId
+    source_id: PluginId | None = None
     hosts: frozenset[str] = Field(max_length=32)
     media_hosts: frozenset[str] = Field(default_factory=frozenset, max_length=64)
     read_post_urls: frozenset[str] = Field(default_factory=frozenset, max_length=24)
@@ -66,6 +77,7 @@ class Registration(BaseModel):
         return hash(
             (
                 self.id,
+                self.source_id,
                 self._proxy,
                 self.hosts,
                 self.media_hosts,
@@ -100,11 +112,22 @@ class Module:
     revision: str
     cache: dict[str, tuple[float, object]] = field(default_factory=dict, compare=False, repr=False)
     responses: dict[bytes, tuple[float, bytes]] = field(default_factory=dict, compare=False, repr=False)
+    inflight: SingleFlight[bytes] = field(default_factory=SingleFlight, compare=False, repr=False)
 
 
 class Selection(BaseModel):
     id: Identifier
     playlistId: Identifier | None = None
+
+
+class Episode(Selection):
+    line: str | None = Field(default=None, max_length=128)
+    title: str = Field(max_length=200)
+    season: int | None = Field(default=None, ge=0)
+    episodeNumber: int | None = Field(default=None, ge=0)
+    index: int | None = Field(default=None, ge=0)
+    ambiguous_line: bool = False
+    truncated_line: bool = False
 
 
 class PageParams(BaseModel):
@@ -118,10 +141,21 @@ class PageParams(BaseModel):
 
 class ResolveParams(BaseModel):
     mediaId: Identifier
+    season: int | None = Field(default=None, ge=0)
     article: bool = False
     entryEpisodeId: Identifier | None
     reason: Literal["play", "preload", "refresh"]
     selection: Selection | None
+    issued: Episode | None = None
+
+
+class EpisodeParams(BaseModel):
+    mediaId: Identifier
+    playlistId: Identifier
+    cursor: str | None = Field(default=None, max_length=2048)
+    offset: int = Field(default=0, ge=0)
+    label: str | None = None
+    season: int | None = Field(default=None, ge=0)
 
 
 class Invocation(BaseModel):
@@ -130,7 +164,7 @@ class Invocation(BaseModel):
     settings: dict[str, str | int | bool | float]
     endpoint: str | None
     action: Action
-    params: PageParams | ResolveParams | None
+    params: PageParams | ResolveParams | EpisodeParams | None
     cached: dict[str, object]
 
 
@@ -291,9 +325,11 @@ async def _fetch(config: Registration, request: Fetch) -> bytes:
 async def _request(module: Module, request: Fetch, refresh: bool) -> bytes:
     """Reuse opt-in, bounded GET responses across detail and playback of this revision."""
     if (
-        request.method != "GET" or request.responseType == "bytes"
+        request.method != "GET"
+        or request.responseType == "bytes"
         or any(k.lower() == "range" for k in request.headers)
-        or not isinstance(request.cache, CacheHint) or not request.cache.ttlSec > 0
+        or not isinstance(request.cache, CacheHint)
+        or not request.cache.ttlSec > 0
     ):
         return await _fetch(module.config, request)
     canonical = json.dumps(
@@ -310,20 +346,27 @@ async def _request(module: Module, request: Fetch, refresh: bool) -> bytes:
         cache[key] = cache.pop(key)
         return hit[1]
     cache.pop(key, None)
-    reply = await _fetch(module.config, request)
-    if len(reply) <= 512 * 1024:
-        envelope = json.loads(reply)
-        if envelope.get("status") == 200:
-            envelope["fromCache"] = True
-            cached = json.dumps(envelope, ensure_ascii=False, allow_nan=False).encode()
-            now = monotonic()
-            for expired in [k for k, (deadline, _) in cache.items() if deadline <= now]:
-                cache.pop(expired, None)
-            size = sum(len(value) for _, value in cache.values())
-            while cache and (len(cache) >= 32 or size + len(cached) > 2 * 1024 * 1024):
-                size -= len(cache.pop(next(iter(cache)))[1])
-            cache[key] = (now + min(request.cache.ttlSec, 60), cached)
-    return reply
+    ttl = min(request.cache.ttlSec, 60)
+
+    async def load() -> bytes:
+        reply = await _fetch(module.config, request)
+        if len(reply) <= 512 * 1024:
+            envelope = json.loads(reply)
+            if envelope.get("status") == 200:
+                envelope["fromCache"] = True
+                cached = json.dumps(envelope, ensure_ascii=False, allow_nan=False).encode()
+                now_inner = monotonic()
+                for expired in [k for k, (deadline, _) in cache.items() if deadline <= now_inner]:
+                    cache.pop(expired, None)
+                size = sum(len(value) for _, value in cache.values())
+                while cache and (len(cache) >= 32 or size + len(cached) > 2 * 1024 * 1024):
+                    size -= len(cache.pop(next(iter(cache)))[1])
+                cache[key] = (now_inner + ttl, cached)
+        return reply
+
+    if refresh:
+        return await load()
+    return await module.inflight.run(key.hex(), load)
 
 
 def _store(module: Module, writes: list[CacheWrite]) -> None:
@@ -345,7 +388,7 @@ def _store(module: Module, writes: list[CacheWrite]) -> None:
 async def invoke(
     module: Module,
     action: Action,
-    params: PageParams | ResolveParams | None = None,
+    params: PageParams | ResolveParams | EpisodeParams | None = None,
 ) -> object:
     config = module.config
     call = Invocation(

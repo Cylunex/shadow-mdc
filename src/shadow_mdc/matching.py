@@ -2,11 +2,12 @@ import re
 import unicodedata
 from collections.abc import Iterable
 from difflib import SequenceMatcher
+from itertools import combinations
 
 from .domain import IdentityHints, MatchEvidence, ProviderRecord, ScoredCandidate
 from .enums import MatchDecision
 from .identity import normalize_identity_value
-from .normalize_code import is_format_equivalent
+from .normalize_code import is_format_equivalent, normalize_code
 
 AUTO_ACCEPT_SCORE = 0.86
 REVIEW_SCORE = 0.48
@@ -53,16 +54,23 @@ def _duration_similarity(expected: float, actual: int) -> float:
 def score_candidate(hints: IdentityHints, record: ProviderRecord) -> ScoredCandidate:
     evidence: list[MatchEvidence] = []
 
-    if hints.code and record.code and not is_format_equivalent(hints.code, record.code):
+    if (
+        hints.code
+        and record.code
+        and not is_format_equivalent(hints.code, record.code)
+        and not is_format_equivalent(hints.possible_volume_code, record.code)
+    ):
         return ScoredCandidate(
             record=record,
             score=0,
             decision=MatchDecision.REJECT,
-            evidence=(MatchEvidence(
-                kind="code_conflict",
-                contribution=0,
-                detail=f"expected={hints.code}; received={record.code}",
-            ),),
+            evidence=(
+                MatchEvidence(
+                    kind="code_conflict",
+                    contribution=0,
+                    detail=f"expected={hints.code}; received={record.code}",
+                ),
+            ),
         )
 
     for algorithm, value in hints.fingerprints.items():
@@ -85,6 +93,17 @@ def score_candidate(hints: IdentityHints, record: ProviderRecord) -> ScoredCandi
         return ScoredCandidate(
             record=record, score=1, decision=MatchDecision.ACCEPT, evidence=tuple(evidence)
         )
+    if known_external:
+        return ScoredCandidate(
+            record=record,
+            score=0,
+            decision=MatchDecision.REJECT,
+            evidence=(
+                MatchEvidence(
+                    kind="external_id_conflict", contribution=0, detail="different ID for requested provider"
+                ),
+            ),
+        )
 
     if (
         hints.source_url
@@ -96,6 +115,31 @@ def score_candidate(hints: IdentityHints, record: ProviderRecord) -> ScoredCandi
             record=record, score=1, decision=MatchDecision.ACCEPT, evidence=tuple(evidence)
         )
 
+    if hints.ambiguous_move:
+        return ScoredCandidate(
+            record=record,
+            score=0.6,
+            decision=MatchDecision.REVIEW,
+            evidence=(
+                MatchEvidence(
+                    kind="ambiguous_move", contribution=0.6, detail="cannot establish a unique previous asset"
+                ),
+            ),
+        )
+    if hints.possible_volume_code:
+        return ScoredCandidate(
+            record=record,
+            score=0.6,
+            decision=MatchDecision.REVIEW,
+            evidence=(
+                MatchEvidence(
+                    kind="ambiguous_edition",
+                    contribution=0.6,
+                    detail=f"edition={hints.code}; possible volume of {hints.possible_volume_code}",
+                ),
+            ),
+        )
+
     score = 0.0
     if (
         hints.code
@@ -105,6 +149,11 @@ def score_candidate(hints: IdentityHints, record: ProviderRecord) -> ScoredCandi
         contribution = 0.92
         score += contribution
         evidence.append(MatchEvidence(kind="code", contribution=contribution, detail="normalized code exact"))
+    elif hints.code and record.code:
+        # The format check above admitted a padded serial or known alias.
+        # Seek independent evidence before treating it as the same title.
+        score = 0.6
+        evidence.append(MatchEvidence(kind="code_format", contribution=score, detail="equivalent format"))
 
     title_hint = hints.title or (hints.term if not hints.code else None)
     if title_hint:
@@ -177,8 +226,53 @@ def candidate_sort_key(score: float, provider: str, external_id: str) -> tuple[f
     return -score, _PROVIDER_PRIORITY.get(provider, 50), provider, external_id
 
 
+def _conflicting_codes(a: ProviderRecord, b: ProviderRecord) -> bool:
+    if not a.code or not b.code or not is_format_equivalent(a.code, b.code):
+        return False
+    if a.provider == b.provider:
+        return a.external_id != b.external_id
+    different_studios = bool(a.studio and b.studio and normalize_title(a.studio) != normalize_title(b.studio))
+    if different_studios and re.fullmatch(r"\d{6}-\d{2,4}", normalize_code(a.code)):
+        return True
+    return bool(
+        different_studios
+        and a.runtime_seconds
+        and b.runtime_seconds
+        and abs(a.runtime_seconds - b.runtime_seconds)
+        > max(300, 0.25 * max(a.runtime_seconds, b.runtime_seconds))
+        and _title_similarity(a.title, b.title) < 0.5
+    )
+
+
 def rank_candidates(hints: IdentityHints, records: Iterable[ProviderRecord]) -> list[ScoredCandidate]:
+    scored = [score_candidate(hints, record) for record in records]
+    accepted = [item for item in scored if item.decision is MatchDecision.ACCEPT]
+    if any(_conflicting_codes(a.record, b.record) for a, b in combinations(accepted, 2)):
+        # Hold the entire group, including an otherwise plausible third source.
+        # A single explicit identity can select one, without merging its rivals.
+        explicit = [
+            item
+            for item in accepted
+            if any(e.kind in {"external_id", "fingerprint", "source_url"} for e in item.evidence)
+        ]
+        conflict = MatchEvidence(
+            kind="identity_conflict",
+            contribution=0,
+            detail="incompatible sources for the same catalogue number",
+        )
+        scored = [
+            item.model_copy(
+                update={
+                    "decision": MatchDecision.REVIEW,
+                    "score": min(item.score, 0.8),
+                    "evidence": (*item.evidence, conflict),
+                }
+            )
+            if item.decision is MatchDecision.ACCEPT and not (len(explicit) == 1 and item is explicit[0])
+            else item
+            for item in scored
+        ]
     return sorted(
-        (score_candidate(hints, record) for record in records),
+        scored,
         key=lambda item: candidate_sort_key(item.score, item.record.provider, item.record.external_id),
     )

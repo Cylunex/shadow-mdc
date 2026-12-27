@@ -37,30 +37,30 @@ from pathlib import Path
 
 import httpx
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
-if str(ROOT / "scripts") not in sys.path:
-    sys.path.insert(0, str(ROOT / "scripts"))
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from actor_avatars import (  # noqa: E402
+from scripts.actor_avatars import (
     detect_image_ext,
     fetch_real_portrait,
     image_filename,
-    is_designed_identicon,
-    is_solid_placeholder,
     theporndb_token_from_env,
 )
-
-from shadow_mdc.http_clients import ExternalClient  # noqa: E402
-from shadow_mdc.actress_aliases import actor_identity_forms  # noqa: E402
-from shadow_mdc.config import Settings  # noqa: E402
-from shadow_mdc.services.gfriends import GfriendsActorImageResolver  # noqa: E402
-from shadow_mdc.services.non_jav_actor_catalog import (  # noqa: E402
+from shadow_mdc.actress_aliases import actor_identity_forms
+from shadow_mdc.config import Settings
+from shadow_mdc.http_clients import ExternalClient
+from shadow_mdc.media.atomicfile import write_bytes
+from shadow_mdc.portraits import is_placeholder, usable_portrait
+from shadow_mdc.services.gfriends import GfriendsActorImageResolver
+from shadow_mdc.services.non_jav_actor_catalog import (
     NonJavActorCatalog,
     NonJavActorCatalogStore,
     NonJavActorProfile,
 )
+
+ROOT = Path(__file__).resolve().parents[1]
 
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -211,6 +211,9 @@ def _store_portrait(
             print(f"    {portrait.source}: undecodable image payload")
             return None
         content = converted
+    if not usable_portrait(content):
+        print(f"    {portrait.source}: rejected unreadable or placeholder bytes")
+        return None
     suffix = detect_image_ext(content) or ".jpg"
     filename = image_filename(profile.name, suffix)
     target = image_dir / filename
@@ -218,13 +221,7 @@ def _store_portrait(
         print(f"    [dry] {portrait.source} -> {filename} ({len(content)} bytes)")
         return profile.model_copy(update={"image_file": filename})
     image_dir.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_suffix(f"{target.suffix}.part")
-    temporary.write_bytes(content)
-    temporary.replace(target)
-    if is_solid_placeholder(target) or is_designed_identicon(target):
-        target.unlink(missing_ok=True)
-        print(f"    {portrait.source}: rejected placeholder bytes")
-        return None
+    write_bytes(target, content)
     notes = f"Portrait from {portrait.source}."
     return profile.model_copy(update={"image_file": filename, "notes": notes})
 
@@ -235,7 +232,7 @@ def _needs_portrait(profile: NonJavActorProfile, image_dir: Path, replace_placeh
     if not replace_placeholders:
         return False
     path = image_dir / profile.image_file
-    return is_solid_placeholder(path) or is_designed_identicon(path)
+    return is_placeholder(path)
 
 
 def main() -> int:
@@ -351,12 +348,12 @@ def main() -> int:
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         backup = data_dir / f"non-jav-actors.json.bak-portraits-{stamp}"
         shutil.copy2(data_dir / "non-jav-actors.json", backup)
-        actors = [
-            updated.get(actor.name, actor) for actor in catalog.actors
-        ]
-        store.save(NonJavActorCatalog.model_validate(
-            {"version": catalog.version, "source": catalog.source, "actors": actors}
-        ))
+        actors = [updated.get(actor.name, actor) for actor in catalog.actors]
+        store.save(
+            NonJavActorCatalog.model_validate(
+                {"version": catalog.version, "source": catalog.source, "actors": actors}
+            )
+        )
         print(f"catalog saved; backup at {backup.name}")
 
     print(

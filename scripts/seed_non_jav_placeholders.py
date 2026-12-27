@@ -7,33 +7,30 @@ import sys
 import unicodedata
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from actor_avatars import (
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.actor_avatars import (
+    _looks_searchable_person_name,
     detect_image_ext,
     fetch_real_portrait,
     image_filename,
-    is_designed_identicon,
-    is_solid_placeholder,
     notes_indicate_placeholder,
     notes_indicate_real_photo,
     theporndb_performer_photo,
     theporndb_token_from_env,
 )
-from actor_avatars import _looks_searchable_person_name
+from shadow_mdc.media.atomicfile import write_bytes, write_text
+from shadow_mdc.portraits import is_placeholder, usable_portrait
+from shadow_mdc.reference_models import catalog_rules
+from shadow_mdc.runtime_data import data_directories
 
-from shadow_mdc.reference_models import catalog_rules  # noqa: E402
-from shadow_mdc.runtime_data import data_directories  # noqa: E402
-
+ROOT = Path(__file__).resolve().parents[1]
 
 CATALOG_PATH = data_directories()[0] / "non-jav-actors.json"
 IMAGE_DIR = data_directories()[0] / "actor-images"
 
-EXTRA_ACTORS = catalog_rules().extra_actors
 
-CHINA_EXTRA = catalog_rules().china_extra
-
-EXTRA_ACTORS = EXTRA_ACTORS + CHINA_EXTRA
+def _strings(value: object) -> list[str]:
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 
 def _normalize(value: str) -> str:
@@ -56,28 +53,24 @@ def _safe_match_names(name: str, aliases: list[str]) -> list[str]:
     return names
 
 
-
-def _clear_actor_images(image_dir: Path, name: str) -> int:
-    removed = 0
-    stem = image_filename(name, ".png").rsplit(".", 1)[0]
-    for leftover in image_dir.glob(f"{stem}.*"):
-        leftover.unlink(missing_ok=True)
-        removed += 1
-    return removed
-
-
 def _should_keep_existing(path: Path, notes: str | None) -> bool:
     if not path.is_file():
         return False
     if notes_indicate_placeholder(notes):
         return False
-    if is_solid_placeholder(path) or is_designed_identicon(path):
+    if is_placeholder(path):
         return False
     if notes_indicate_real_photo(notes):
         return True
     if path.suffix.lower() in {".jpg", ".jpeg", ".webp", ".gif"}:
         return path.stat().st_size >= 2000
-    return path.stat().st_size >= 20_000 and not is_designed_identicon(path)
+    return path.stat().st_size >= 20_000
+
+
+def _latin_primary(value: str) -> bool:
+    letters = sum(ch.isalpha() and ch.isascii() for ch in value)
+    visible = sum(not ch.isspace() for ch in value)
+    return letters >= 4 and letters >= max(1, visible // 2)
 
 
 def main() -> None:
@@ -85,23 +78,23 @@ def main() -> None:
     actors: list[dict[str, object]] = list(catalog["actors"])
     existing = {_normalize(str(actor["name"])) for actor in actors}
 
-    extra_alias_map = catalog_rules().extra_aliases
+    rules = catalog_rules()
 
     added = 0
-    for entry in EXTRA_ACTORS:
-        extra = entry.model_dump()
-        if _normalize(str(extra["name"])) in existing:
+    for entry in (*rules.extra_actors, *rules.china_extra):
+        name = entry.name
+        if _normalize(name) in existing:
             continue
-        aliases = list(extra.get("aliases", []))  # type: ignore[arg-type]
-        name = str(extra["name"])
-        actor = {
+        aliases = list(entry.aliases)
+        category = entry.categories[0] if entry.categories else "non-JAV"
+        actor: dict[str, object] = {
             "name": name,
             "aliases": aliases,
-            "groups": list(extra["groups"]),  # type: ignore[arg-type]
-            "categories": list(extra["categories"]),  # type: ignore[arg-type]
+            "groups": list(entry.groups),
+            "categories": list(entry.categories),
             "match_names": _safe_match_names(name, aliases),
             "image_file": None,
-            "biography": extra.get("biography") or f"Curated {extra['categories'][0]} adult performer seed.",
+            "biography": entry.biography or f"Curated {category} adult performer seed.",
             "notes": "Awaiting real portrait; upload via actor library or re-run portrait seed.",
         }
         actors.append(actor)
@@ -142,8 +135,8 @@ def main() -> None:
         name = str(actor["name"])
         if index == 1 or index % 25 == 0 or index == len(actors):
             print(f"progress {index}/{len(actors)} real_photos={real_photos}", flush=True)
-        extra_aliases = extra_alias_map.get(_normalize(name), [])
-        aliases = list(dict.fromkeys([*actor.get("aliases", []), *extra_aliases]))  # type: ignore[arg-type]
+        extra_aliases = rules.extra_aliases.get(_normalize(name), ())
+        aliases = list(dict.fromkeys([*_strings(actor.get("aliases")), *extra_aliases]))
         actor["aliases"] = aliases
         actor["match_names"] = _safe_match_names(name, aliases)
         notes = str(actor.get("notes") or "") if actor.get("notes") is not None else None
@@ -158,7 +151,7 @@ def main() -> None:
             real_photos += 1
             _count_source(str(actor.get("notes") or ""))
         else:
-            groups = {str(item).casefold() for item in (actor.get("groups") or [])}
+            groups = {str(item).casefold() for item in _strings(actor.get("groups"))}
             skip_groups = {
                 "studio",
                 "tanhua",
@@ -169,12 +162,6 @@ def main() -> None:
                 "xingba",
                 "x-xingba",
             }
-            # Prefer Latin stage names / aliases (TPDB + EN wiki coverage).
-            # CJK primary names are still searchable when romanized aliases exist.
-            def _latin_primary(value: str) -> bool:
-                letters = sum(ch.isalpha() and ch.isascii() for ch in value)
-                visible = sum(not ch.isspace() for ch in value)
-                return letters >= 4 and letters >= max(1, visible // 2)
 
             name_values = [name, *aliases]
             has_latin = any(_latin_primary(value) for value in name_values)
@@ -194,41 +181,55 @@ def main() -> None:
                     photo = theporndb_performer_photo(name, aliases, token)
                     if photo is not None:
                         fetched = (photo, "Portrait from ThePornDB performer image.")
-            if fetched is not None:
+            if fetched is not None and usable_portrait(fetched[0]):
                 content, source_note = fetched
                 ext = detect_image_ext(content) or ".jpg"
                 filename = image_filename(name, ext)
-                deleted_placeholders += _clear_actor_images(IMAGE_DIR, name)
-                (IMAGE_DIR / filename).write_bytes(content)
+                write_bytes(IMAGE_DIR / filename, content)
                 actor["image_file"] = filename
                 actor["notes"] = source_note
                 real_photos += 1
                 _count_source(source_note)
             else:
-                deleted_placeholders += _clear_actor_images(IMAGE_DIR, name)
                 actor["image_file"] = None
                 if notes_indicate_placeholder(notes) or not notes:
                     actor["notes"] = "No public portrait found; UI shows initials until upload."
                 without_image += 1
 
         if not actor.get("biography"):
-            cats = ", ".join(actor.get("categories") or [])  # type: ignore[arg-type]
+            cats = ", ".join(_strings(actor.get("categories")))
             actor["biography"] = f"Seeded non-JAV performer ({cats})."
-
-    referenced = {str(actor.get("image_file")) for actor in actors if actor.get("image_file")}
-    for path_item in IMAGE_DIR.iterdir():
-        if not path_item.is_file():
-            continue
-        if path_item.name in referenced:
-            continue
-        if is_solid_placeholder(path_item) or is_designed_identicon(path_item):
-            path_item.unlink(missing_ok=True)
-            deleted_placeholders += 1
 
     actors.sort(key=lambda item: str(item["name"]).casefold())
     catalog["actors"] = actors
     catalog["source"] = "avtor.txt+real-portraits"
-    CATALOG_PATH.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_text(CATALOG_PATH, json.dumps(catalog, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    obsolete: list[Path] = []
+    referenced = {str(actor.get("image_file")) for actor in actors if actor.get("image_file")}
+    for path_item in IMAGE_DIR.iterdir():
+        if not path_item.is_file() or path_item.suffix.casefold() not in {
+            ".jpg",
+            ".png",
+            ".jpeg",
+            ".webp",
+            ".gif",
+        }:
+            continue
+        if path_item.name in referenced:
+            continue
+        try:
+            if is_placeholder(path_item):
+                obsolete.append(path_item)
+        except (ValueError, OSError):
+            continue
+
+    if obsolete:
+        plan = IMAGE_DIR.parent / "actor-placeholder-cleanup.json"
+        write_text(plan, json.dumps([item.name for item in obsolete], ensure_ascii=False, indent=2))
+        for item in obsolete:
+            item.unlink(missing_ok=True)
+            deleted_placeholders += 1
+
     print(
         f"actors={len(actors)} added={added} real_photos={real_photos} "
         f"kept_existing={kept_existing} without_image={without_image} "

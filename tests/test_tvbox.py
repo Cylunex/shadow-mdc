@@ -89,9 +89,14 @@ def test_import_and_play_without_relay(tmp_path: Path, monkeypatch: pytest.Monke
         sites = client.get(prefix + "/sites", headers=headers).json()["items"]
         assert len(sites) == 1
         skill_headers = {"Authorization": "Bearer REPLACE_OPERATOR_TOKEN", "X-Catalog-Owner": "test-owner"}
-        receipt = client.post("/api/skill/v1/call", headers=skill_headers, json={
-            "name": "tvbox.status", "arguments": {"job_id": job_id},
-        }).json()
+        receipt = client.post(
+            "/api/skill/v1/call",
+            headers=skill_headers,
+            json={
+                "name": "tvbox.status",
+                "arguments": {"job_id": job_id},
+            },
+        ).json()
         assert receipt["ok"] and receipt["result"]["result"] == result
         site_id = sites[0]["id"]
         assert client.post(f"{prefix}/imports", headers=headers, json={}).status_code in (404, 405)
@@ -114,7 +119,8 @@ def test_import_and_play_without_relay(tmp_path: Path, monkeypatch: pytest.Monke
         episode_id = detail["episodes"][0]["id"]
         signature = "updated"
         resolved = client.post(item_path + "/resolve", headers=headers, json={"episode_id": episode_id})
-        assert resolved.json() == {
+        legacy = {"url", "mime_type", "headers"}
+        assert {key: resolved.json()[key] for key in legacy} == {
             "url": "https://example.com/stream?sig=updated",
             "mime_type": "application/vnd.apple.mpegurl",
             "headers": {"User-Agent": "TVBox"},
@@ -123,7 +129,38 @@ def test_import_and_play_without_relay(tmp_path: Path, monkeypatch: pytest.Monke
         backup = detail["episodes"][-1]
         assert backup["line"] == "线路二"
         fallback = client.post(item_path + "/resolve", headers=headers, json={"episode_id": backup["id"]})
-        assert fallback.json() == resolved.json()
+        assert {key: fallback.json()[key] for key in legacy} == {key: resolved.json()[key] for key in legacy}
+        assert fallback.json()["chosen"]["id"] == episode_id
+        assert fallback.json()["requested_episode_id"] == backup["id"]
+        assert fallback.json()["attempt_id"] != resolved.json()["attempt_id"]
+        assert fallback.json()["fallback_reason"] == "probe_failed"
+        watch = client.post(item_path + "/watch", headers=headers, json={"episode_id": backup["id"]})
+        assert watch.json()["actual_source_id"] == watch.json()["chosen"]["id"] == episode_id
+        assert watch.json()["chosen"]["line"] == "线路一"
+        assert watch.json()["chosen"]["number"] == 1
+        assert watch.json()["headers"] == {} and watch.json()["url"].startswith(prefix + "/stream/")
+        assert "example.com" not in watch.text
+        locked = client.post(
+            item_path + "/watch", headers=headers, json={"episode_id": backup["id"], "policy": "locked"}
+        )
+        assert locked.status_code == 502
+        for swipe, auth in (("/api/media/v1/swipe", headers), ("/api/swipe/v1", {})):
+            swipe_pick = {
+                "site": f"tvbox:{site_id}",
+                "ticket": item["id"],
+                "selection": {"id": backup["id"]},
+                "policy": "auto",
+            }
+            reply = client.post(swipe + "/resolve", headers=auth, json=swipe_pick).raise_for_status().json()
+            assert reply["chosen"]["id"] == reply["actual_source_id"] == episode_id
+            assert reply["requested_episode_id"] == backup["id"]
+            assert reply["chosen"]["episodeNumber"] == 1 and reply["chosen"]["season"] is None
+            assert reply["fallback_reason"] == "probe_failed" and reply["attempt_id"]
+            assert reply["qualities"][0]["source_id"] == episode_id
+            assert reply["qualities"][0]["label"] == "线路一"
+            assert reply["qualities"][0]["url"].startswith(swipe + "/tvbox/stream/")
+            swipe_pick["policy"] = "locked"
+            assert client.post(swipe + "/resolve", headers=auth, json=swipe_pick).status_code == 502
         assert any(url.endswith("/bad.ts") for url in calls)
         missing = client.post(
             item_path + "/resolve", headers=headers, json={"episode_id": detail["episodes"][1]["id"]}

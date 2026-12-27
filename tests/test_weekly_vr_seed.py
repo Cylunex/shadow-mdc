@@ -125,10 +125,7 @@ def test_score_and_select_prefer_fanza_weekly() -> None:
     ranked = score_hits(hits)
     assert ranked[0].code == "SAVR-1135"
     selected, skipped = select_seed_targets(
-        [
-            c.model_copy(update={"state": "in_library"}) if c.code == "EXIST-001" else c
-            for c in ranked
-        ],
+        [c.model_copy(update={"state": "in_library"}) if c.code == "EXIST-001" else c for c in ranked],
         limit=2,
     )
     assert [c.code or c.key for c in selected] == ["SAVR-1135", "slr:scene-1"]
@@ -141,9 +138,7 @@ def test_parse_slr_and_deovr_fixtures() -> None:
     assert all(h.provider == "slr" for h in slr)
     assert all("/scenes/" in h.source_url for h in slr)
 
-    deovr = parse_deovr_trending_html(
-        (FIXTURES / "deovr_trending.html").read_text(encoding="utf-8")
-    )
+    deovr = parse_deovr_trending_html((FIXTURES / "deovr_trending.html").read_text(encoding="utf-8"))
     assert len(deovr) >= 3
     assert all(h.provider == "deovr" for h in deovr)
     assert deovr[0].title

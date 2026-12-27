@@ -11,10 +11,13 @@ function media(duration = 300): HTMLVideoElement {
 
 describe("browser playback progress", () => {
   const disposers: (() => void)[] = [];
-  function bind(video: HTMLVideoElement, key?: string, position?: number) {
+  function bind(video: HTMLVideoElement, key?: string, position?: number | null) {
     const dispose = trackPlaybackProgress(video, key, position);
     disposers.push(dispose);
-    return () => { dispose(); disposers.splice(disposers.indexOf(dispose), 1); };
+    return () => {
+      dispose();
+      disposers.splice(disposers.indexOf(dispose), 1);
+    };
   }
   beforeEach(() => vi.stubGlobal("localStorage", memoryStorage()));
   afterEach(() => {
@@ -55,6 +58,44 @@ describe("browser playback progress", () => {
     bind(retry, "work:a");
     retry.dispatchEvent(new Event("loadedmetadata"));
     expect(retry.currentTime).toBe(80);
+  });
+
+  it.each([null, 0, 12.5])("distinguishes a requested time %s from ordinary resume", (position) => {
+    remember();
+    const video = media();
+    const stop = bind(video, "work:a", position);
+    video.dispatchEvent(new Event("loadedmetadata"));
+    expect(video.currentTime).toBe(position ?? 80);
+    video.dispatchEvent(new Event("seeked"));
+    video.dispatchEvent(new Event("pause"));
+    stop();
+    expect(workPositions().get("a")?.seconds).toBe(80);
+  });
+
+  it("records an explicit jump only after playback starts", () => {
+    remember();
+    const video = media();
+    const stop = bind(video, "work:a", 12.5);
+    video.dispatchEvent(new Event("loadedmetadata"));
+    video.dispatchEvent(new Event("seeked"));
+    video.dispatchEvent(new Event("timeupdate"));
+    expect(workPositions().get("a")?.seconds).toBe(80);
+    video.dispatchEvent(new Event("playing"));
+    video.currentTime = 16;
+    stop();
+    expect(workPositions().get("a")?.seconds).toBe(16);
+  });
+
+  it("reports an invalid explicit jump and preserves history", () => {
+    remember();
+    const video = media(70);
+    const unavailable = vi.fn();
+    const stop = trackPlaybackProgress(video, "work:a", 70, unavailable);
+    video.dispatchEvent(new Event("loadedmetadata"));
+    expect(unavailable).toHaveBeenCalledOnce();
+    video.dispatchEvent(new Event("pause"));
+    stop();
+    expect(workPositions().get("a")?.seconds).toBe(80);
   });
 
   it("clears completed progress and ignores late pause events", () => {
@@ -105,7 +146,11 @@ describe("browser playback progress", () => {
   });
 
   it("bounds retained positions and discards expired or invalid entries", () => {
-    const entries = Array.from({ length: 210 }, (_, i) => ({ key: `work:${i}`, seconds: 50, updatedAt: Date.now() }));
+    const entries = Array.from({ length: 210 }, (_, i) => ({
+      key: `work:${i}`,
+      seconds: 50,
+      updatedAt: Date.now(),
+    }));
     entries.push({ key: "expired", seconds: 80, updatedAt: 1 });
     entries.push({ key: "invalid", seconds: -1, updatedAt: Date.now() });
     window.localStorage.setItem("shadow-mdc:playback:v1", JSON.stringify(entries));
@@ -119,12 +164,16 @@ describe("browser playback progress", () => {
   it("keeps playback usable when storage is corrupt or unavailable", () => {
     window.localStorage.setItem("shadow-mdc:playback:v1", "bad json");
     expect(() => remember()).not.toThrow();
-    vi.spyOn(window.localStorage, "getItem").mockImplementation(() => { throw new Error("blocked"); });
-    vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("quota"); });
+    vi.spyOn(window.localStorage, "getItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
+      throw new Error("quota");
+    });
     expect(() => remember()).not.toThrow();
   });
 
-  it.each([Infinity, NaN, 0])("waits for a real duration after metadata reported %s", initial => {
+  it.each([Infinity, NaN, 0])("waits for a real duration after metadata reported %s", (initial) => {
     remember();
     const video = media(initial);
     bind(video, "work:a");
@@ -173,15 +222,21 @@ describe("browser playback progress", () => {
 
   it("shows recent library positions, including legacy entries with no duration", () => {
     const now = Date.now();
-    localStorage.setItem("shadow-mdc:playback:v1", JSON.stringify([
-      { key: "work:a:version:cut", seconds: 63, updatedAt: now },
-      { key: "work:a:version:old", seconds: 91, duration: 180, updatedAt: now - 100 },
-      { key: "tvbox:a", seconds: 55, updatedAt: now },
-      { key: "work:b", seconds: 200, duration: 100, updatedAt: now },
-      { key: "work:c", seconds: 1, updatedAt: now },
-      { key: "work:d", seconds: 10, updatedAt: 1 },
-    ]));
-    expect([...workPositions()]).toEqual([["a", { seconds: 63 }], ["b", { seconds: 200 }]]);
+    localStorage.setItem(
+      "shadow-mdc:playback:v1",
+      JSON.stringify([
+        { key: "work:a:version:cut", seconds: 63, updatedAt: now },
+        { key: "work:a:version:old", seconds: 91, duration: 180, updatedAt: now - 100 },
+        { key: "tvbox:a", seconds: 55, updatedAt: now },
+        { key: "work:b", seconds: 200, duration: 100, updatedAt: now },
+        { key: "work:c", seconds: 1, updatedAt: now },
+        { key: "work:d", seconds: 10, updatedAt: 1 },
+      ]),
+    );
+    expect([...workPositions()]).toEqual([
+      ["a", { seconds: 63 }],
+      ["b", { seconds: 200 }],
+    ]);
     expect(playbackTime(63.5)).toBe("01:03");
     expect(playbackTime(3661)).toBe("01:01:01");
   });
@@ -195,10 +250,13 @@ describe("browser playback progress", () => {
     const video = media();
     const key = "work:abc:version:part-2";
     const now = Date.now();
-    localStorage.setItem("shadow-mdc:playback:v1", JSON.stringify([
-      { key, seconds: 43, updatedAt: now - 1 },
-      { key: "work:abc:ep:part-2:version:part-2", seconds: 96, updatedAt: now },
-    ]));
+    localStorage.setItem(
+      "shadow-mdc:playback:v1",
+      JSON.stringify([
+        { key, seconds: 43, updatedAt: now - 1 },
+        { key: "work:abc:ep:part-2:version:part-2", seconds: 96, updatedAt: now },
+      ]),
+    );
     bind(video, key);
     video.dispatchEvent(new Event("loadedmetadata"));
     expect(video.currentTime).toBe(96);

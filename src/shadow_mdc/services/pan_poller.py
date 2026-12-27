@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import time
@@ -22,7 +23,7 @@ from ..db.models import ExternalIdentity, Work
 from ..db.repository import Database, Repository
 from ..media.artwork import ArtworkStore
 from .archive_result import content_title
-from .emby_notify import EmbyNotifier
+from .emby_notify import EmbyNotifier, notify_target
 from .media_server import MediaServerStore
 from .obsolete_exports import ObsoleteExportDrainResult, ObsoleteExportQueue
 from .offline_control import OfflineRecoveryController
@@ -42,6 +43,7 @@ from .pan import (
     RemoteVideo,
     ScanPacer,
     SourceChangedError,
+    SourceFingerprint,
     is_file_gone_error,
     write_offline_strm_changed,
 )
@@ -154,6 +156,8 @@ class PanOfflinePoller:
         self.maintenance = StrmMaintenanceStatus()
         self._state_path = (data_dir / "pan" / "strm-maintenance.json") if data_dir else None
         self._openlist_misses: dict[str, int] = {}
+        self._miss_source: SourceFingerprint | None = None
+        self._walk_sources: dict[str, str] = {}
         self.recovery = OfflineRecoveryController(database=database, pan=pan)
         self.obsolete_exports = ObsoleteExportQueue(
             (data_dir / "pan" / "obsolete-export-codes.json") if data_dir else None
@@ -176,6 +180,9 @@ class PanOfflinePoller:
         except (OSError, ValueError):
             return
         if isinstance(payload, dict):
+            bindings = payload.get("walk_sources")
+            if isinstance(bindings, dict):
+                self._walk_sources = {key: value for key, value in bindings.items() if isinstance(value, str)}
             self.maintenance.last_reconcile_at = payload.get("last_reconcile_at")
             self.maintenance.last_reconcile = payload.get("last_reconcile") or {}
             self.maintenance.last_rewrite_at = payload.get("last_rewrite_at")
@@ -191,6 +198,7 @@ class PanOfflinePoller:
         if self._state_path is None:
             return
         payload = {
+            "walk_sources": self._walk_sources,
             "last_reconcile_at": self.maintenance.last_reconcile_at,
             "last_reconcile": self.maintenance.last_reconcile,
             "last_rewrite_at": self.maintenance.last_rewrite_at,
@@ -325,24 +333,95 @@ class PanOfflinePoller:
             self._task_events.notify()
         return True
 
+    def _pin_walk(self, task_id: str, source: SourceFingerprint) -> bool:
+        """Persist ownership only. Neither backend supplies a stable directory snapshot version."""
+        identity = json.dumps(
+            [source.backend, source.account_scope or source.account_id, source.directory_id]
+        )
+        key = hashlib.sha256(identity.encode()).hexdigest()
+        if task_id in self._walk_sources:
+            return self._walk_sources[task_id] == key
+        self._walk_sources[task_id] = key
+        try:
+            self._save_state()
+        except OSError:
+            self._walk_sources.pop(task_id, None)
+            raise
+        return True
+
+    def _finish_walk(self, task_id: str) -> None:
+        if self._walk_sources.pop(task_id, None) is not None:
+            self._save_state()
+
+    def _active_walks(self, ids: list[str], source: SourceFingerprint) -> set[str]:
+        allowed = {key for key in ids if self._pin_walk(key, source)}
+        paused = set(ids) - allowed
+        if paused:
+            with self._database.session() as session:
+                repo = Repository(session)
+                message = "网盘来源已变更。请切回原账号和挂载目录后重试"
+                for key in paused:
+                    row = repo.get_pan_offline_task(key)
+                    if (
+                        row
+                        and row.status == "running"
+                        and row.error != message
+                        and not load_recovery(row).action
+                    ):
+                        repo.update_pan_offline_task(row, error=message)
+        return allowed
+
+    def _defer_directory(
+        self,
+        task_id: str,
+        work_id: str,
+        source: SourceFingerprint,
+        reason: str,
+    ) -> None:
+        """Preserve existing paths and recovery decisions until a full walk succeeds."""
+        if self._pan.source_fingerprint() != source:
+            return
+        with self._database.session() as session:
+            repo = Repository(session)
+            row = repo.get_pan_offline_task(task_id)
+            if row is None or row.work_id != work_id:
+                return
+            state = load_recovery(row)
+            if state.action or not (
+                row.status == "running" or (row.status == "done" and state.existing_result_pending)
+            ):
+                return
+            repo.update_pan_offline_task(
+                row,
+                status="running",
+                progress=min(row.progress, 99.0),
+                error=f"目录尚未核实。将在下次轮询重新读取 ({reason})",
+            )
+
     async def poll_once(self) -> bool:
         if self._pan.config_store.load().pan_backend == "openlist":
             return await self.poll_openlist_once()
         with self._database.session() as session:
             repo = Repository(session)
-            had_running = bool(repo.list_running_pan_offline_tasks(backend="115_open"))
-        if not had_running:
+            running = [row.id for row in repo.list_running_pan_offline_tasks(backend="115_open")]
+        if not running:
             return await self._finish_poll("115_open", had_running=False)
 
         status = self._pan.status()
         if not status.get("connected"):
             return True
 
+        source = self._pan.source_fingerprint()
+        allowed = self._active_walks(running, source)
+        if not allowed:
+            return True
         client = self._pan.get_client()
         by_hash: dict[str, dict[str, object]] = {}
         try:
             for page in range(1, 4):
                 listing = await client.get_task_list(page=page)
+                if self._pan.source_fingerprint() != source:
+                    return True
                 for task in listing.get("tasks") or []:
                     if isinstance(task, dict) and task.get("info_hash"):
                         by_hash[str(task["info_hash"]).upper()] = task
@@ -357,6 +436,8 @@ class PanOfflinePoller:
         with self._database.session() as session:
             repo = Repository(session)
             for row in repo.list_running_pan_offline_tasks(backend="115_open"):
+                if row.id not in allowed:
+                    continue
                 remote = by_hash.get(row.info_hash.upper())
                 if remote is None:
                     continue
@@ -401,12 +482,18 @@ class PanOfflinePoller:
 
         cfg = self._pan.config_store.load()
         for completion in completions:
+            if self._pan.source_fingerprint() != source:
+                return True
             await self._complete(completion, cfg)
 
+        if self._pan.source_fingerprint() != source:
+            return True
         return await self._finish_poll("115_open", had_running=True)
 
     async def _complete(self, completion: _Completion, cfg: PanSettings) -> None:
         source = self._pan.source_fingerprint()
+        if not self._pin_walk(completion.task_id, source):
+            return
         client = self._pan.get_client()
         remote_name = completion.name
         remote_path = remote_name
@@ -432,6 +519,12 @@ class PanOfflinePoller:
                     remote_path = "/".join(parts)
             except Exception:
                 logger.debug("115 folder info failed for %s", completion.file_id, exc_info=True)
+                if cfg.strm_enabled:
+                    self._defer_directory(completion.task_id, completion.work_id, source, "115 目录信息异常")
+                    return
+
+        if self._pan.source_fingerprint() != source:
+            return
 
         with self._database.session() as session:
             repo = Repository(session)
@@ -461,8 +554,17 @@ class PanOfflinePoller:
                     videos = await client.walk_videos(completion.file_id, pacer=ScanPacer())
                 except Exception as exc:
                     logger.warning("115 walk failed for %s: %s", completion.file_id, type(exc).__name__)
+                    self._defer_directory(completion.task_id, completion.work_id, source, "115 目录读取失败")
+                    return
+            elif cfg.strm_mode == "relay":
+                self._defer_directory(completion.task_id, completion.work_id, source, "115 文件 ID 缺失")
+                return
+            if self._pan.source_fingerprint() != source:
+                return
+            if isinstance(videos, VideoListing) and (not videos.complete or not videos):
+                self._defer_directory(completion.task_id, completion.work_id, source, "115 目录不完整")
+                return
             if videos:
-                complete = not isinstance(videos, VideoListing) or videos.complete
                 prefix = "/".join(ancestors)
                 videos = [
                     RemoteVideo(
@@ -493,11 +595,13 @@ class PanOfflinePoller:
                             identities=identities,
                             series_names=repo.series_names_for_work(work.id) if work is not None else None,
                             source_scope=export_source_scope(source),
-                            complete=complete,
+                            complete=True,
                         )
                     export_dir = export_result.directory
                     strm_path = str(export_result.strm_paths[0]) if export_result.strm_paths else None
                     await self._fetch_subtitle(code, export_result)
+                except SourceChangedError:
+                    return
                 except Exception as exc:
                     logger.warning("STRM export failed: %s: %s", type(exc).__name__, exc)
                     error = f"STRM export failed: {exc}"[:500]
@@ -517,10 +621,17 @@ class PanOfflinePoller:
                 except Exception as exc:
                     logger.warning("STRM write failed: %s", type(exc).__name__)
 
+        if self._pan.source_fingerprint() != source:
+            return
         with self._database.session() as session:
             repo = Repository(session)
             row = repo.get_pan_offline_task(completion.task_id)
-            if row is not None:
+            if (
+                row is not None
+                and row.work_id == completion.work_id
+                and row.status == "running"
+                and not load_recovery(row).action
+            ):
                 repo.update_pan_offline_task(
                     row,
                     status="done",
@@ -531,6 +642,7 @@ class PanOfflinePoller:
                     strm_path=strm_path,
                     error=error,
                 )
+        self._finish_walk(completion.task_id)
         if export_result is not None:
             self._notify_export(export_result, cfg)
         elif export_dir is not None:
@@ -572,16 +684,27 @@ class PanOfflinePoller:
         service = self._pan.openlist
         if not service.configured():
             return True
+        source = self._pan.source_fingerprint()
+        if source != self._miss_source:
+            self._openlist_misses.clear()
+            self._miss_source = source
+        allowed = self._active_walks([item[0] for item in rows], source)
+        if not allowed:
+            return True
         try:
             snapshot = await service.task_snapshot()
         except Exception as exc:
             logger.warning("OpenList task listing failed: %s", type(exc).__name__)
             return True
 
+        if self._pan.source_fingerprint() != source:
+            return True
         finished: list[tuple[str, str, str | None, datetime | None]] = []
         with self._database.session() as session:
             repo = Repository(session)
             for task_id, _work_id, info_hash, remote_id, target, url, created_at in rows:
+                if task_id not in allowed:
+                    continue
                 row = repo.get_pan_offline_task(task_id)
                 if row is None or row.status not in {"running", "done"}:
                     continue
@@ -605,8 +728,12 @@ class PanOfflinePoller:
                     state.stalled = False
                     state.reason = None
                     repo.update_pan_offline_task(
-                        row, status="running", progress=0.0, remote_task_id=task.id or None,
-                        error=None, recovery_json=state.to_dict(),
+                        row,
+                        status="running",
+                        progress=0.0,
+                        remote_task_id=task.id or None,
+                        error=None,
+                        recovery_json=state.to_dict(),
                     )
                     finished.append((task_id, target, url, None))
                     continue
@@ -647,16 +774,20 @@ class PanOfflinePoller:
                         row, progress=99.0, remote_task_id=task.id or None, error="transferring"
                     )
                     continue
-                repo.update_pan_offline_task(row, progress=100.0, remote_task_id=task.id or None)
+                repo.update_pan_offline_task(row, progress=99.0, remote_task_id=task.id or None)
                 finished.append((task_id, target, url, created_at))
 
         cfg = self._pan.config_store.load()
         listings: dict[str, list[OpenListEntry] | None] = {}
         for done_id, done_target, done_url, started_at in finished:
+            if self._pan.source_fingerprint() != source:
+                return True
             try:
                 await self._complete_openlist(done_id, done_target, done_url, started_at, cfg, listings)
             except Exception as exc:
                 logger.warning("OpenList completion failed: %s", type(exc).__name__)
+        if self._pan.source_fingerprint() != source:
+            return True
         return await self._finish_poll("openlist", had_running=True)
 
     async def _complete_openlist(
@@ -669,6 +800,8 @@ class PanOfflinePoller:
         listings: dict[str, list[OpenListEntry] | None],
     ) -> None:
         source = self._pan.source_fingerprint()
+        if not self._pin_walk(task_id, source):
+            return
         with self._database.session() as session:
             repo = Repository(session)
             row = repo.get_pan_offline_task(task_id)
@@ -695,31 +828,46 @@ class PanOfflinePoller:
             path = str(PurePosixPath(target) / verified_name)
             try:
                 info = await service.client().get(path)
+                if info.get("name") != verified_name or info.get("is_dir") not in (True, False):
+                    self._defer_directory(task_id, work_id, source, "OpenList 目录信息不完整")
+                    return
             except OpenListApiError as exc:
                 if isinstance(exc, OpenListAuthError) or not looks_like_not_found(str(exc)):
                     raise
                 info = {}
             sign = info.get("sign")
             entry = (
-                OpenListEntry(name=verified_name, path=path, is_dir=bool(info.get("is_dir")),
-                              size=info.get("size") if isinstance(info.get("size"), int) else None,
-                              sign=sign if isinstance(sign, str) else None)
-                if info.get("name") == verified_name else None
+                OpenListEntry(
+                    name=verified_name,
+                    path=path,
+                    is_dir=bool(info.get("is_dir")),
+                    size=info.get("size") if isinstance(info.get("size"), int) else None,
+                    sign=sign if isinstance(sign, str) else None,
+                )
+                if info.get("name") == verified_name
+                else None
             )
         else:
             if target not in listings:
                 listings[target] = None  # A failed listing is also shared within this poll.
-                listings[target] = await service.list_all(target, refresh=True)
+                try:
+                    listings[target] = await service.list_all(target, refresh=True)
+                except Exception as exc:
+                    logger.warning("OpenList directory read failed: %s", type(exc).__name__)
             entries = listings[target]
             if entries is None:
+                self._defer_directory(task_id, work_id, source, "OpenList 目录读取失败")
                 return
             entry = await service.find_result(
-                target, work_code=work_code, display_name=magnet_display_name(url),
-                since=since, entries=entries,
+                target,
+                work_code=work_code,
+                display_name=magnet_display_name(url),
+                since=since,
+                entries=entries,
             )
+        if source != self._pan.source_fingerprint():
+            return
         if entry is None:
-            if source != self._pan.source_fingerprint():
-                return
             misses = self._miss(task_id)
             limit = OPENLIST_RESULT_LIMIT if had_task else OPENLIST_MISSING_LIMIT
             if misses >= limit:
@@ -774,9 +922,16 @@ class PanOfflinePoller:
                 videos = await service.walk_videos(entry, pacer=ScanPacer())
             except Exception as exc:
                 logger.warning("OpenList walk failed: %s", type(exc).__name__)
-                error = f"OpenList walk failed: {type(exc).__name__}"
+                self._defer_directory(task_id, work_id, source, "OpenList 目录遍历失败")
+                return
+            if source != self._pan.source_fingerprint():
+                return
+            if isinstance(videos, VideoListing) and (
+                not videos.complete or (entry.is_dir and not videos and not videos.archive_result)
+            ):
+                self._defer_directory(task_id, work_id, source, "OpenList 目录不完整")
+                return
             if videos:
-                complete = not isinstance(videos, VideoListing) or videos.complete
                 if needs_art and self._data_dir is not None:
                     await self._acquire_artwork(work_id)
                 try:
@@ -796,10 +951,12 @@ class PanOfflinePoller:
                             identities=identities,
                             series_names=repo.series_names_for_work(work.id) if work is not None else None,
                             source_scope=export_source_scope(source),
-                            complete=complete,
+                            complete=True,
                         )
                     strm_path = str(export_result.strm_paths[0]) if export_result.strm_paths else None
                     await self._fetch_subtitle(code, export_result)
+                except SourceChangedError:
+                    return
                 except Exception as exc:
                     logger.warning("STRM export failed: %s: %s", type(exc).__name__, exc)
                     error = f"STRM export failed: {exc}"[:500]
@@ -808,6 +965,8 @@ class PanOfflinePoller:
                 if not archive:
                     error = f"no video files found under {entry.path}"
 
+        if source != self._pan.source_fingerprint():
+            return
         with self._database.session() as session:
             repo = Repository(session)
             row = repo.get_pan_offline_task(task_id)
@@ -820,7 +979,9 @@ class PanOfflinePoller:
                 state.archive_result = archive
                 current = repo.get_work(row.work_id) if row.work_id and row.work_id == work_id else None
                 if (
-                    current and row.info_hash and not current.primary_code
+                    current
+                    and row.info_hash
+                    and not current.primary_code
                     and current.title == f"magnet-{row.info_hash[:12].lower()}"
                     and "title" not in (current.field_locks or [])
                     and (current.field_sources or {}).get("title") == "magnet-ingest"
@@ -838,6 +999,7 @@ class PanOfflinePoller:
                     error=error,
                     recovery_json=state.to_dict(),
                 )
+        self._finish_walk(task_id)
         if export_result is not None:
             self._notify_export(export_result, cfg)
 
@@ -879,7 +1041,10 @@ class PanOfflinePoller:
             self.maintenance.running = "rewrite"
             try:
                 result = await asyncio.to_thread(
-                    rewrite_strm_tree, Path(cfg.strm_output_root), cfg, previous_settings=previous_settings,
+                    rewrite_strm_tree,
+                    Path(cfg.strm_output_root),
+                    cfg,
+                    previous_settings=previous_settings,
                 )
             finally:
                 self.maintenance.running = None
@@ -914,11 +1079,18 @@ class PanOfflinePoller:
             try:
                 if old_root:
                     result = await asyncio.to_thread(
-                        migrate_strm_tree, Path(old_root), new_root, cfg, previous_settings=old_settings,
+                        migrate_strm_tree,
+                        Path(old_root),
+                        new_root,
+                        cfg,
+                        previous_settings=old_settings,
                     )
                 else:
                     rewrite = await asyncio.to_thread(
-                        rewrite_strm_tree, new_root, cfg, previous_settings=old_settings,
+                        rewrite_strm_tree,
+                        new_root,
+                        cfg,
+                        previous_settings=old_settings,
                     )
                     result = MigrateResult(new_root=new_root, rewrite=rewrite)
             finally:
@@ -955,7 +1127,6 @@ class PanOfflinePoller:
         }
         self._save_state()
         return result
-
 
     async def rematerialize(self, previous_settings: PanSettings | None = None) -> RematerializeResult:
         """Apply current ``strm_layout_template`` to managed export folders."""
@@ -1000,12 +1171,8 @@ class PanOfflinePoller:
             moves = {str(source): str(target) for source, target in result.moved}
             with self._database.session() as session:
                 Repository(session).rebase_pan_offline_strm_paths(moves)
-            self._notifier.enqueue(
-                [map_to_emby_path(source, cfg) for source, _ in result.moved], "Deleted"
-            )
-            self._notifier.enqueue(
-                [map_to_emby_path(target, cfg) for _, target in result.moved], "Created"
-            )
+            self._notifier.enqueue([map_to_emby_path(source, cfg) for source, _ in result.moved], "Deleted")
+            self._notifier.enqueue([map_to_emby_path(target, cfg) for _, target in result.moved], "Created")
         if result.modified:
             self._notifier.enqueue([map_to_emby_path(path, cfg) for path in result.modified], "Modified")
         now = datetime.now(UTC).isoformat()
@@ -1021,7 +1188,6 @@ class PanOfflinePoller:
         }
         self._save_state()
         return result
-
 
     def queue_obsolete_codes(self, codes: list[str] | tuple[str, ...]) -> int:
         """Remember codes whose Emby export dirs should be removed if absent from DB."""
@@ -1041,16 +1207,26 @@ class PanOfflinePoller:
 
         loop = asyncio.get_running_loop()
 
-        def notify(paths: Sequence[str], kind: str) -> None:
-            # The notifier's queue and asyncio.Event belong to the poller's event loop.
-            loop.call_soon_threadsafe(self._notifier.enqueue, list(paths), kind)
+        target = notify_target(self._media_server_store.load())
+
+        async def enqueue(paths: Sequence[str], kind: str, bound: str) -> None:
+            self._notifier.enqueue(list(paths), kind, target=bound)
+
+        def notify(paths: Sequence[str], kind: str, bound: str) -> None:
+            # The worker must wait for the notifier's atomic write on the event loop.
+            request = asyncio.run_coroutine_threadsafe(enqueue(paths, kind, bound), loop)
+            request.result(timeout=30)
 
         async with self._maintenance_lock:
             previous = self.maintenance.running
             self.maintenance.running = "obsolete-exports"
             try:
                 result = await asyncio.to_thread(
-                    self.obsolete_exports.drain, settings=cfg, code_exists=code_exists, notify=notify,
+                    self.obsolete_exports.drain,
+                    settings=cfg,
+                    code_exists=code_exists,
+                    notify_bound=notify,
+                    target=target,
                 )
             finally:
                 self.maintenance.running = previous
@@ -1104,12 +1280,14 @@ class PanOfflinePoller:
         async with self._maintenance_lock:
             self.maintenance.running = "reconcile"
             try:
+
                 async def check_source(file_id: str) -> bool | None:
                     status = await exists(file_id)
                     return status if self._pan.source_fingerprint() == source else None
 
                 result = await reconcile_deleted(
-                    Path(cfg.strm_output_root), check_source,
+                    Path(cfg.strm_output_root),
+                    check_source,
                     source_scope=export_source_scope(source),
                     source_is_current=lambda: self._pan.source_fingerprint() == source,
                 )
@@ -1133,7 +1311,8 @@ class PanOfflinePoller:
         }
         if result.deferred:
             logger.warning(
-                "STRM reconcile deferred cleanup of %d possibly missing export folders", result.deferred,
+                "STRM reconcile deferred cleanup of %d possibly missing export folders",
+                result.deferred,
             )
         self._save_state()
         return result

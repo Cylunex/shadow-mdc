@@ -23,19 +23,18 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from shadow_mdc.config import Settings  # noqa: E402
-from shadow_mdc.services.category_catalog import (  # noqa: E402
+from shadow_mdc.config import Settings
+from shadow_mdc.services.category_catalog import (
     CategoryCoverEntry,
     covers_dir,
     load_manifest,
     slugify_label,
     write_manifest,
 )
-from shadow_mdc.tags import (  # noqa: E402
+from shadow_mdc.tags import (
     canonicalize_tag,
     current_registry,
     synonyms_for,
@@ -72,7 +71,7 @@ def _ext_from_url_or_content(url: str, content: bytes) -> str:
     return ".jpg"
 
 
-def _download(url: str, dest: Path, *, timeout: float = 30.0) -> bool:
+def _download(url: str, dest: Path, *, timeout: float = 30.0) -> Path | None:
     request = urllib.request.Request(
         url,
         headers={
@@ -86,24 +85,24 @@ def _download(url: str, dest: Path, *, timeout: float = 30.0) -> bool:
             content = response.read()
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         print(f"  download failed: {url} ({exc})", file=sys.stderr)
-        return False
+        return None
     if not content or len(content) < 200:
         print(f"  download too small: {url}", file=sys.stderr)
-        return False
+        return None
     ext = _ext_from_url_or_content(url, content)
     final = dest if dest.suffix else dest.with_suffix(ext)
     temporary = final.with_suffix(final.suffix + ".tmp")
     temporary.write_bytes(content)
     temporary.replace(final)
-    return True
+    return final
 
 
-def _load_refs(path: Path) -> dict[str, list[dict]]:
+def _load_refs(path: Path) -> dict[str, list[dict[str, object]]]:
     data = json.loads(path.read_text(encoding="utf-8"))
     sources = data.get("sources") if isinstance(data, dict) else None
     if not isinstance(sources, dict):
         raise SystemExit(f"invalid refs file: {path}")
-    result: dict[str, list[dict]] = {}
+    result: dict[str, list[dict[str, object]]] = {}
     for key in ("pornhub", "xhamster", "eporner"):
         items = sources.get(key) or []
         if not isinstance(items, list):
@@ -112,7 +111,7 @@ def _load_refs(path: Path) -> dict[str, list[dict]]:
     return result
 
 
-def _pick_image(item: dict) -> str | None:
+def _pick_image(item: dict[str, object]) -> str | None:
     for key in ("image", "thumb", "cover", "img"):
         value = item.get(key)
         if isinstance(value, str) and value.startswith("http"):
@@ -121,7 +120,7 @@ def _pick_image(item: dict) -> str | None:
 
 
 def _build_source_index(
-    refs: dict[str, list[dict]],
+    refs: dict[str, list[dict[str, object]]],
 ) -> dict[str, list[tuple[str, str, str]]]:
     """canonical label → list of (priority_source, source_title, image_url).
 
@@ -142,10 +141,9 @@ def _build_source_index(
             if canonical is None:
                 continue
             # Only keep featured + known taxonomy
-            if (
-                canonical not in current_registry().rules.featured_labels
-                and not (tag_id(canonical) or "").startswith("tag:")
-            ):
+            if canonical not in current_registry().rules.featured_labels and not (
+                tag_id(canonical) or ""
+            ).startswith("tag:"):
                 continue
             index.setdefault(canonical, []).append((source_name, title, image))
     # Sort each label's candidates: PH first, then XH, then EP; stable
@@ -179,11 +177,9 @@ def seed(
 ) -> int:
     refs = _load_refs(refs_path)
     index = _build_source_index(refs)
-    target_labels = list(labels) if labels else list(current_registry().rules.featured_labels)
-    # Also include any featured-mapped labels discovered only via sources
-    for label in sorted(index.keys(), key=lambda name: _LABEL_PRIORITY.get(name, 10_000)):
-        if label not in target_labels and label in current_registry().rules.featured_labels:
-            target_labels.append(label)
+    target_labels = list(
+        dict.fromkeys(labels if labels is not None else current_registry().rules.featured_labels)
+    )
 
     out_dir = covers_dir(data_dir)
     if not dry_run:
@@ -196,95 +192,44 @@ def seed(
     missing_cover = 0
     updated_labels: set[str] = set()
 
+    # Index files once. A failed forced refresh must leave the previous cover intact.
+    existing_files = (
+        {
+            path.stem: path
+            for path in out_dir.iterdir()
+            if path.suffix.lower() in _IMAGE_EXTS and path.is_file()
+        }
+        if out_dir.is_dir()
+        else {}
+    )
     for label in target_labels:
         if label not in current_registry().rules.featured_labels and label not in index:
             continue
         slug = slugify_label(label)
-        candidates = index.get(label) or []
         image_file: str | None = None
         source: str | None = None
         source_title: str | None = None
-
-        if candidates:
-            source, source_title, url = candidates[0]
-            # Deterministic filename from slug + source
-            digest = hashlib.sha1(f"{slug}:{source}:{url}".encode()).hexdigest()[:10]
-            # Probe extension later; start with .jpg placeholder name pattern
-            candidate_names = list(out_dir.glob(f"{slug}-{digest}.*")) if out_dir.exists() else []
-            existing = next(
-                (path for path in candidate_names if path.suffix.lower() in _IMAGE_EXTS),
-                None,
-            )
+        for candidate_source, title, url in index.get(label, []):
+            digest = hashlib.sha1(f"{slug}:{candidate_source}:{url}".encode()).hexdigest()[:10]
+            dest = out_dir / f"{slug}-{digest}"
+            existing = existing_files.get(dest.name)
             if existing and not force:
                 image_file = existing.name
                 skipped += 1
             elif dry_run:
-                image_file = f"{slug}-{digest}.jpg"
-                print(f"[dry-run] {label} ← {source}/{source_title} {url[:80]}")
+                image_file = f"{dest.name}.jpg"
+                print(f"[dry-run] {label} ← {candidate_source}/{title} {url[:80]}")
             else:
-                dest = out_dir / f"{slug}-{digest}"
-                # Remove prior variants when forcing
-                if force:
-                    for path in out_dir.glob(f"{slug}-{digest}.*"):
-                        if path.suffix.endswith(".tmp"):
-                            continue
-                        path.unlink(missing_ok=True)
-                ok = _download(url, dest)
-                if ok:
-                    # Find written file
-                    written = next(
-                        (
-                            path
-                            for path in out_dir.glob(f"{slug}-{digest}.*")
-                            if path.suffix.lower() in _IMAGE_EXTS
-                        ),
-                        None,
-                    )
-                    if written is None:
-                        # _download may have used dest with suffix
-                        for ext in (".jpg", ".png", ".webp", ".gif"):
-                            trial = dest.with_suffix(ext)
-                            if trial.is_file():
-                                written = trial
-                                break
-                    if written is not None:
-                        image_file = written.name
-                        downloaded += 1
-                        print(f"OK {label} ← {source}/{source_title} → {image_file}")
-                    else:
-                        missing_cover += 1
-                        print(f"MISS write {label}", file=sys.stderr)
-                else:
-                    # Try remaining candidates
-                    saved = False
-                    for alt_source, alt_title, alt_url in candidates[1:]:
-                        alt_digest = hashlib.sha1(
-                            f"{slug}:{alt_source}:{alt_url}".encode()
-                        ).hexdigest()[:10]
-                        alt_dest = out_dir / f"{slug}-{alt_digest}"
-                        if _download(alt_url, alt_dest):
-                            written = next(
-                                (
-                                    path
-                                    for path in out_dir.glob(f"{slug}-{alt_digest}.*")
-                                    if path.suffix.lower() in _IMAGE_EXTS
-                                ),
-                                None,
-                            )
-                            if written is not None:
-                                image_file = written.name
-                                source, source_title = alt_source, alt_title
-                                downloaded += 1
-                                saved = True
-                                print(
-                                    f"OK {label} ← {alt_source}/{alt_title} → {image_file}"
-                                )
-                                break
-                    if not saved:
-                        missing_cover += 1
-                        print(f"MISS {label} (all sources failed)", file=sys.stderr)
-        else:
-            # Keep a previously seeded cover when refs have no matching title.
+                written = _download(url, dest)
+                if written is None:
+                    continue
+                existing_files[dest.name] = written
+                image_file = written.name
+                downloaded += 1
+                print(f"OK {label} ← {candidate_source}/{title} → {image_file}")
+            source, source_title = candidate_source, title
+            break
+        if image_file is None:
             prior = existing_by_label.get(label)
             if prior and prior.image_file and (out_dir / prior.image_file).is_file():
                 image_file = prior.image_file
@@ -294,7 +239,7 @@ def seed(
                 print(f"KEEP {label} ← existing {image_file}")
             else:
                 missing_cover += 1
-                print(f"NO-SRC {label}", file=sys.stderr)
+                print(f"MISS {label}", file=sys.stderr)
 
         entries.append(
             CategoryCoverEntry(
@@ -359,12 +304,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Limit to specific canonical label(s); repeatable",
     )
     args = parser.parse_args(argv)
-    updates: dict[str, object] = {}
-    if args.data_dir is not None:
-        updates["data_dir"] = args.data_dir
-    settings = Settings(**updates) if updates else Settings()
-    settings.ensure_directories()
-    (settings.data_dir / "category-covers").mkdir(parents=True, exist_ok=True)
+    settings = Settings(data_dir=args.data_dir) if args.data_dir is not None else Settings()
+    if not args.dry_run:
+        settings.ensure_directories()
+        (settings.data_dir / "category-covers").mkdir(parents=True, exist_ok=True)
     if not args.refs.is_file():
         print(f"refs not found: {args.refs}", file=sys.stderr)
         return 2

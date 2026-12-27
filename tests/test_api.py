@@ -253,10 +253,13 @@ def test_non_jav_local_video_requires_screenshot_but_strm_does_not(
         assert cached["generated"] == 0
         assert cached["skipped_cached"] == 1
         assert cached["skipped_strm"] == 1
-        assert client.post(
-            f"/api/assets/{video_asset['id']}/organize/plan",
-            json=organize_payload,
-        ).status_code == 200
+        assert (
+            client.post(
+                f"/api/assets/{video_asset['id']}/organize/plan",
+                json=organize_payload,
+            ).status_code
+            == 200
+        )
         after_batch = client.post(
             f"/api/libraries/{library['id']}/organize/plan",
             json=organize_payload,
@@ -928,8 +931,11 @@ def test_lookup_releases_writer_before_provider_and_artwork_io(
         checked.append(stage)
 
     record = ProviderRecord(
-        provider="lookup-fixture", external_id="sone-118", code="SONE-118",
-        title="本地标题", family=ContentFamily.JAV,
+        provider="lookup-fixture",
+        external_id="sone-118",
+        code="SONE-118",
+        title="本地标题",
+        family=ContentFamily.JAV,
         artwork=(Artwork(url=HttpUrl("https://images.example/cover.jpg"), kind="thumb"),),
     )
 
@@ -938,18 +944,21 @@ def test_lookup_releases_writer_before_provider_and_artwork_io(
             check_writer("provider")
             return [self.record]
 
-    async def acquire(
-        self: ArtworkStore, work: Work
-    ) -> tuple[ArtworkDownloadResult, dict[str, str]]:
+    async def acquire(self: ArtworkStore, work: Work) -> tuple[ArtworkDownloadResult, dict[str, str]]:
         check_writer("artwork")
         return ArtworkDownloadResult(
-            work_id=work.id, downloaded=0, cached=0, failed=0, errors=(),
+            work_id=work.id,
+            downloaded=0,
+            cached=0,
+            failed=0,
+            errors=(),
         ), {}
 
     monkeypatch.setattr(ArtworkStore, "acquire", acquire)
     with TestClient(app) as client:
         app.state.runtime = replace(
-            app.state.runtime, providers=ProviderRegistry([ConcurrentProvider(record)]),
+            app.state.runtime,
+            providers=ProviderRegistry([ConcurrentProvider(record)]),
         )
         response = client.post("/api/works/lookup", json={"code": "SONE-118"})
         assert response.status_code == 200
@@ -1098,7 +1107,6 @@ def test_inbox_batch_accept_uses_top_candidate(
         assert candidate["id"]
 
 
-
 def test_works_tag_filter_and_facets(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1169,7 +1177,8 @@ def test_works_tag_filter_and_facets(
 
 
 def test_filter_rules_hide_versions_from_catalog_and_playback_until_removed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = tmp_path / "videos"
     root.mkdir()
@@ -1190,8 +1199,11 @@ def test_filter_rules_hide_versions_from_catalog_and_playback_until_removed(
         play = "/api/works/film/play?local_only=true"
         original = client.get(play).json()["sources"]
         assert len(original) == 2
-        for words, remaining in [(["first"], ["second.mp4"]), (["first", "second"], []),
-                                 ([], ["first.mp4", "second.mp4"])]:
+        for words, remaining in [
+            (["first"], ["second.mp4"]),
+            (["first", "second"], []),
+            ([], ["first.mp4", "second.mp4"]),
+        ]:
             assert client.put("/api/settings/filter-words", json={"words": words}).is_success
             result = client.post(scan, json={"only_new": True}).json()
             assert not result["errors"] and result["filtered"] == len(words)

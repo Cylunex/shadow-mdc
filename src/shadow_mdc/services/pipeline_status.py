@@ -55,6 +55,7 @@ def _scan_export_tree(root: Path | None) -> dict[str, Any]:
     orphan_strm = 0
     scanned_strm = 0
     truncated = False
+
     def mark_partial(_error: OSError) -> None:
         nonlocal truncated
         truncated = True
@@ -64,9 +65,7 @@ def _scan_export_tree(root: Path | None) -> dict[str, Any]:
     for _, _, files in root.walk(on_error=mark_partial):
         managed = SIDECAR_NAME in files
         count = sum(name.endswith(".strm") for name in files)
-        if (managed and export_dirs >= _EXPORT_SAMPLE_CAP) or (
-            scanned_strm + count > _EXPORT_SAMPLE_CAP * 4
-        ):
+        if (managed and export_dirs >= _EXPORT_SAMPLE_CAP) or (scanned_strm + count > _EXPORT_SAMPLE_CAP * 4):
             truncated = True
             break
         scanned_strm += count
@@ -113,11 +112,16 @@ def build_pipeline_status(
     offline_counts = _count_offline_by_status(repo)
     # Failover can leave many attempts for one work, including works later exported.
     exported = select(PanOfflineTask.work_id).where(
-        PanOfflineTask.status.in_(("done", "completed")), PanOfflineTask.strm_path != "",
+        PanOfflineTask.status.in_(("done", "completed")),
+        PanOfflineTask.strm_path != "",
     )
-    failed_without_export = repo._session.scalar(select(func.count(
-        func.distinct(PanOfflineTask.work_id),
-    )).where(PanOfflineTask.status == "failed", ~PanOfflineTask.work_id.in_(exported)))
+    failed_without_export = repo._session.scalar(
+        select(
+            func.count(
+                func.distinct(PanOfflineTask.work_id),
+            )
+        ).where(PanOfflineTask.status == "failed", ~PanOfflineTask.work_id.in_(exported))
+    )
     recent = [
         {
             "id": row.id,
@@ -134,7 +138,8 @@ def build_pipeline_status(
     ]
     export = _cached_export_tree(
         Path(cfg.strm_output_root) if cfg.strm_enabled and cfg.strm_output_root else None,
-        export_revision(), int(time.monotonic() // 30),
+        export_revision(),
+        int(time.monotonic() // 30),
     )
     config_errors = strm_config_problems(cfg, emby_notify=bool(media_settings.enabled))
     maintenance = poller.maintenance
@@ -239,9 +244,7 @@ def build_pipeline_status(
             "mode": cfg.strm_mode,
             "notes": playback_notes,
         },
-        "subscription_watch": None
-        if subscription_status is None
-        else subscription_status.model_dump(),
+        "subscription_watch": None if subscription_status is None else subscription_status.model_dump(),
         "flow": [
             "intake/magnet → OpenList|115 offline",
             "poller detects done → walk videos",

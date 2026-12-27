@@ -25,6 +25,9 @@ class IdentityHints(BaseModel):
     family: ContentFamily = ContentFamily.UNKNOWN
     category: MediaCategory = MediaCategory.OTHER
     code: str | None = None
+    # An attached letter can also be a volume. Neither code alone confirms the file.
+    possible_volume_code: str | None = None
+    ambiguous_move: bool = False
     title: str | None = None
     source_url: str | None = None
     external_ids: dict[str, str] = Field(default_factory=dict)

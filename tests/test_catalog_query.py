@@ -51,14 +51,23 @@ def test_actor_keys_use_current_credits_in_queries_facets_and_labels(
     with app.state.runtime.database.session() as session:
         session.add_all([Work(id="a", title="One"), Work(id="b", title="Two"), Work(id="c", title="Three")])
         session.flush()
-        import_people(session, [
-            PersonDocument(id="first", ref="jav:legacy", name="First", work_ids=["a", "b"]),
-            PersonDocument(id="second", ref="nj:Second", name="Second", work_ids=["b", "c"]),
-            PersonDocument(id="other", ref="person:other", name="Other", work_ids=["a", "c"]),
-        ])
-        merge_people(session, MergeRequest(
-            target_id="first", source_id="second", target_revision=1, source_revision=1,
-        ))
+        import_people(
+            session,
+            [
+                PersonDocument(id="first", ref="jav:legacy", name="First", work_ids=["a", "b"]),
+                PersonDocument(id="second", ref="nj:Second", name="Second", work_ids=["b", "c"]),
+                PersonDocument(id="other", ref="person:other", name="Other", work_ids=["a", "c"]),
+            ],
+        )
+        merge_people(
+            session,
+            MergeRequest(
+                target_id="first",
+                source_id="second",
+                target_revision=1,
+                source_revision=1,
+            ),
+        )
     # The merged source id differs from its old non-JAV name and must still redirect.
     client.get("/api/catalog/people-cards").raise_for_status()
     keys = ["first", "second", "jav:legacy", "legacy", "nj:Second", "Second"]
@@ -74,19 +83,32 @@ def test_actor_keys_use_current_credits_in_queries_facets_and_labels(
     unknown = {"actors": ["missing", "Second"]}
     assert client.post(query, json=unknown).json()["total"] == 3
     assert client.post(query, json={**unknown, "actors_all": True}).json()["total"] == 0
-    result = client.put("/api/catalog/people/first/works", json={
-        "work_id": "a", "included": False, "revision": 2,
-    })
+    result = client.put(
+        "/api/catalog/people/first/works",
+        json={
+            "work_id": "a",
+            "included": False,
+            "revision": 2,
+        },
+    )
     assert result.status_code == 200, result.text
     assert [w["id"] for w in client.post(query, json=selection).json()["items"]] == ["c"]
 
 
 def test_profile_credit_survives_late_arrival_and_reimport(client: TestClient) -> None:
     runtime = app.state.runtime
-    runtime.actor_store.save((ActorProfile(
-        id="actor", name="Alice", aliases=(), categories=(), work_count=1,
-        works=(ActorWorkReference(id="late", title="Film", code=None, category="Japan"),),
-    ),))
+    runtime.actor_store.save(
+        (
+            ActorProfile(
+                id="actor",
+                name="Alice",
+                aliases=(),
+                categories=(),
+                work_count=1,
+                works=(ActorWorkReference(id="late", title="Film", code=None, category="Japan"),),
+            ),
+        )
+    )
     endpoint = "/api/catalog/people-cards"
     selection = {"actors": ["actor"]}
     assert client.get(endpoint).json()["items"][0]["work_count"] == 0
@@ -121,7 +143,8 @@ def test_upgrade_rebuilds_pending_credits_for_an_existing_index(client: TestClie
 
 
 def test_actor_lookup_cost_does_not_grow_with_number_of_keys(
-    client: TestClient, statements: list[str],
+    client: TestClient,
+    statements: list[str],
 ) -> None:
     keys = [f"p{i}" for i in range(50)]
     with app.state.runtime.database.session() as session:
@@ -145,28 +168,47 @@ def test_actor_lookup_cost_does_not_grow_with_number_of_keys(
 
 
 def test_ranked_cursor_matches_card_badges_without_large_case_expressions(
-    tmp_path: Path, client: TestClient, statements: list[str],
+    tmp_path: Path,
+    client: TestClient,
+    statements: list[str],
 ) -> None:
     with app.state.runtime.database.session() as session:
-        session.add_all([
-            Work(id="a", title="Unranked"),
-            Work(id="b", title="Second", primary_code="AAA-001"),
-            Work(id="c", title="Tied", primary_code="aaa_002"),
-            Work(id="d", title="First", primary_code="AAA 003"),
-        ])
+        session.add_all(
+            [
+                Work(id="a", title="Unranked"),
+                Work(id="b", title="Second", primary_code="AAA-001"),
+                Work(id="c", title="Tied", primary_code="aaa_002"),
+                Work(id="d", title="First", primary_code="AAA 003"),
+            ]
+        )
     honors = tmp_path / "javranking" / "honors-by-code.json"
     honors.parent.mkdir(exist_ok=True)
-    honors.write_text(json.dumps({"by_key": {
-        f"AAA{i:03d}": {"video_id": i, "rank": 1 if i == 3 else 2, "detail_url": "https://example.com"}
-        for i in range(1, 501)
-    }}))
+    honors.write_text(
+        json.dumps(
+            {
+                "by_key": {
+                    f"AAA{i:03d}": {
+                        "video_id": i,
+                        "rank": 1 if i == 3 else 2,
+                        "detail_url": "https://example.com",
+                    }
+                    for i in range(1, 501)
+                }
+            }
+        )
+    )
     cursor = None
     results: list[tuple[str, int | None]] = []
     statements.clear()
     for _ in range(4):
-        page = client.post("/api/catalog/works/query", json={
-            "sort": "ranked", "limit": 1, "cursor": cursor,
-        }).json()
+        page = client.post(
+            "/api/catalog/works/query",
+            json={
+                "sort": "ranked",
+                "limit": 1,
+                "cursor": cursor,
+            },
+        ).json()
         [card] = page["items"]
         results.append((card["id"], card["javranking_rank"]))
         cursor = page["next_cursor"]
@@ -180,32 +222,45 @@ def test_ranked_cursor_matches_card_badges_without_large_case_expressions(
 
 def test_dynamic_playlist_title_and_actor_search_keep_independent_terms(client: TestClient) -> None:
     with app.state.runtime.database.session() as session:
-        session.add_all([
-            Work(id="both", title="Northern Coast", actors=["Alice"]),
-            Work(id="title", title="Northern Coast"),
-            Work(id="actor", title="Unrelated", actors=["Alice"]),
-        ])
-    playlist = client.post("/api/catalog/playlists", json={
-        "name": "Coast", "filters": {"q": "Coast"},
-    }).json()
+        session.add_all(
+            [
+                Work(id="both", title="Northern Coast", actors=["Alice"]),
+                Work(id="title", title="Northern Coast"),
+                Work(id="actor", title="Unrelated", actors=["Alice"]),
+            ]
+        )
+    playlist = client.post(
+        "/api/catalog/playlists",
+        json={
+            "name": "Coast",
+            "filters": {"q": "Coast"},
+        },
+    ).json()
     page = client.get(f"/api/media/v1/catalog/playlists/{playlist['id']}/page", params={"q": "Alice"}).json()
     assert page["total"] == 1
     assert [w["id"] for w in page["items"]] == ["both"]
 
 
 def test_curated_credit_index_batches_names_and_preserves_aliases(
-    client: TestClient, statements: list[str],
+    client: TestClient,
+    statements: list[str],
 ) -> None:
     runtime = app.state.runtime
-    runtime.non_jav_actor_store.save(NonJavActorCatalog(actors=tuple(
-        NonJavActorProfile(name=f"Actor {n}", aliases=(f"Alias {n}",), match_names=("Shared",))
-        for n in range(20)
-    )))
+    runtime.non_jav_actor_store.save(
+        NonJavActorCatalog(
+            actors=tuple(
+                NonJavActorProfile(name=f"Actor {n}", aliases=(f"Alias {n}",), match_names=("Shared",))
+                for n in range(20)
+            )
+        )
+    )
     with runtime.database.session() as session:
-        session.add_all([
-            Work(id="a", title="One", actors=["Actor 1", "Alias 1"]),
-            Work(id="b", title="Two", actors=["Shared"]),
-        ])
+        session.add_all(
+            [
+                Work(id="a", title="One", actors=["Actor 1", "Alias 1"]),
+                Work(id="b", title="Two", actors=["Shared"]),
+            ]
+        )
     statements.clear()
     cards = client.get("/api/catalog/people-cards").json()
     assert cards["total"] == 20
@@ -222,19 +277,29 @@ def test_curated_credit_index_batches_names_and_preserves_aliases(
 
 
 def test_followed_cards_match_legacy_preferences_after_merges(
-    client: TestClient, statements: list[str],
+    client: TestClient,
+    statements: list[str],
 ) -> None:
     runtime = app.state.runtime
     with runtime.database.session() as session:
-        import_people(session, [
-            PersonDocument(id="one", ref="jav:1", name="First"),
-            PersonDocument(id="two", ref="nj:Legacy", name="Second", aliases=["\uff33\uff2b\uff39"]),
-            PersonDocument(id="three", ref="person:three", name="Third"),
-            PersonDocument(id="four", ref="person:four", name="First"),
-        ])
-        merge_people(session, MergeRequest(
-            target_id="one", source_id="two", target_revision=1, source_revision=1,
-        ))
+        import_people(
+            session,
+            [
+                PersonDocument(id="one", ref="jav:1", name="First"),
+                PersonDocument(id="two", ref="nj:Legacy", name="Second", aliases=["\uff33\uff2b\uff39"]),
+                PersonDocument(id="three", ref="person:three", name="Third"),
+                PersonDocument(id="four", ref="person:four", name="First"),
+            ],
+        )
+        merge_people(
+            session,
+            MergeRequest(
+                target_id="one",
+                source_id="two",
+                target_revision=1,
+                source_revision=1,
+            ),
+        )
     endpoint = "/api/catalog/people-cards"
     assert client.get(endpoint, params={"followed": True}).json()["total"] == 0
     for key in ("Legacy", "three"):

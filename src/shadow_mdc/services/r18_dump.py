@@ -146,9 +146,7 @@ CREATE INDEX IF NOT EXISTS ix_actresses_romaji ON actresses(name_romaji);
 CREATE INDEX IF NOT EXISTS ix_actresses_kanji ON actresses(name_kanji);
 """
 
-_COPY_RE = re.compile(
-    r"^COPY public\.(?P<table>\w+) \((?P<cols>[^)]+)\) FROM stdin;\s*$"
-)
+_COPY_RE = re.compile(r"^COPY public\.(?P<table>\w+) \((?P<cols>[^)]+)\) FROM stdin;\s*$")
 _SERIES_CODE_RE = re.compile(r"^([A-Z]+)(\d+)$")
 _CONTENT_ID_RE = re.compile(r"^(\d*)([a-z]+)(\d+)$")
 _GALLERY_INDEX_RE = re.compile(r"^(?P<prefix>.*?)(?P<num>\d+)$")
@@ -194,12 +192,7 @@ def expand_gallery(first: str | None, last: str | None, *, limit: int = 60) -> l
 def _pg_value(raw: str) -> str | None:
     if raw == "\\N":
         return None
-    return (
-        raw.replace("\\t", "\t")
-        .replace("\\n", "\n")
-        .replace("\\r", "\r")
-        .replace("\\\\", "\\")
-    )
+    return raw.replace("\\t", "\t").replace("\\n", "\n").replace("\\r", "\r").replace("\\\\", "\\")
 
 
 def _open_dump(path: Path) -> TextIO:
@@ -208,9 +201,7 @@ def _open_dump(path: Path) -> TextIO:
     return path.open("rt", encoding="utf-8", errors="replace", newline="\n")
 
 
-def iter_copy_rows(
-    path: Path, tables: set[str]
-) -> Iterator[tuple[str, list[str], list[str | None]]]:
+def iter_copy_rows(path: Path, tables: set[str]) -> Iterator[tuple[str, list[str], list[str | None]]]:
     wanted = set(tables)
     with _open_dump(path) as handle:
         current_table: str | None = None
@@ -377,9 +368,7 @@ def import_dump_to_sqlite(
                 actor_id = _as_int(row.get("id"))
                 if actor_id is None:
                     continue
-                batch[sqlite_table].append(
-                    (actor_id, row.get("name_kanji"), row.get("name_kana"))
-                )
+                batch[sqlite_table].append((actor_id, row.get("name_kanji"), row.get("name_kana")))
             elif sqlite_table == "directors":
                 director_id = _as_int(row.get("id"))
                 if director_id is None:
@@ -396,9 +385,7 @@ def import_dump_to_sqlite(
                 entity_id = _as_int(row.get("id"))
                 if entity_id is None:
                     continue
-                batch[sqlite_table].append(
-                    (entity_id, row.get("name_en"), row.get("name_ja"))
-                )
+                batch[sqlite_table].append((entity_id, row.get("name_en"), row.get("name_ja")))
             elif sqlite_table == "video_actresses":
                 if not row.get("content_id") or _as_int(row.get("actress_id")) is None:
                     continue
@@ -422,15 +409,11 @@ def import_dump_to_sqlite(
             elif sqlite_table == "video_directors":
                 if not row.get("content_id") or _as_int(row.get("director_id")) is None:
                     continue
-                batch[sqlite_table].append(
-                    (row.get("content_id"), _as_int(row.get("director_id")))
-                )
+                batch[sqlite_table].append((row.get("content_id"), _as_int(row.get("director_id"))))
             elif sqlite_table == "video_categories":
                 if not row.get("content_id") or _as_int(row.get("category_id")) is None:
                     continue
-                batch[sqlite_table].append(
-                    (row.get("content_id"), _as_int(row.get("category_id")))
-                )
+                batch[sqlite_table].append((row.get("content_id"), _as_int(row.get("category_id"))))
 
             counts[pg_table] += 1
             if len(batch[sqlite_table]) >= batch_limit:
@@ -511,10 +494,7 @@ def validate_dump_db(
 ) -> int:
     """Schema + row-count gate. Returns the new video count or raises."""
 
-    tables = {
-        str(row[0])
-        for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
-    }
+    tables = {str(row[0]) for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     missing_tables = set(_TABLE_MAP.values()) - tables
     if missing_tables:
         raise R18DumpValidationError(f"missing tables: {sorted(missing_tables)}")
@@ -581,7 +561,8 @@ def resolve_service_duplicates(rows: Sequence[Any]) -> VideoMatch:
     ranked = sorted(
         rows,
         key=lambda row: (
-            _SERVICE_RANK.get(str(row["service_code"] or ""), 2), str(row["service_code"] or ""),
+            _SERVICE_RANK.get(str(row["service_code"] or ""), 2),
+            str(row["service_code"] or ""),
         ),
     )
     chosen = ranked[0]
@@ -657,9 +638,7 @@ class R18DumpStore:
 
     def _has_fold_column(self) -> bool:
         if self._fold is None:
-            columns = {
-                str(row[1]) for row in self._connection.execute("PRAGMA table_info(videos)")
-            }
+            columns = {str(row[1]) for row in self._connection.execute("PRAGMA table_info(videos)")}
             self._fold = "content_id_fold" in columns
             if not self._fold:
                 # Legacy (schema v1) dump: still readable; next import rebuilds v2.
@@ -713,7 +692,10 @@ class R18DumpStore:
             if match.ambiguous:
                 logger.warning(
                     "r18 dump ambiguous for %s (%s=%s): %s",
-                    code, where, value, ", ".join(match.ambiguous),
+                    code,
+                    where,
+                    value,
+                    ", ".join(match.ambiguous),
                 )
                 self.last_ambiguous = match.ambiguous
             else:
@@ -741,8 +723,7 @@ class R18DumpStore:
         low = series
         high = series[:-1] + chr(ord(series[-1]) + 1)
         rows = self._connection.execute(
-            "SELECT content_id, dvd_id_key FROM videos "
-            "WHERE dvd_id_key >= ? AND dvd_id_key < ? LIMIT ?",
+            "SELECT content_id, dvd_id_key FROM videos WHERE dvd_id_key >= ? AND dvd_id_key < ? LIMIT ?",
             (low, high, sample),
         ).fetchall()
         counts: dict[tuple[str, int], int] = {}
@@ -860,9 +841,7 @@ class R18DumpStore:
             actresses = actresses or self.actresses_for(cid)
             directors = directors or self.directors_for(cid)
             tags = tags or self.categories_for(cid)
-        actor_names = tuple(
-            name for actress in actresses if (name := actress.display_name) is not None
-        )
+        actor_names = tuple(name for actress in actresses if (name := actress.display_name) is not None)
         plot = row["comment_ja"] or row["comment_en"]
         runtime = row["runtime_mins"]
         release_date = None

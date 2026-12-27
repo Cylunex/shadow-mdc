@@ -8,9 +8,14 @@ from shadow_mdc.media.keyframe import Transfer
 from shadow_mdc.services.archive_result import archive_stage, content_title, zip_result
 
 
-@pytest.mark.parametrize(("name", "expected"), [
-    ("cover.JPG", "archive_images:2"), ("main.mp4", "archive_videos:1"), ("data.bin", "archive_other"),
-])
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("cover.JPG", "archive_images:2"),
+        ("main.mp4", "archive_videos:1"),
+        ("data.bin", "archive_other"),
+    ],
+)
 def test_index_only(name: str, expected: str) -> None:
     buffer = BytesIO()
     with ZipFile(buffer, "w") as archive:
@@ -18,7 +23,7 @@ def test_index_only(name: str, expected: str) -> None:
         archive.writestr(name, b"x")
     raw = bytearray(buffer.getvalue())
     reader = Mock(spec=Transfer)
-    reader.read.side_effect = lambda pos, length: bytes(raw[pos:pos + length])
+    reader.read.side_effect = lambda pos, length: bytes(raw[pos : pos + length])
     assert zip_result(reader, len(raw)) == expected
     reader.read.assert_called_once_with(len(raw) - 65557, 65557)
     raw[raw.index(b"PK\x01\x02") + 8] |= 1

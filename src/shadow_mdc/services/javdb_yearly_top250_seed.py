@@ -112,9 +112,7 @@ def list_available_years(sqlite_path: Path) -> list[int]:
     if not sqlite_path.is_file():
         return []
     with sqlite3.connect(str(sqlite_path)) as conn:
-        rows = conn.execute(
-            "SELECT DISTINCT note FROM ranks WHERE note LIKE 'JavDB % TOP250'"
-        ).fetchall()
+        rows = conn.execute("SELECT DISTINCT note FROM ranks WHERE note LIKE 'JavDB % TOP250'").fetchall()
     years: list[int] = []
     for (note,) in rows:
         year = note_year(str(note or ""))
@@ -284,18 +282,14 @@ def write_yearly_list_files(
             for entry in year_entries
         ]
         frozen = year <= completed
-        listing = listing_from_items(
-            year, items, source="jinjier", frozen=frozen
-        )
+        listing = listing_from_items(year, items, source="jinjier", frozen=frozen)
         existing = read_yearly_list(data_dir, year)
         if existing is not None and existing.frozen and not force:
             # Immutable historical file — keep on disk, still refresh curated mirror.
             pass
         else:
             write_yearly_list(data_dir, listing, force=force or not frozen)
-        curated = curated_list_from_entries(
-            year, year_entries, base_url=base_url, locale=locale
-        )
+        curated = curated_list_from_entries(year, year_entries, base_url=base_url, locale=locale)
         cache.write_curated_list(curated)
         written.append(curated.slug)
     yearly_dir(data_dir).mkdir(parents=True, exist_ok=True)
@@ -450,9 +444,7 @@ def seed_catalog_from_entries(
         else:
             updated += 1
 
-    counts = {
-        yearly_slug(year): len(items) for year, items in entries_by_year(entries).items()
-    }
+    counts = {yearly_slug(year): len(items) for year, items in entries_by_year(entries).items()}
     return YearlyTop250SeedResult(
         years=tuple(sorted(entries_by_year(entries))),
         lists_written=(),
@@ -484,9 +476,7 @@ def seed_javdb_yearly_top250(
     if resolved_years is None:
         available = list_available_years(sqlite_path)
         resolved_years = [
-            year
-            for year in available
-            if DEFAULT_YEAR_START <= year <= DEFAULT_YEAR_END or year >= 2025
+            year for year in available if DEFAULT_YEAR_START <= year <= DEFAULT_YEAR_END or year >= 2025
         ]
         if not resolved_years:
             resolved_years = available
@@ -510,9 +500,7 @@ def seed_javdb_yearly_top250(
     catalog_result = YearlyTop250SeedResult(
         years=tuple(sorted(entries_by_year(entries))),
         lists_written=tuple(lists_written),
-        entry_counts={
-            yearly_slug(year): len(items) for year, items in entries_by_year(entries).items()
-        },
+        entry_counts={yearly_slug(year): len(items) for year, items in entries_by_year(entries).items()},
         dry_run=dry_run,
     )
     if seed_catalog and repo is not None:
@@ -526,8 +514,7 @@ def seed_javdb_yearly_top250(
             update={
                 "lists_written": tuple(lists_written),
                 "entry_counts": {
-                    yearly_slug(year): len(items)
-                    for year, items in entries_by_year(entries).items()
+                    yearly_slug(year): len(items) for year, items in entries_by_year(entries).items()
                 },
                 "years": tuple(sorted(entries_by_year(entries))),
             }
@@ -538,7 +525,5 @@ def seed_javdb_yearly_top250(
 def content_revision(entries: Sequence[YearlyTop250Entry]) -> str:
     digest = hashlib.sha256()
     for entry in entries:
-        digest.update(
-            f"{entry.year}:{entry.position}:{entry.code}:{entry.title}\n".encode()
-        )
+        digest.update(f"{entry.year}:{entry.position}:{entry.code}:{entry.title}\n".encode())
     return digest.hexdigest()[:16]

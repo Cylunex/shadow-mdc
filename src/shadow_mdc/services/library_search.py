@@ -5,8 +5,7 @@ from __future__ import annotations
 import heapq
 import re
 import threading
-import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 from sqlalchemy import select
@@ -15,10 +14,10 @@ from sqlalchemy.orm import Session
 from ..db.catalog_index import library_version
 from ..db.models import Work
 from ..normalize_code import normalize_code, to_comparison_key
+from ..normalize_code import normalize_query as normalize_query
 from ..tag_models import TagRegistry
 from ..tags import current_registry, display_chips, normalize_tags, work_matches_tags
 
-_WS = re.compile(r"\s+")
 _CODEISH = re.compile(r"^[A-Za-z]{1,10}[-_\s]?\d{2,7}[A-Za-z]?$", re.ASCII)
 
 
@@ -39,15 +38,11 @@ class _PreparedQuery:
     is_codeish: bool
 
 
-def normalize_query(raw: str) -> str:
-    return _WS.sub(" ", unicodedata.normalize("NFKC", raw or "").strip()).casefold()
-
-
 def _prepare_query(query: str) -> _PreparedQuery | None:
     needle = normalize_query(query)
     if not needle:
         return None
-    q_code, q_key = _code_forms(query)
+    q_code, q_key = _code_forms(needle)
     return _PreparedQuery(
         needle=needle,
         q_code=q_code,
@@ -57,8 +52,25 @@ def _prepare_query(query: str) -> _PreparedQuery | None:
 
 
 def _code_forms(code: str | None) -> tuple[str, str]:
-    normalized = normalize_code(code)
+    normalized = normalize_code(normalize_query(code or ""))
     return normalized.lower(), to_comparison_key(normalized).lower()
+
+
+def _normalized_terms(terms: list[str] | tuple[str, ...] | None) -> tuple[str, ...]:
+    return tuple(term for value in terms or () if isinstance(value, str) and (term := normalize_query(value)))
+
+
+def source_names(field_sources: object) -> tuple[str, ...]:
+    """Index source labels, excluding URL and file-valued provenance."""
+    if not isinstance(field_sources, dict):
+        return ()
+    return tuple(
+        dict.fromkeys(
+            value.strip()
+            for value in field_sources.values()
+            if isinstance(value, str) and re.fullmatch(r"[\w .·-]{1,100}", value) and value.strip()
+        )
+    )
 
 
 def _score_prepared_work_fields(
@@ -68,10 +80,13 @@ def _score_prepared_work_fields(
     title: str,
     original_title: str | None,
     code_forms: tuple[str, str],
-    actors: list[str] | tuple[str, ...] | None,
+    actors: tuple[str, ...],
     studio: str | None,
     series: str | None,
-    tags: list[str] | tuple[str, ...] | None,
+    tags: tuple[str, ...],
+    directors: tuple[str, ...],
+    plots: tuple[str, ...],
+    sources: tuple[str, ...] = (),
 ) -> RankedHit | None:
     needle = prepared.needle
     q_code = prepared.q_code
@@ -92,33 +107,34 @@ def _score_prepared_work_fields(
 
     best = 0.0
     reason = ""
-    title_l = (title or "").casefold()
-    original_l = (original_title or "").casefold()
-    if needle == title_l or (original_l and needle == original_l):
+    original = original_title or ""
+    if needle in (title, original):
         return RankedHit(work_id, 75.0, "title_exact")
-    if title_l.startswith(needle) or (original_l and original_l.startswith(needle)):
+    if title.startswith(needle) or original.startswith(needle):
         best, reason = 65.0, "title_prefix"
-    elif needle in title_l or needle in original_l:
+    elif needle in title or needle in original:
         best, reason = 48.0, "title_contains"
 
-    for actor in actors or ():
-        name = str(actor).strip().casefold()
-        if not name:
-            continue
+    for name in actors:
         if name == needle:
             return RankedHit(work_id, 70.0, "actor_exact")
-        if best < 52 and (needle in name or (len(name) >= 2 and name in needle)):
+        if best < 52 and needle in name:
             best, reason = 52.0, "actor_contains"
 
     if best:
         return RankedHit(work_id, best, reason)
-    if needle in (studio or "").casefold():
+    if any(needle in director for director in directors):
+        return RankedHit(work_id, 40.0, "director")
+    if needle in (studio or ""):
         return RankedHit(work_id, 36.0, "studio")
-    if needle in (series or "").casefold():
+    if needle in (series or ""):
         return RankedHit(work_id, 34.0, "series")
-    for tag in tags or ():
-        if needle in str(tag).casefold():
-            return RankedHit(work_id, 30.0, "tag")
+    if any(needle in tag for tag in tags):
+        return RankedHit(work_id, 30.0, "tag")
+    if any(needle in source for source in sources):
+        return RankedHit(work_id, 25.0, "source")
+    if any(needle in plot for plot in plots):
+        return RankedHit(work_id, 20.0, "plot")
     return None
 
 
@@ -133,6 +149,10 @@ def score_work_fields(
     studio: str | None,
     series: str | None,
     tags: list[str] | tuple[str, ...] | None,
+    directors: list[str] | tuple[str, ...] | None = None,
+    plot: str | None = None,
+    original_plot: str | None = None,
+    sources: list[str] | tuple[str, ...] | None = None,
 ) -> RankedHit | None:
     """Return a ranked hit when ``query`` matches any indexed field.
 
@@ -141,7 +161,7 @@ def score_work_fields(
     - code prefix
     - exact title, then exact actor name
     - title prefix, then actor / title contains
-    - studio / series / tag contains
+    - director / studio / series / tag / plot contains
     """
 
     prepared = _prepare_query(query)
@@ -150,13 +170,16 @@ def score_work_fields(
     return _score_prepared_work_fields(
         prepared,
         work_id=work_id,
-        title=title,
-        original_title=original_title,
+        title=normalize_query(title),
+        original_title=normalize_query(original_title or ""),
         code_forms=_code_forms(primary_code),
-        actors=actors,
-        studio=studio,
-        series=series,
-        tags=tags,
+        actors=_normalized_terms(actors),
+        studio=normalize_query(studio or ""),
+        series=normalize_query(series or ""),
+        tags=_normalized_terms(tags),
+        directors=_normalized_terms(directors),
+        plots=_normalized_terms((plot or "", original_plot or "")),
+        sources=_normalized_terms(sources),
     )
 
 
@@ -176,19 +199,21 @@ def rank_work_dicts(
     scored: list[tuple[float, int, dict[str, object]]] = []
     for index, row in enumerate(rows):
         raw_actors = row.get("actors")
-        actors = raw_actors if isinstance(raw_actors, (list, tuple)) else ()
+        raw_directors = row.get("directors")
         raw_tags = row.get("display_tags") or row.get("tags")
-        tags = raw_tags if isinstance(raw_tags, (list, tuple)) else ()
         hit = _score_prepared_work_fields(
             prepared,
             work_id=str(row.get("id") or ""),
-            title=str(row.get("title") or ""),
-            original_title=str(row["original_title"]) if row.get("original_title") else None,
+            title=normalize_query(str(row.get("title") or "")),
+            original_title=normalize_query(str(row.get("original_title") or "")),
             code_forms=_code_forms(str(row.get("primary_code") or "")),
-            actors=actors,
-            studio=str(row["studio"]) if row.get("studio") else None,
-            series=str(row["series"]) if row.get("series") else None,
-            tags=tags,
+            actors=_normalized_terms(raw_actors) if isinstance(raw_actors, list | tuple) else (),
+            studio=normalize_query(str(row.get("studio") or "")),
+            series=normalize_query(str(row.get("series") or "")),
+            tags=_normalized_terms(raw_tags) if isinstance(raw_tags, list | tuple) else (),
+            directors=_normalized_terms(raw_directors) if isinstance(raw_directors, list | tuple) else (),
+            plots=_normalized_terms((str(row.get("plot") or ""), str(row.get("original_plot") or ""))),
+            sources=_normalized_terms(source_names(row.get("field_sources"))),
         )
         if hit is None:
             continue
@@ -199,7 +224,6 @@ def rank_work_dicts(
     return page, total
 
 
-
 @dataclass(frozen=True, slots=True)
 class _Entry:
     id: str
@@ -207,6 +231,7 @@ class _Entry:
     original_title: str | None
     code_forms: tuple[str, str]
     actors: tuple[str, ...]
+    directors: tuple[str, ...]
     studio: str | None
     series: str | None
     category: str
@@ -221,6 +246,8 @@ class _Snapshot:
     version: str
     registry: TagRegistry
     entries: dict[str, _Entry]
+    plots: dict[str, tuple[str, ...]] | None = None
+    providers: dict[str, tuple[str, ...]] | None = None
 
 
 class LibrarySearchIndex:
@@ -231,18 +258,29 @@ class LibrarySearchIndex:
         self._lock = threading.Lock()
         self._max_entries = max_entries
 
-    def _entries(self, session: Session) -> dict[str, _Entry]:
+    def _projection(self, session: Session, *, include_plots: bool = False) -> _Snapshot:
         registry = current_registry()
         version = library_version(session, "search")
         with self._lock:
             cache = self._snapshot
-            if cache is not None and cache.version == version and cache.registry is registry:
-                return cache.entries
-            self._snapshot = None
-            entries = self._load(session)
-            if len(entries) <= self._max_entries:
-                self._snapshot = _Snapshot(version, registry, entries)
-            return entries
+            if cache is None or cache.version != version or cache.registry is not registry:
+                self._snapshot = None
+                cache = _Snapshot(version, registry, self._load(session))
+            # Related cards need only the shared lightweight projection. Upgrade
+            # it on the first search without rebuilding credits or genre chips.
+            if include_plots and cache.plots is None:
+                statement = select(Work.id, Work.plot, Work.original_plot, Work.field_sources)
+                plots: dict[str, tuple[str, ...]] = {}
+                providers: dict[str, tuple[str, ...]] = {}
+                for row in session.execute(statement.execution_options(yield_per=256)):
+                    if row.plot or row.original_plot:
+                        plots[row.id] = _normalized_terms((row.plot or "", row.original_plot or ""))
+                    if labels := source_names(row.field_sources):
+                        providers[row.id] = _normalized_terms(labels)
+                cache = replace(cache, plots=plots, providers=providers)
+            if len(cache.entries) <= self._max_entries:
+                self._snapshot = cache
+            return cache
 
     @staticmethod
     def _load(session: Session) -> dict[str, _Entry]:
@@ -251,60 +289,124 @@ class LibrarySearchIndex:
             return frozenset(normalize_tags(tags))
 
         statement = select(
-            Work.id, Work.title, Work.original_title, Work.primary_code, Work.actors, Work.studio,
-            Work.series, Work.category, Work.tags, Work.label, Work.family, Work.release_date,
+            Work.id,
+            Work.title,
+            Work.original_title,
+            Work.primary_code,
+            Work.actors,
+            Work.studio,
+            Work.series,
+            Work.category,
+            Work.tags,
+            Work.label,
+            Work.family,
+            Work.release_date,
+            Work.directors,
         ).order_by(Work.created_at.desc(), Work.id.desc())
         entries: dict[str, _Entry] = {}
         for row in session.execute(statement.execution_options(yield_per=512)):
             tags = tuple(row.tags or ())
             # Search every credit and genre, even those beyond the preview card limits.
-            actors = tuple(
-                unicodedata.normalize("NFKC", actor).casefold().strip()
-                for actor in row.actors or () if isinstance(actor, str) and actor.strip()
-            )
             chips = display_chips(
-                category=row.category, family=row.family, studio=row.studio, series=row.series,
-                label=row.label, tags=tags, max_genres=max(12, len(tags)), max_total=max(16, len(tags) + 5),
+                category=row.category,
+                family=row.family,
+                studio=row.studio,
+                series=row.series,
+                label=row.label,
+                tags=tags,
+                max_genres=max(12, len(tags)),
+                max_total=max(16, len(tags) + 5),
             )
             entries[row.id] = _Entry(
-                row.id, row.title, row.original_title, _code_forms(row.primary_code), actors, row.studio,
-                row.series, row.category, tags, tuple(chips) or tags, genres(tags),
-                -row.release_date.toordinal() if row.release_date else 0,
+                id=row.id,
+                title=normalize_query(row.title),
+                original_title=normalize_query(row.original_title or ""),
+                code_forms=_code_forms(row.primary_code),
+                actors=_normalized_terms(row.actors),
+                directors=_normalized_terms(row.directors),
+                studio=normalize_query(row.studio or ""),
+                series=normalize_query(row.series or ""),
+                category=row.category,
+                tags=tags,
+                chips=_normalized_terms(tuple(chips) or tags),
+                genres=genres(tags),
+                release_order=-row.release_date.toordinal() if row.release_date else 0,
             )
         return entries
 
     def search(
-        self, session: Session, query: str, *, category: str | None, tags: tuple[str, ...],
-        offset: int, limit: int,
+        self,
+        session: Session,
+        query: str,
+        *,
+        category: str | None,
+        tags: tuple[str, ...],
+        offset: int,
+        limit: int,
     ) -> tuple[list[str], int]:
+        hits, total = self.search_ranked(
+            session,
+            query,
+            category=category,
+            tags=tags,
+            offset=offset,
+            limit=limit,
+        )
+        return [hit.work_id for hit in hits], total
+
+    def search_ranked(
+        self,
+        session: Session,
+        query: str,
+        *,
+        category: str | None,
+        tags: tuple[str, ...],
+        offset: int,
+        limit: int,
+    ) -> tuple[list[RankedHit], int]:
         prepared = _prepare_query(query)
         if prepared is None:
             return [], 0
         # Scores come from a fixed set. Keep just enough ids per score for the
         # requested page, preserving newest-first order within ties.
-        groups: dict[float, list[str]] = {}
+        groups: dict[float, list[RankedHit]] = {}
         total = 0
-        for entry in self._entries(session).values():
+        projection = self._projection(session, include_plots=True)
+        plots = projection.plots or {}
+        providers = projection.providers or {}
+        for entry in projection.entries.values():
             if category and category != "all" and category != entry.category:
                 continue
             hit = _score_prepared_work_fields(
-                prepared, work_id=entry.id, title=entry.title, original_title=entry.original_title,
-                code_forms=entry.code_forms, actors=entry.actors, studio=entry.studio,
-                series=entry.series, tags=entry.chips,
+                prepared,
+                work_id=entry.id,
+                title=entry.title,
+                original_title=entry.original_title,
+                code_forms=entry.code_forms,
+                actors=entry.actors,
+                studio=entry.studio,
+                series=entry.series,
+                tags=entry.chips,
+                directors=entry.directors,
+                plots=plots.get(entry.id, ()),
+                sources=providers.get(entry.id, ()),
             )
             if hit is None or (tags and not work_matches_tags(entry.tags, tags)):
                 continue
             total += 1
             group = groups.setdefault(hit.score, [])
             if len(group) < offset + limit:
-                group.append(entry.id)
+                group.append(hit)
         ordered = [key for score in sorted(groups, reverse=True) for key in groups[score]]
-        return ordered[offset:offset + limit], total
+        return ordered[offset : offset + limit], total
 
     def related(
-        self, session: Session, work_id: str, limit: int,
+        self,
+        session: Session,
+        work_id: str,
+        limit: int,
     ) -> tuple[list[str], list[str]] | None:
-        entries = self._entries(session)
+        entries = self._projection(session).entries
         work = entries.get(work_id)
         if work is None:
             return None
@@ -316,9 +418,12 @@ class LibrarySearchIndex:
             matches = (
                 (-count, row.release_order, row.title, row.id)
                 for row in entries.values()
-                if row.id != work_id and (count := len(
-                    actors.intersection(row.actors) if by_actor else genres.intersection(row.genres)
-                ))
+                if row.id != work_id
+                and (
+                    count := len(
+                        actors.intersection(row.actors) if by_actor else genres.intersection(row.genres)
+                    )
+                )
             )
             return [match[3] for match in heapq.nsmallest(limit, matches, key=lambda item: item[:3])]
 

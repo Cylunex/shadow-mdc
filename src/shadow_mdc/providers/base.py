@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 from collections.abc import Iterable
 from contextlib import AsyncExitStack
@@ -13,13 +14,15 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..domain import IdentityHints, ProviderDescriptor, ProviderRecord
+from ..singleflight import SingleFlight
 from .challenge import challenge_kind
 from .impersonate import FALLBACK_STATUSES, ImpersonateError, impersonated_get
 
 ProviderSelection = bool | Annotated[str, Field(max_length=500)]
 LOCAL_METADATA_PROVIDER_IDS = ("r18dump",)
 _PROVIDER_SELECTION_FLAGS = dict.fromkeys(("true", "1", "yes", "on"), True) | dict.fromkeys(
-    ("false", "0", "no", "off"), False,
+    ("false", "0", "no", "off"),
+    False,
 )
 
 
@@ -303,17 +306,23 @@ class ProviderCooldown:
             return count
         return int(self._health.pop(provider, None) is not None)
 
+    def record_success(self, provider: str) -> None:
+        # A concurrent request may have received Retry-After since this call began.
+        if self.remaining(provider, time.monotonic()) is None:
+            self.clear(provider)
+
     def record_failure(self, provider: str, reason: str, *, retry_after: float | None = None) -> None:
         if reason not in {"blocked", "connect_timeout", "network", "timeout", "rate_limited"}:
             return
         health = self._health.setdefault(provider, ProviderHealth())
         health.failures += 1
         if reason in {"rate_limited", "blocked"}:
-            health.retry_after = time.monotonic() + max(
-                0.25, retry_after if retry_after is not None else self._cooldown_seconds
-            )
+            delay = max(0.25, retry_after if retry_after is not None else self._cooldown_seconds)
         elif health.failures >= self._failure_threshold:
-            health.retry_after = time.monotonic() + self._cooldown_seconds
+            delay = self._cooldown_seconds
+        else:
+            return
+        health.retry_after = max(health.retry_after, time.monotonic() + delay)
 
 
 class ProviderRegistry:
@@ -333,13 +342,15 @@ class ProviderRegistry:
             raise ValueError("provider concurrency must be positive")
         self._providers = {provider.descriptor.id: provider for provider in providers}
         self._cooldown = ProviderCooldown(
-            failure_threshold=failure_threshold, cooldown_seconds=cooldown_seconds,
+            failure_threshold=failure_threshold,
+            cooldown_seconds=cooldown_seconds,
         )
         self._call_slots = asyncio.Semaphore(max_concurrent_calls)
         self._provider_slots = {
             key: asyncio.Semaphore(max_concurrent_per_provider) for key in self._providers
         }
         self._call_timeout_seconds = call_timeout_seconds
+        self._queries = SingleFlight[SearchBatch](cancel_when_unused=True)
 
     def descriptors(self) -> tuple[ProviderDescriptor, ...]:
         return tuple(
@@ -358,9 +369,9 @@ class ProviderRegistry:
             return None
         if selection is False:
             return LOCAL_METADATA_PROVIDER_IDS
-        selected = tuple(dict.fromkeys(
-            part.strip().casefold() for part in selection.split(",") if part.strip()
-        ))
+        selected = tuple(
+            dict.fromkeys(part.strip().casefold() for part in selection.split(",") if part.strip())
+        )
         if not selected or set(selected) - self._providers.keys():
             raise ValueError("unknown metadata provider")
         return selected
@@ -373,7 +384,16 @@ class ProviderRegistry:
     ) -> SearchBatch:
         eligible = self._eligible(hints, provider_ids)
         now = time.monotonic()
-        return await self._search_eligible(hints, eligible, now)
+        # The registry owns one immutable provider set. Keep targeted refreshes
+        # and credential-dependent channels separate from ordinary reads.
+        if provider_ids is not None or any(item.descriptor.requirements for item in eligible):
+            return await self._search_eligible(hints, eligible, now)
+        key = json.dumps(
+            (tuple(item.descriptor.id for item in eligible), hints.model_dump(mode="json")),
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        return await self._queries.run(key, lambda: self._search_eligible(hints, eligible, now))
 
     def eligible_ids(
         self, hints: IdentityHints, provider_ids: tuple[str, ...] | None = None
@@ -433,7 +453,7 @@ class ProviderRegistry:
                     started = True
                     async with asyncio.timeout(self._call_timeout_seconds):
                         records = await provider.search(hints)
-                self._cooldown.clear(provider.descriptor.id)
+                self._cooldown.record_success(provider.descriptor.id)
                 return records, None
             except ProviderError as exc:
                 self._record_failure(exc)
@@ -441,7 +461,8 @@ class ProviderRegistry:
             except TimeoutError:
                 if not started:
                     return [], ProviderFailure(
-                        provider=provider.descriptor.id, reason="capacity_timeout",
+                        provider=provider.descriptor.id,
+                        reason="capacity_timeout",
                         detail=f"queue deadline={self._call_timeout_seconds * 2:g}s",
                     )
                 error = ProviderError(

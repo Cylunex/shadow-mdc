@@ -14,7 +14,9 @@ class TaskSource extends EventTarget {
     super();
     TaskSource.instances.push(this);
   }
-  snapshot(data = "[]") { this.dispatchEvent(new MessageEvent("tasks", { data })); }
+  snapshot(data = "[]") {
+    this.dispatchEvent(new MessageEvent("tasks", { data }));
+  }
 }
 
 describe("task progress connection", () => {
@@ -73,7 +75,11 @@ describe("task progress connection", () => {
 
   it("does not overlap slow fallback requests", async () => {
     let finish!: () => void;
-    changed.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+    changed.mockReturnValue(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
     await act(async () => root.render(<Harness />));
     await act(async () => TaskSource.instances[0]!.onerror?.());
     await act(async () => vi.advanceTimersByTimeAsync(7500));
@@ -132,7 +138,14 @@ describe("task progress connection", () => {
   });
 
   it("keeps refreshing when the browser refuses to create an EventSource", async () => {
-    vi.stubGlobal("EventSource", class { constructor() { throw new Error("unavailable"); } });
+    vi.stubGlobal(
+      "EventSource",
+      class {
+        constructor() {
+          throw new Error("unavailable");
+        }
+      },
+    );
     await act(async () => root.render(<Harness />));
     expect(changed).toHaveBeenCalledOnce();
   });

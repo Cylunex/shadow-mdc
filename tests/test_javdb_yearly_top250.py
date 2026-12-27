@@ -29,9 +29,7 @@ def test_parse_code_and_title() -> None:
 def test_export_and_freeze(tmp_path: Path) -> None:
     db = tmp_path / "jinjier.sqlite3"
     conn = sqlite3.connect(str(db))
-    conn.execute(
-        "CREATE TABLE ranks (number TEXT, name TEXT, date TEXT, icon_url TEXT, note TEXT)"
-    )
+    conn.execute("CREATE TABLE ranks (number TEXT, name TEXT, date TEXT, icon_url TEXT, note TEXT)")
     for i in range(1, 4):
         conn.execute(
             "INSERT INTO ranks VALUES (?, ?, ?, ?, ?)",
@@ -46,9 +44,7 @@ def test_export_and_freeze(tmp_path: Path) -> None:
     conn.close()
 
     data_dir = tmp_path / "data"
-    written = export_historical_from_jinjier(
-        db, data_dir, years=[2020], today=date(2026, 9, 19)
-    )
+    written = export_historical_from_jinjier(db, data_dir, years=[2020], today=date(2026, 9, 19))
     assert len(written) == 1
     assert written[0].year == 2020
     assert len(written[0].items) == 4
@@ -61,9 +57,7 @@ def test_export_and_freeze(tmp_path: Path) -> None:
     assert payload["items"][0]["rank"] == 1
 
     # second export without force keeps frozen file
-    again = export_historical_from_jinjier(
-        db, data_dir, years=[2020], today=date(2026, 9, 19)
-    )
+    again = export_historical_from_jinjier(db, data_dir, years=[2020], today=date(2026, 9, 19))
     assert again[0].revision == written[0].revision
 
     sections = sections_from_local_yearly(data_dir, today=date(2026, 9, 19))

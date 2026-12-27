@@ -159,9 +159,14 @@ def test_categories_include_library_tags_missing_from_curated_manifest(tmp_path:
     assert [(row.label, row.work_count) for row in rows] == [("POV", 2), ("自定义分类", 5)]
     assert rows[1].image_url is None
     assert rows[1].slug == slugify_label("自定义分类")
-    assert any(row.label == "自定义分类" for row in build_category_list(
-        tmp_path / "without-manifest", facet_counts={"自定义分类": 5}, only_with_works=True,
-    ))
+    assert any(
+        row.label == "自定义分类"
+        for row in build_category_list(
+            tmp_path / "without-manifest",
+            facet_counts={"自定义分类": 5},
+            only_with_works=True,
+        )
+    )
 
 
 def test_custom_manifest_preserves_display_spelling_with_a_stable_id(tmp_path: Path) -> None:

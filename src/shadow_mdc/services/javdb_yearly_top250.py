@@ -143,9 +143,7 @@ def write_yearly_list(
     if path.is_file() and not force:
         existing = read_yearly_list(data_dir, listing.year)
         if existing is not None and existing.frozen and listing.year <= last_completed_year():
-            raise FileExistsError(
-                f"refusing to overwrite frozen yearly list {path} (pass force=True)"
-            )
+            raise FileExistsError(f"refusing to overwrite frozen yearly list {path} (pass force=True)")
     path.write_text(
         listing.model_dump_json(indent=2),
         encoding="utf-8",
@@ -184,9 +182,7 @@ def load_from_jinjier(
     try:
         cur = conn.cursor()
         if years is None:
-            cur.execute(
-                "SELECT DISTINCT note FROM ranks WHERE note LIKE 'JavDB % TOP250' ORDER BY note"
-            )
+            cur.execute("SELECT DISTINCT note FROM ranks WHERE note LIKE 'JavDB % TOP250' ORDER BY note")
             notes = [row[0] for row in cur.fetchall() if isinstance(row[0], str)]
             target_years = []
             for note in notes:
@@ -200,8 +196,7 @@ def load_from_jinjier(
         for year in target_years:
             note = f"JavDB {year} TOP250"
             cur.execute(
-                "SELECT number, name, date, icon_url FROM ranks "
-                "WHERE note = ? ORDER BY CAST(number AS INT)",
+                "SELECT number, name, date, icon_url FROM ranks WHERE note = ? ORDER BY CAST(number AS INT)",
                 (note,),
             )
             items: list[YearlyTop250Item] = []

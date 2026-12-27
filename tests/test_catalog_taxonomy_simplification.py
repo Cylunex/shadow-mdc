@@ -190,25 +190,52 @@ def test_ambiguous_aliases_preserve_existing_tags_and_migrate_the_explicit_name(
 def test_metadata_gaps_count_works_and_update_saved_rules(client: TestClient) -> None:
     runtime = app.state.runtime
     with runtime.database.session() as session:
-        session.add_all([
-            Work(id="a", title="Blank", plot="　\n", category="Japan", tags=[" "],
-                 runtime_seconds=0, artwork=[{"kind": "sample", "url": "https://example.com/frame.jpg"}]),
-            Work(id="b", title="No cover", category="Japan", tags=["tag"], plot="Synopsis",
-                 runtime_seconds=3600, artwork=[{"kind": "poster", "url": "  "}]),
-            Work(id="c", title="Complete", category="Japan", tags=["tag"], plot="Text",
-                 release_date=date(2020, 1, 1), runtime_seconds=60,
-                 artwork=[{"local_path": "cached.jpg"}]),
-            Work(id="d", title="Other category", category="Other"),
-        ])
+        session.add_all(
+            [
+                Work(
+                    id="a",
+                    title="Blank",
+                    plot="　\n",
+                    category="Japan",
+                    tags=[" "],
+                    runtime_seconds=0,
+                    artwork=[{"kind": "sample", "url": "https://example.com/frame.jpg"}],
+                ),
+                Work(
+                    id="b",
+                    title="No cover",
+                    category="Japan",
+                    tags=["tag"],
+                    plot="Synopsis",
+                    runtime_seconds=3600,
+                    artwork=[{"kind": "poster", "url": "  "}],
+                ),
+                Work(
+                    id="c",
+                    title="Complete",
+                    category="Japan",
+                    tags=["tag"],
+                    plot="Text",
+                    release_date=date(2020, 1, 1),
+                    runtime_seconds=60,
+                    artwork=[{"local_path": "cached.jpg"}],
+                ),
+                Work(id="d", title="Other category", category="Other"),
+            ]
+        )
         session.flush()
         session.add(WorkTaxonomy(work_id="b", release_year=1999))
     scope = {"category": "Japan"}
-    expected = {"any": {"a", "b"}, "plot": {"a"}, "cover": {"a", "b"}, "tags": {"a"},
-                "year": {"a"}, "duration": {"a"}}
-    facets = client.post("/api/catalog/metadata-gaps", json={**scope, "missing_metadata": "plot"}).json()
-    assert {f["id"]: f["count"] for f in facets} == {
-        key: len(ids) for key, ids in expected.items()
+    expected = {
+        "any": {"a", "b"},
+        "plot": {"a"},
+        "cover": {"a", "b"},
+        "tags": {"a"},
+        "year": {"a"},
+        "duration": {"a"},
     }
+    facets = client.post("/api/catalog/metadata-gaps", json={**scope, "missing_metadata": "plot"}).json()
+    assert {f["id"]: f["count"] for f in facets} == {key: len(ids) for key, ids in expected.items()}
     for key, ids in expected.items():
         result = client.post("/api/catalog/works/query", json={**scope, "missing_metadata": key}).json()
         assert {row["id"] for row in result["items"]} == ids
@@ -226,14 +253,18 @@ def test_metadata_gaps_count_works_and_update_saved_rules(client: TestClient) ->
 
 
 def test_manual_nfo_preview_reports_invalid_xml_and_reads_declared_encoding(
-    client: TestClient, tmp_path: Path,
+    client: TestClient,
+    tmp_path: Path,
 ) -> None:
     path = tmp_path / "film.nfo"
     payload = {"path": str(path), "dry_run": True}
     path.write_text("<movie><title>Broken", encoding="utf-8")
     response = client.post("/api/nfo/import", json=payload)
     assert response.status_code == 422 and "invalid NFO XML" in response.json()["detail"]
-    path.write_bytes('<?xml version="1.0" encoding="UTF-16"?><root><movie><title>片名</title></movie></root>'
-                     .encode("utf-16"))
+    path.write_bytes(
+        '<?xml version="1.0" encoding="UTF-16"?><root><movie><title>片名</title></movie></root>'.encode(
+            "utf-16"
+        )
+    )
     assert client.post("/api/nfo/import", json=payload).json()["title"] == "片名"
     assert client.post("/api/catalog/works/query", json={}).json()["total"] == 0

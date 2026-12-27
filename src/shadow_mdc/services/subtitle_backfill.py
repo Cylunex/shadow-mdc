@@ -95,8 +95,11 @@ def iter_strm_dirs(root: Path) -> Iterator[Path]:
 
 def _streams(directory: Path) -> list[Path]:
     return sorted(
-        (entry for entry in directory.iterdir()
-         if not entry.name.startswith("._") and entry.suffix.casefold() == ".strm" and entry.is_file()),
+        (
+            entry
+            for entry in directory.iterdir()
+            if not entry.name.startswith("._") and entry.suffix.casefold() == ".strm" and entry.is_file()
+        ),
         key=lambda entry: entry.name,
     )
 
@@ -160,8 +163,11 @@ class SubtitleBackfillJob:
             stats = BackfillStats()
             if existing is not None and not restart and existing.status != "done":
                 previous = BackfillCursor.model_validate(existing.cursor)
-                if (previous.root == str(root) and previous.dry_run == dry_run
-                        and "last_file" in previous.model_fields_set):
+                if (
+                    previous.root == str(root)
+                    and previous.dry_run == dry_run
+                    and "last_file" in previous.model_fields_set
+                ):
                     cursor.last_dir = previous.last_dir
                     cursor.active_dir = previous.active_dir
                     cursor.last_file = previous.last_file

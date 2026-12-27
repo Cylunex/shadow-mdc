@@ -3,6 +3,7 @@ const STORAGE_KEY = "shadow-mdc:playback:v1";
 const MAX_ENTRIES = 200;
 const MAX_AGE = 90 * 24 * 60 * 60 * 1000;
 const WRITE_INTERVAL = 5000;
+const writers = new Map<string, symbol>();
 
 // Some station adapters use a page URL as the item, playlist or episode ID.
 const URL_PARTS = /[/?#]|%2f|%3f/i;
@@ -27,13 +28,23 @@ function readPositions(): Position[] {
     if (!Array.isArray(parsed)) return [];
     const now = Date.now();
     const cutoff = now - MAX_AGE;
-    const valid = parsed.filter((item): item is Position =>
-      item !== null && typeof item === "object"
-      && typeof item.key === "string" && item.key.length > 0 && !URL_PARTS.test(item.key)
-      && typeof item.seconds === "number" && Number.isFinite(item.seconds) && item.seconds >= 0
-      && typeof item.updatedAt === "number" && Number.isFinite(item.updatedAt)
-      && item.updatedAt >= cutoff && item.updatedAt <= now,
-    ).slice(-MAX_ENTRIES);
+    const valid = parsed
+      .filter(
+        (item): item is Position =>
+          item !== null &&
+          typeof item === "object" &&
+          typeof item.key === "string" &&
+          item.key.length > 0 &&
+          !URL_PARTS.test(item.key) &&
+          typeof item.seconds === "number" &&
+          Number.isFinite(item.seconds) &&
+          item.seconds >= 0 &&
+          typeof item.updatedAt === "number" &&
+          Number.isFinite(item.updatedAt) &&
+          item.updatedAt >= cutoff &&
+          item.updatedAt <= now,
+      )
+      .slice(-MAX_ENTRIES);
     const positions = new Map<string, Position>();
     for (const item of valid) {
       const key = canonicalKey(item.key);
@@ -55,8 +66,10 @@ export function workPositions(): Map<string, WorkPosition> {
     if (!item.key.startsWith("work:") || item.seconds < 5) continue;
     const id = item.key.slice(5).split(":version:")[0];
     if (!id) continue;
-    const fraction = typeof item.duration === "number" && Number.isFinite(item.duration) && item.duration > item.seconds
-      ? item.seconds / item.duration : undefined;
+    const fraction =
+      typeof item.duration === "number" && Number.isFinite(item.duration) && item.duration > item.seconds
+        ? item.seconds / item.duration
+        : undefined;
     positions.set(id, { seconds: item.seconds, fraction });
   }
   return positions;
@@ -65,7 +78,9 @@ export function workPositions(): Map<string, WorkPosition> {
 export function playbackTime(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   return [Math.floor(minutes / 60) || null, minutes % 60, Math.floor(seconds % 60)]
-    .filter(part => part !== null).map(part => String(part).padStart(2, "0")).join(":");
+    .filter((part) => part !== null)
+    .map((part) => String(part).padStart(2, "0"))
+    .join(":");
 }
 
 function storePosition(key: string, seconds: number, duration?: number): void {
@@ -80,26 +95,37 @@ function storePosition(key: string, seconds: number, duration?: number): void {
 
 /** Match only a version still available for this exact work, never a signed URL. */
 export function mostRecentVersion(
-  key: string | undefined, versions: (string | null | undefined)[], since = 0,
+  key: string | undefined,
+  versions: (string | null | undefined)[],
+  since = 0,
 ): string | undefined {
   if (!key || !versions.some(Boolean)) return;
-  const keys = new Map(versions.filter(Boolean).map(version => [key + ":version:" + version, version]));
+  const keys = new Map(versions.filter(Boolean).map((version) => [key + ":version:" + version, version]));
   let latest: Position | undefined;
   for (const item of readPositions()) {
     if (item.seconds < 5 || item.updatedAt < since || !keys.has(item.key)) continue;
     if (!latest || item.updatedAt >= latest.updatedAt) latest = item;
   }
-  return latest ? keys.get(latest.key) ?? undefined : undefined;
+  return latest ? (keys.get(latest.key) ?? undefined) : undefined;
 }
 
 /** Bind before attaching a source; dispose before clearing it to avoid saving reset events. */
-export function trackPlaybackProgress(video: HTMLVideoElement, key?: string, sourcePosition = 0): () => void {
+export function trackPlaybackProgress(
+  video: HTMLVideoElement,
+  key?: string,
+  sourcePosition: number | null = null,
+  onPositionUnavailable?: () => void,
+): () => void {
   if (key && URL_PARTS.test(key)) key = undefined;
+  const writer = Symbol();
+  if (key) writers.set(key, writer);
   const remembered = key ? readPositions().find((item) => item.key === key)?.seconds || 0 : 0;
-  const transferring = sourcePosition > 0 && Number.isFinite(sourcePosition);
-  const resumeAt = transferring ? sourcePosition : remembered;
+  const transferring = sourcePosition != null;
+  const resumeAt = sourcePosition ?? remembered;
   let ready = false;
   let pending = transferring || remembered >= 5;
+  let recordProgress = !transferring;
+  let unavailable = false;
   let completed = false;
   let lastWrite = 0;
   let lastSaved = remembered;
@@ -109,12 +135,39 @@ export function trackPlaybackProgress(video: HTMLVideoElement, key?: string, sou
     // Some HLS manifests expose Infinity until a later durationchange event.
     if (!ready || !pending || !Number.isFinite(duration) || duration <= 0) return;
     pending = false;
-    if (video.currentTime >= 5 || duration <= resumeAt + (transferring ? 0 : 10)) return;
-    try { video.currentTime = resumeAt; } catch { /* Keep the previous point if the seek fails. */ }
+    if (!transferring && (video.currentTime >= 5 || duration <= resumeAt + 10)) return;
+    if (Number.isFinite(resumeAt) && resumeAt >= 0 && resumeAt < duration) {
+      try {
+        video.currentTime = resumeAt;
+        return;
+      } catch {
+        /* Keep history until there is a valid playback position. */
+      }
+    }
+    if (transferring) {
+      unavailable = true;
+      onPositionUnavailable?.();
+    }
   };
-  const onMetadata = () => { ready = true; restore(); };
+  const onMetadata = () => {
+    ready = true;
+    restore();
+  };
+  // Automatic seeked, pause or teardown events while previewing must leave history intact.
+  const onPlaying = () => {
+    if (!pending && ready && !unavailable) recordProgress = true;
+  };
   const save = (force: boolean, seek = false) => {
-    if (!key || !ready || pending || completed || video.seeking) return;
+    if (
+      !key ||
+      writers.get(key) !== writer ||
+      !recordProgress ||
+      !ready ||
+      pending ||
+      completed ||
+      video.seeking
+    )
+      return;
     const seconds = video.currentTime;
     const duration = video.duration;
     if (!Number.isFinite(seconds) || seconds < 0 || !Number.isFinite(duration) || duration <= 0) return;
@@ -129,15 +182,23 @@ export function trackPlaybackProgress(video: HTMLVideoElement, key?: string, sou
   };
   const onTime = () => save(false);
   const onPause = () => save(true);
-  const onSeek = () => { completed = false; pending = false; save(true, true); };
+  const onSeek = () => {
+    if (transferring && !recordProgress) return;
+    completed = false;
+    pending = false;
+    save(true, true);
+  };
   const onEnded = () => {
     completed = true;
     pending = false;
-    if (key && ready) storePosition(key, 0);
+    if (key && writers.get(key) === writer && ready && recordProgress) storePosition(key, 0);
     lastSaved = 0;
   };
-  const onVisibility = () => { if (document.visibilityState === "hidden") save(true); };
+  const onVisibility = () => {
+    if (document.visibilityState === "hidden") save(true);
+  };
   video.addEventListener("loadedmetadata", onMetadata);
+  video.addEventListener("playing", onPlaying);
   video.addEventListener("durationchange", restore);
   video.addEventListener("timeupdate", onTime);
   video.addEventListener("pause", onPause);
@@ -147,7 +208,9 @@ export function trackPlaybackProgress(video: HTMLVideoElement, key?: string, sou
   document.addEventListener("visibilitychange", onVisibility);
   return () => {
     save(true);
+    if (key && writers.get(key) === writer) writers.delete(key);
     video.removeEventListener("loadedmetadata", onMetadata);
+    video.removeEventListener("playing", onPlaying);
     video.removeEventListener("durationchange", restore);
     video.removeEventListener("timeupdate", onTime);
     video.removeEventListener("pause", onPause);

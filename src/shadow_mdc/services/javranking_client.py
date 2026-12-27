@@ -62,9 +62,7 @@ _CONNECT_ERRORS = (
 _VIDEO_MD_RE = re.compile(
     r"^-\s*\[(?P<code>[A-Za-z0-9][A-Za-z0-9\-]*)\s*:\s*(?P<title>.+?)\]\((?P<url>https?://[^\s)]+)\)\s*$"
 )
-_ACTOR_HEAD_RE = re.compile(
-    r"^##\s+(?P<name>.+?)\s*(?:\(⭐\s*(?P<score>[\d,]+)\))?\s*$"
-)
+_ACTOR_HEAD_RE = re.compile(r"^##\s+(?P<name>.+?)\s*(?:\(⭐\s*(?P<score>[\d,]+)\))?\s*$")
 _JSON_LD_RE = re.compile(
     r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(?P<body>.*?)</script>',
     re.IGNORECASE | re.DOTALL,
@@ -103,9 +101,7 @@ class SearchVideo(BaseModel):
     cover_url: str | None = Field(default=None, alias="coverUrl")
     release_date: str | None = Field(default=None, alias="releaseDate")
     actor_links: tuple[EntityLink, ...] = Field(default=(), alias="actorLinks")
-    ranking_appearances: tuple[RankingAppearance, ...] = Field(
-        default=(), alias="rankingAppearances"
-    )
+    ranking_appearances: tuple[RankingAppearance, ...] = Field(default=(), alias="rankingAppearances")
     has_preview_video: bool = Field(default=False, alias="hasPreviewVideo")
 
     @field_validator("actor_links", "ranking_appearances", mode="before")
@@ -323,8 +319,6 @@ def build_honors_map(
     return result
 
 
-
-
 def build_cover_lookup(
     videos: Sequence[SearchVideo],
 ) -> tuple[dict[str, str], dict[int, str]]:
@@ -381,9 +375,7 @@ def enrich_curated_videos_with_covers(
         if entry.cover_url:
             enriched.append(entry)
             continue
-        cover = lookup_index_cover(
-            code=entry.code, video_id=entry.video_id, by_code=by_code, by_id=by_id
-        )
+        cover = lookup_index_cover(code=entry.code, video_id=entry.video_id, by_code=by_code, by_id=by_id)
         if cover:
             enriched.append(entry.model_copy(update={"cover_url": cover}))
             changed = True
@@ -676,9 +668,7 @@ def _file_signature(path: Path) -> tuple[str, int, int] | None:
 
 
 @lru_cache(maxsize=8)
-def _read_honors_map_cached(
-    path_str: str, mtime_ns: int, size: int
-) -> dict[str, WorkJavRankingInfo]:
+def _read_honors_map_cached(path_str: str, mtime_ns: int, size: int) -> dict[str, WorkJavRankingInfo]:
     del mtime_ns, size  # cache key only
     try:
         payload = json.loads(Path(path_str).read_text(encoding="utf-8"))
@@ -698,9 +688,7 @@ def _read_honors_map_cached(
 
 
 @lru_cache(maxsize=8)
-def _read_actor_honors_map_cached(
-    path_str: str, mtime_ns: int, size: int
-) -> dict[str, ActorJavRankingInfo]:
+def _read_actor_honors_map_cached(path_str: str, mtime_ns: int, size: int) -> dict[str, ActorJavRankingInfo]:
     del mtime_ns, size  # cache key only
     try:
         payload = json.loads(Path(path_str).read_text(encoding="utf-8"))
@@ -993,17 +981,13 @@ class JavRankingIndexCache:
     def _has_ranking_structure(index: SearchIndex) -> bool:
         if not index.videos:
             return True
-        return any(
-            video.rank is not None or video.ranking_appearances for video in index.videos
-        )
+        return any(video.rank is not None or video.ranking_appearances for video in index.videos)
 
     async def fetch_and_cache(self) -> SearchIndex:
         manifest: SearchIndexManifest | None = None
         try:
             manifest_res = await self._get_with_fallback(f"/{self.locale}/{_MANIFEST_NAME}")
-            if manifest_res.status_code == 200 and "json" in (
-                manifest_res.headers.get("content-type") or ""
-            ):
+            if manifest_res.status_code == 200 and "json" in (manifest_res.headers.get("content-type") or ""):
                 manifest = SearchIndexManifest.model_validate(manifest_res.json())
                 if manifest.schema_version != SUPPORTED_SCHEMA_VERSION:
                     manifest = None
@@ -1014,11 +998,7 @@ class JavRankingIndexCache:
         index_res.raise_for_status()
         raw_text = index_res.text
         index = parse_search_index(raw_text)
-        revision = (
-            manifest.revision
-            if manifest is not None and manifest.revision
-            else sha256_hex16(raw_text)
-        )
+        revision = manifest.revision if manifest is not None and manifest.revision else sha256_hex16(raw_text)
         self.write_cache(index=index, raw_text=raw_text, revision=revision)
         return index
 
@@ -1056,8 +1036,11 @@ class JavRankingIndexCache:
                 alt = await self._get_with_fallback(html_path)
                 alt.raise_for_status()
                 url, candidates, _ = parse_item_list_json_ld(alt.text, kind="videos")
-                if (len(candidates) == 100 and len({v.code for v in candidates if v.code}) == 100
-                        and [v.position for v in candidates] == list(range(1, 101))):
+                if (
+                    len(candidates) == 100
+                    and len({v.code for v in candidates if v.code}) == 100
+                    and [v.position for v in candidates] == list(range(1, 101))
+                ):
                     canonical, videos = url, candidates
                     raw_for_revision, source_format = alt.text, "html-jsonld"
             except (httpx.HTTPError, OSError, ValueError):

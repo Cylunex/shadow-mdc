@@ -101,6 +101,17 @@ from .services.catalog_people import (
 from .services.catalog_people import (
     person as stored_person,
 )
+from .services.catalog_versions import VersionRequest, VersionView, versions
+from .services.filmography import (
+    Filmography,
+    Shelf,
+    SourceSelection,
+    SourceSync,
+    SyncPreview,
+    filmography,
+    sync_filmography,
+    undo_filmography,
+)
 from .services.javranking_client import JavRankingIndexCache, WorkJavRankingInfo
 from .services.library_prefs import LibraryPrefs
 from .services.people_index import (
@@ -122,7 +133,6 @@ from .tags import current_registry, normalize_tags, resolve_tag, tag_refs
 
 if TYPE_CHECKING:
     from .api import Runtime
-
 
 
 class PersonWorkEdit(BaseModel):
@@ -257,21 +267,31 @@ class TagFacet(Facet):
 
 def _card(work: Work, *, year: int | None, actors: list[str], poster: str) -> CatalogCard:
     return CatalogCard(
-        id=work.id, title=work.title, code=work.primary_code,
+        id=work.id,
+        title=work.title,
+        code=work.primary_code,
         year=year or (work.release_date.year if work.release_date else None),
-        actors=actors, tags=list(normalize_tags(work.tags)), tag_refs=tag_refs(work.tags),
+        actors=actors,
+        tags=list(normalize_tags(work.tags)),
+        tag_refs=tag_refs(work.tags),
         studio=work.studio,
-        label=work.label, series=work.series,
-        category=work.category, release_date=str(work.release_date) if work.release_date else None,
-        rating_value=work.rating_value, rating_max=work.rating_max,
+        label=work.label,
+        series=work.series,
+        category=work.category,
+        release_date=str(work.release_date) if work.release_date else None,
+        rating_value=work.rating_value,
+        rating_max=work.rating_max,
         duration_ms=work.runtime_seconds * 1000 if work.runtime_seconds else None,
         poster=poster,
     )
 
 
 def _legacy_people(
-    runtime_state: Runtime, session: Session, *,
-    actor_ids: set[str] | None = None, affected_names: set[str] | None = None,
+    runtime_state: Runtime,
+    session: Session,
+    *,
+    actor_ids: set[str] | None = None,
+    affected_names: set[str] | None = None,
 ) -> list[CatalogPerson]:
     credits = select(WorkActor.actor_id, WorkActor.work_id)
     actors = select(Actor)
@@ -282,9 +302,15 @@ def _legacy_people(
     for actor_id, work_id in session.execute(credits):
         relations.setdefault(actor_id, []).append(work_id)
     result = {
-        actor.id: CatalogPerson(id=actor.id, ref=f"jav:{actor.id}", name=actor.name,
-                                aliases=actor.aliases, image_url=actor.image_url, x_handle=actor.x_handle,
-                                work_ids=relations.get(actor.id, []))
+        actor.id: CatalogPerson(
+            id=actor.id,
+            ref=f"jav:{actor.id}",
+            name=actor.name,
+            aliases=actor.aliases,
+            image_url=actor.image_url,
+            x_handle=actor.x_handle,
+            work_ids=relations.get(actor.id, []),
+        )
         for actor in session.scalars(actors)
     }
     for profile in runtime_state.actor_store.load():
@@ -298,8 +324,12 @@ def _legacy_people(
             result[key].x_handle = result[key].x_handle or profile.x_handle
             continue
         result[key] = CatalogPerson(
-            id=key, ref=f"jav:{profile.id or profile.name}", name=profile.name,
-            aliases=list(profile.aliases), image_url=profile.image_url, x_handle=profile.x_handle,
+            id=key,
+            ref=f"jav:{profile.id or profile.name}",
+            name=profile.name,
+            aliases=list(profile.aliases),
+            image_url=profile.image_url,
+            x_handle=profile.x_handle,
             work_ids=[w.id for w in profile.works],
         )
     # Keep curated names in their original namespace, including zero-work entries.
@@ -311,9 +341,14 @@ def _legacy_people(
             continue
         key = str(uuid5(NAMESPACE_URL, f"mdc:curated:{curated.name}"))
         result[key] = CatalogPerson(
-            id=key, ref=f"nj:{curated.name}", name=curated.name,
-            aliases=list(curated.aliases), biography=curated.biography, x_handle=curated.x_handle,
-            notes=curated.notes or "", match_names=list(curated.match_names),
+            id=key,
+            ref=f"nj:{curated.name}",
+            name=curated.name,
+            aliases=list(curated.aliases),
+            biography=curated.biography,
+            x_handle=curated.x_handle,
+            notes=curated.notes or "",
+            match_names=list(curated.match_names),
             groups=list(curated.groups),
             image_url=f"/api/non-jav-actor-images/{curated.image_file}" if curated.image_file else None,
         )
@@ -332,6 +367,7 @@ def _legacy_people(
                     result[actor_id] = doc.model_copy(update={"work_ids": []})
     return list(result.values())
 
+
 def _sync_people(runtime_state: Runtime, session: Session) -> None:
     data_dir = runtime_state.settings.data_dir
     signature = file_signature([data_dir / "actor-catalog.json", data_dir / "non-jav-actors.json"])
@@ -345,8 +381,9 @@ def _sync_people(runtime_state: Runtime, session: Session) -> None:
         return
     affected = update_work_names(session, work_ids)
     if actor_ids or affected:
-        import_people(session, _legacy_people(runtime_state, session, actor_ids=actor_ids,
-                                              affected_names=affected))
+        import_people(
+            session, _legacy_people(runtime_state, session, actor_ids=actor_ids, affected_names=affected)
+        )
 
 
 def _person_tags(person: CatalogPerson, prefs: LibraryPrefs) -> tuple[bool, bool]:
@@ -380,9 +417,14 @@ def read_catalog_people(
             item.image_url = actor_images().display_url(item.image_url)
             item.favorite, item.blacklist = _person_tags(item, prefs)
     if not private:
-        return [item.model_copy(update={
-            "image_url": f"/api/media/v1/catalog/people/{item.id}/image",
-        }) for item in items]
+        return [
+            item.model_copy(
+                update={
+                    "image_url": f"/api/media/v1/catalog/people/{item.id}/image",
+                }
+            )
+            for item in items
+        ]
     return items
 
 
@@ -400,40 +442,63 @@ def read_single_catalog_person(
         item.image_url = actor_images().display_url(item.image_url)
         item.favorite, item.blacklist = _person_tags(item, prefs)
         return item
-    return item.model_copy(update={
-        "image_url": f"/api/media/v1/catalog/people/{item.id}/image",
-    })
+    return item.model_copy(
+        update={
+            "image_url": f"/api/media/v1/catalog/people/{item.id}/image",
+        }
+    )
 
 
 def catalog_credit_names(
-    runtime_state: Runtime, session: Session, works: list[Work],
+    runtime_state: Runtime,
+    session: Session,
+    works: list[Work],
 ) -> dict[str, list[str]]:
     work_ids = [work.id for work in works]
     if not work_ids:
         return {}
-    overrides = session.scalar(select(exists().where(or_(
-        CatalogPersonRecord.edits != {},
-        CatalogPersonRecord.merged_into.is_not(None),
-    ))))
+    overrides = session.scalar(
+        select(
+            exists().where(
+                or_(
+                    CatalogPersonRecord.edits != {},
+                    CatalogPersonRecord.merged_into.is_not(None),
+                )
+            )
+        )
+    )
     explicit = session.scalar(select(exists().where(CatalogPersonCredit.work_id.in_(work_ids))))
     if not overrides and not explicit:
         return {}
     _sync_people(runtime_state, session)
     refresh_cards(session)
     encoded_work_ids = json.dumps(work_ids)
-    touching_ids = set(session.execute(text("""
+    touching_ids = set(
+        session.execute(
+            text("""
         SELECT person_id FROM mdc_people_card_works WHERE work_id IN (SELECT value FROM json_each(:works))
         UNION
         SELECT person_id FROM mdc_people_excluded_names WHERE work_id IN (SELECT value FROM json_each(:works))
         UNION
         SELECT person_id FROM catalog_person_credits WHERE work_id IN (SELECT value FROM json_each(:works))
-    """), {"works": encoded_work_ids}).scalars())
+    """),
+            {"works": encoded_work_ids},
+        ).scalars()
+    )
     if not touching_ids:
         return {}
-    has_page_override = explicit or bool(session.scalar(select(exists().where(or_(
-        and_(CatalogPersonRecord.id.in_(touching_ids), CatalogPersonRecord.edits != {}),
-        CatalogPersonRecord.merged_into.in_(touching_ids),
-    )))))
+    has_page_override = explicit or bool(
+        session.scalar(
+            select(
+                exists().where(
+                    or_(
+                        and_(CatalogPersonRecord.id.in_(touching_ids), CatalogPersonRecord.edits != {}),
+                        CatalogPersonRecord.merged_into.in_(touching_ids),
+                    )
+                )
+            )
+        )
+    )
     if not has_page_override:
         return {}
     profiles = stored_people(session, root_ids=touching_ids)
@@ -447,11 +512,7 @@ def catalog_credit_names(
     by_work: dict[str, list[tuple[CatalogPerson, set[str], set[str], bool]]] = {}
     for profile in profiles:
         aliases = {profile.name, *profile.aliases}
-        folded = {
-            fold_name(alias)
-            for alias in aliases
-            if claim_counts[fold_name(alias)] <= 1
-        }
+        folded = {fold_name(alias) for alias in aliases if claim_counts[fold_name(alias)] <= 1}
         included_set = set(profile.work_ids) & work_id_set
         excluded_set = set(profile.excluded_work_ids) & work_id_set
         for wid in included_set:
@@ -471,23 +532,34 @@ def catalog_credit_names(
             known_aliases.update(aliases)
             known_folded.update(folded)
             if is_included:
-                position = min((position for alias, position in original.items() if alias in aliases
-                                or fold_name(alias) in folded),
-                               default=1000000)
+                position = min(
+                    (
+                        position
+                        for alias, position in original.items()
+                        if alias in aliases or fold_name(alias) in folded
+                    ),
+                    default=1000000,
+                )
                 entries.append((position, profile.name))
         # Preserve legacy text credits that have not yet acquired an entity relationship.
-        entries.extend((position, name) for name, position in original.items()
-                       if name not in known_aliases
-                       and fold_name(name) not in known_folded)
+        entries.extend(
+            (position, name)
+            for name, position in original.items()
+            if name not in known_aliases and fold_name(name) not in known_folded
+        )
         names[work.id] = [name for _, name in sorted(entries)]
     return names
 
 
 def _json_name_contains(names: SQLColumnExpression[list[str]], query: str) -> ColumnElement[bool]:
     values = func.json_each(names).table_valued("value")
-    return exists(select(1).select_from(values).where(
-        func.instr(func.mdc_casefold(values.c.value), query.casefold()) > 0,
-    ))
+    return exists(
+        select(1)
+        .select_from(values)
+        .where(
+            func.instr(func.mdc_casefold(values.c.value), query.casefold()) > 0,
+        )
+    )
 
 
 def _actor_text_match(query: str) -> ColumnElement[bool]:
@@ -524,8 +596,13 @@ def _actor_id_match(session: Session, actors: list[str], *, match_all: bool) -> 
 
 
 def catalog_text_match(
-    runtime_state: Runtime, session: Session, query: str, *, actor_name: str = "",
-    actors: list[str] | None = None, actors_all: bool = False,
+    runtime_state: Runtime,
+    session: Session,
+    query: str,
+    *,
+    actor_name: str = "",
+    actors: list[str] | None = None,
+    actors_all: bool = False,
 ) -> ColumnElement[bool]:
     """Match public catalog names and credits for Web, mobile and aggregate search."""
     _sync_people(runtime_state, session)
@@ -537,29 +614,55 @@ def catalog_text_match(
         return actor_filter
 
     links = organization_relationships()
-    organizations = select(links.c.work_id).join(
-        Collection, Collection.id == links.c.organization_id,
-    ).where(or_(Collection.name.icontains(query, autoescape=True),
-                _json_name_contains(Collection.aliases, query)))
+    organizations = (
+        select(links.c.work_id)
+        .join(
+            Collection,
+            Collection.id == links.c.organization_id,
+        )
+        .where(
+            or_(
+                Collection.name.icontains(query, autoescape=True),
+                _json_name_contains(Collection.aliases, query),
+            )
+        )
+    )
     memberships = series_relationships()
-    series = select(memberships.c.work_id).join(
-        CatalogSeries, CatalogSeries.id == memberships.c.series_id,
-    ).where(or_(CatalogSeries.name.icontains(query, autoescape=True),
-                _json_name_contains(CatalogSeries.aliases, query)))
+    series = (
+        select(memberships.c.work_id)
+        .join(
+            CatalogSeries,
+            CatalogSeries.id == memberships.c.series_id,
+        )
+        .where(
+            or_(
+                CatalogSeries.name.icontains(query, autoescape=True),
+                _json_name_contains(CatalogSeries.aliases, query),
+            )
+        )
+    )
     local_match = or_(
-        Work.title.icontains(query, autoescape=True), Work.original_title.icontains(query, autoescape=True),
+        Work.title.icontains(query, autoescape=True),
+        Work.original_title.icontains(query, autoescape=True),
         Work.primary_code.icontains(query, autoescape=True),
-        Work.studio.icontains(query, autoescape=True), Work.label.icontains(query, autoescape=True),
+        Work.studio.icontains(query, autoescape=True),
+        Work.label.icontains(query, autoescape=True),
         Work.series.icontains(query, autoescape=True),
     )
-    if len(query) >= 3 and "\x00" not in query and session.scalar(text(
-        "SELECT 1 FROM sqlite_master WHERE name = 'mdc_works_fts'"
-    )):
+    if (
+        len(query) >= 3
+        and "\x00" not in query
+        and session.scalar(text("SELECT 1 FROM sqlite_master WHERE name = 'mdc_works_fts'"))
+    ):
         phrase = '"' + query.replace('"', '""') + '"'
-        candidates = select(literal_column("rowid", Integer)).select_from(text("mdc_works_fts")).where(
-            # A dynamic playlist rule and its in-page search can both use FTS.
-            text("mdc_works_fts MATCH :catalog_query").bindparams(
-                bindparam("catalog_query", phrase, unique=True),
+        candidates = (
+            select(literal_column("rowid", Integer))
+            .select_from(text("mdc_works_fts"))
+            .where(
+                # A dynamic playlist rule and its in-page search can both use FTS.
+                text("mdc_works_fts MATCH :catalog_query").bindparams(
+                    bindparam("catalog_query", phrase, unique=True),
+                )
             )
         )
         local_match = and_(literal_column("works.rowid").in_(candidates), local_match)
@@ -572,20 +675,32 @@ def catalog_text_match(
         local_ids = Work.id.in_(matches)
     else:
         local_ids = Work.id.in_(local)
-    return and_(actor_filter, or_(
-        local_ids, _actor_text_match(query), Work.id.in_(organizations), Work.id.in_(series),
-    ))
+    return and_(
+        actor_filter,
+        or_(
+            local_ids,
+            _actor_text_match(query),
+            Work.id.in_(organizations),
+            Work.id.in_(series),
+        ),
+    )
 
 
 def _year_facets(session: Session, statement: Select[tuple[Work]]) -> tuple[list[Facet], list[Facet]]:
     rows = statement.subquery()
-    year = func.coalesce(cast(
-        select(WorkTaxonomy.release_year).where(WorkTaxonomy.work_id == rows.c.id).scalar_subquery(),
-        String,
-    ), func.strftime("%Y", rows.c.release_date), "unknown")
-    year_counts = list(session.execute(
-        select(year, func.count()).select_from(rows).group_by(year),
-    ))
+    year = func.coalesce(
+        cast(
+            select(WorkTaxonomy.release_year).where(WorkTaxonomy.work_id == rows.c.id).scalar_subquery(),
+            String,
+        ),
+        func.strftime("%Y", rows.c.release_date),
+        "unknown",
+    )
+    year_counts = list(
+        session.execute(
+            select(year, func.count()).select_from(rows).group_by(year),
+        )
+    )
     decades: Counter[str] = Counter()
     for value, count in year_counts:
         decades[str(int(value) // 10 * 10) if value != "unknown" else value] += count
@@ -596,7 +711,9 @@ def _year_facets(session: Session, statement: Select[tuple[Work]]) -> tuple[list
 
 
 def _dimension_counts(
-    session: Session, dimension: str, statement: Select[tuple[Work]] | None = None,
+    session: Session,
+    dimension: str,
+    statement: Select[tuple[Work]] | None = None,
 ) -> dict[str, int]:
     values = classification_rows(dimension)
     query = select(values.c.term_id, func.count(func.distinct(values.c.work_id)))
@@ -607,7 +724,9 @@ def _dimension_counts(
 
 
 def build_catalog_router(
-    runtime: Callable[[Request], Runtime], *, prefix: str = "/api/catalog",
+    runtime: Callable[[Request], Runtime],
+    *,
+    prefix: str = "/api/catalog",
     dependencies: list[Depends] | None = None,
 ) -> APIRouter:
     """Use a compatibility projection so legacy identities and preferences remain addressable."""
@@ -617,7 +736,9 @@ def build_catalog_router(
         return read_catalog_people(runtime(request), session, private=prefix == "/api/catalog")
 
     def filtered_statement(
-        filters: CatalogFilter, request: Request, session: Session,
+        filters: CatalogFilter,
+        request: Request,
+        session: Session,
         text_match: ColumnElement[bool] | None = None,
     ) -> Select[tuple[Work]]:
         statement = select(Work)
@@ -628,19 +749,36 @@ def build_catalog_router(
             canonical_series = find_series(session, name) if kind == "series" else None
             if canonical_series is not None:
                 memberships = series_relationships()
-                statement = statement.where(Work.id.in_(select(memberships.c.work_id).where(
-                    memberships.c.series_id == canonical_series.id,
-                )))
+                statement = statement.where(
+                    Work.id.in_(
+                        select(memberships.c.work_id).where(
+                            memberships.c.series_id == canonical_series.id,
+                        )
+                    )
+                )
             else:
-                statement = statement.where(Work.id.in_(select(WorkCollection.work_id).join(
-                    Collection, Collection.id == WorkCollection.collection_id,
-                ).where(Collection.kind.in_(("studio", "organization") if kind == "studio" else (kind,)),
-                        Collection.name == name)))
+                statement = statement.where(
+                    Work.id.in_(
+                        select(WorkCollection.work_id)
+                        .join(
+                            Collection,
+                            Collection.id == WorkCollection.collection_id,
+                        )
+                        .where(
+                            Collection.kind.in_(("studio", "organization") if kind == "studio" else (kind,)),
+                            Collection.name == name,
+                        )
+                    )
+                )
         if filters.q.strip() or filters.actor_name or filters.actors:
             if text_match is None:
                 text_match = catalog_text_match(
-                    runtime(request), session, filters.q.strip(), actor_name=filters.actor_name,
-                    actors=filters.actors, actors_all=filters.actors_all,
+                    runtime(request),
+                    session,
+                    filters.q.strip(),
+                    actor_name=filters.actor_name,
+                    actors=filters.actors,
+                    actors_all=filters.actors_all,
                 )
             statement = statement.where(text_match)
         if filters.studio_name:
@@ -649,16 +787,24 @@ def build_catalog_router(
             canonical_series = find_series(session, filters.series_name)
             if canonical_series is not None:
                 memberships = series_relationships()
-                statement = statement.where(Work.id.in_(select(memberships.c.work_id).where(
-                    memberships.c.series_id == canonical_series.id,
-                )))
+                statement = statement.where(
+                    Work.id.in_(
+                        select(memberships.c.work_id).where(
+                            memberships.c.series_id == canonical_series.id,
+                        )
+                    )
+                )
             else:
                 statement = statement.where(Work.series == filters.series_name)
         if filters.series:
             memberships = series_relationships()
-            statement = statement.where(Work.id.in_(select(memberships.c.work_id).where(
-                memberships.c.series_id.in_(filters.series),
-            )))
+            statement = statement.where(
+                Work.id.in_(
+                    select(memberships.c.work_id).where(
+                        memberships.c.series_id.in_(filters.series),
+                    )
+                )
+            )
         if filters.tags or filters.exclude_tags or filters.genres:
             spellings = select(work_tags.c.raw).distinct().cte("filter_tags").prefix_with("MATERIALIZED")
 
@@ -668,70 +814,113 @@ def build_catalog_router(
 
             predicates = [tagged(tag) for tag in filters.tags]
             if predicates:
-                statement = (statement.where(*predicates) if filters.tags_all
-                             else statement.where(or_(*predicates)))
+                statement = (
+                    statement.where(*predicates) if filters.tags_all else statement.where(or_(*predicates))
+                )
             for tag in filters.exclude_tags:
                 statement = statement.where(~tagged(tag))
             if filters.genres:
-                terms = list(session.scalars(select(CatalogClassificationTerm).where(
-                    CatalogClassificationTerm.dimension == "genres",
-                )))
-                lookup = {fold_tag(value): term for term in terms
-                          for value in (term.id, term.name, *term.aliases)}
+                terms = list(
+                    session.scalars(
+                        select(CatalogClassificationTerm).where(
+                            CatalogClassificationTerm.dimension == "genres",
+                        )
+                    )
+                )
+                lookup = {
+                    fold_tag(value): term for term in terms for value in (term.id, term.name, *term.aliases)
+                }
                 genre_predicates: list[ColumnElement[bool]] = []
                 for value in filters.genres:
                     if value == "genres:unknown":
                         known = {term.tag_id for term in terms if term.tag_id}
-                        known.update(tag.id for tag in current_registry().definitions
-                                     if current_registry().in_branch(tag.id, "题材"))
-                        genre_predicates.append(~or_(*(tagged(identity) for identity in known)) if known
-                                                else true())
+                        known.update(
+                            tag.id
+                            for tag in current_registry().definitions
+                            if current_registry().in_branch(tag.id, "题材")
+                        )
+                        genre_predicates.append(
+                            ~or_(*(tagged(identity) for identity in known)) if known else true()
+                        )
                         continue
                     term = lookup.get(fold_tag(value))
                     resolved_genre = current_registry().resolve(value)
-                    identity = term.tag_id if term is not None else (
-                        resolved_genre.id
-                        if resolved_genre is not None
-                        and current_registry().in_branch(resolved_genre.id, "题材")
-                        else None
+                    identity = (
+                        term.tag_id
+                        if term is not None
+                        else (
+                            resolved_genre.id
+                            if resolved_genre is not None
+                            and current_registry().in_branch(resolved_genre.id, "题材")
+                            else None
+                        )
                     )
                     if identity is None:
                         raise HTTPException(422, "invalid legacy genre ID")
                     genre_predicates.append(tagged(identity))
                 statement = statement.where(or_(*genre_predicates))
         legacy_forms = [identity for identity in filters.forms if identity in DURATION_FORM_IDS]
-        active = filters.model_copy(update={
-            "forms": [identity for identity in filters.forms if identity not in DURATION_FORM_IDS],
-        })
+        active = filters.model_copy(
+            update={
+                "forms": [identity for identity in filters.forms if identity not in DURATION_FORM_IDS],
+            }
+        )
         validate_selection(session, active)
         for dimension, selected in active.selections().items():
             if dimension == "forms" and legacy_forms:
                 # Historical form selections retain OR semantics; new menus use duration.
                 values = classification_rows("forms")
-                statement = statement.where(or_(
-                    Work.id.in_(select(WorkClassification.work_id).where(
-                        WorkClassification.term_id.in_(legacy_forms),
-                    )),
-                    exists(select(1).select_from(values).where(
-                        values.c.work_id == Work.id, values.c.term_id.in_(selected),
-                    )),
-                ))
+                statement = statement.where(
+                    or_(
+                        Work.id.in_(
+                            select(WorkClassification.work_id).where(
+                                WorkClassification.term_id.in_(legacy_forms),
+                            )
+                        ),
+                        exists(
+                            select(1)
+                            .select_from(values)
+                            .where(
+                                values.c.work_id == Work.id,
+                                values.c.term_id.in_(selected),
+                            )
+                        ),
+                    )
+                )
                 continue
             if selected:
                 values = classification_rows(dimension)
-                statement = statement.where(exists(select(1).select_from(values).where(
-                    values.c.work_id == Work.id, values.c.term_id.in_(selected),
-                )))
+                statement = statement.where(
+                    exists(
+                        select(1)
+                        .select_from(values)
+                        .where(
+                            values.c.work_id == Work.id,
+                            values.c.term_id.in_(selected),
+                        )
+                    )
+                )
         if filters.subtitle_languages:
-            valid = set(session.scalars(select(CatalogClassificationTerm.id).where(
-                CatalogClassificationTerm.dimension == "subtitle_languages",
-            )))
+            valid = set(
+                session.scalars(
+                    select(CatalogClassificationTerm.id).where(
+                        CatalogClassificationTerm.dimension == "subtitle_languages",
+                    )
+                )
+            )
             if any(identity not in valid for identity in filters.subtitle_languages):
                 raise HTTPException(422, "invalid legacy subtitle ID")
             values = classification_rows("subtitle_languages")
-            statement = statement.where(exists(select(1).select_from(values).where(
-                values.c.work_id == Work.id, values.c.term_id.in_(filters.subtitle_languages),
-            )))
+            statement = statement.where(
+                exists(
+                    select(1)
+                    .select_from(values)
+                    .where(
+                        values.c.work_id == Work.id,
+                        values.c.term_id.in_(filters.subtitle_languages),
+                    )
+                )
+            )
         duration = work_duration()
         if filters.unknown_duration:
             statement = statement.where(duration.is_(None))
@@ -751,16 +940,28 @@ def build_catalog_router(
             # Adapt those memberships without exposing series as organizations.
             if filters.organization_role in ("", "series"):
                 memberships = series_relationships()
-                condition = or_(condition, Work.id.in_(select(memberships.c.work_id).where(
-                    memberships.c.series_id.in_(filters.organizations),
-                )))
+                condition = or_(
+                    condition,
+                    Work.id.in_(
+                        select(memberships.c.work_id).where(
+                            memberships.c.series_id.in_(filters.organizations),
+                        )
+                    ),
+                )
             statement = statement.where(condition)
         for identities, kind in ((filters.labels, "label"), (filters.platforms, "platform")):
             if identities:
                 links = organization_relationships()
-                statement = statement.where(Work.id.in_(select(links.c.work_id).join(
-                    Collection, Collection.id == links.c.organization_id,
-                ).where(links.c.organization_id.in_(identities), Collection.kind == kind)))
+                statement = statement.where(
+                    Work.id.in_(
+                        select(links.c.work_id)
+                        .join(
+                            Collection,
+                            Collection.id == links.c.organization_id,
+                        )
+                        .where(links.c.organization_id.in_(identities), Collection.kind == kind)
+                    )
+                )
         if filters.missing_metadata is not None:
             statement = statement.where(gap_conditions()[filters.missing_metadata])
         year = catalog_year()
@@ -805,9 +1006,13 @@ def build_catalog_router(
             if ranks:
                 source = func.json_each(payload).table_valued("key", "value")
                 lookup = select(source.c.key, source.c.value).cte().prefix_with("MATERIALIZED")
-                rank = select(lookup.c.value).where(
-                    lookup.c.key == func.mdc_ranking_key(Work.primary_code),
-                ).scalar_subquery()
+                rank = (
+                    select(lookup.c.value)
+                    .where(
+                        lookup.c.key == func.mdc_ranking_key(Work.primary_code),
+                    )
+                    .scalar_subquery()
+                )
                 order_column = func.coalesce(rank, "999999999")
             else:
                 order_column = cast("999999999", String)
@@ -829,9 +1034,13 @@ def build_catalog_router(
             ascending = True
         elif filters.sort in ("newest", "oldest"):
             ascending = filters.sort == "oldest"
-            explicit_year = select(WorkTaxonomy.release_year).where(
-                WorkTaxonomy.work_id == Work.id,
-            ).scalar_subquery()
+            explicit_year = (
+                select(WorkTaxonomy.release_year)
+                .where(
+                    WorkTaxonomy.work_id == Work.id,
+                )
+                .scalar_subquery()
+            )
             order_column = func.coalesce(
                 case((explicit_year.is_not(None), func.printf("%04d-01-01", explicit_year))),
                 cast(Work.release_date, String),
@@ -843,7 +1052,9 @@ def build_catalog_router(
         return _WorkOrder(order_column, ascending)
 
     def ordered_playlist_works(
-        filters: CatalogFilter, request: Request, session: Session,
+        filters: CatalogFilter,
+        request: Request,
+        session: Session,
     ) -> Select[tuple[Work]]:
         order = work_order(filters, request)
         return filtered_statement(filters, request, session).order_by(
@@ -853,11 +1064,26 @@ def build_catalog_router(
 
     def card_query(statement: Select[tuple[Work]]) -> Select[tuple[Work]]:
         artwork = (Work.artwork, Work.field_locks) if prefix == "/api/catalog" else ()
-        return statement.options(load_only(
-            Work.id, Work.title, Work.primary_code, Work.release_date, Work.actors, Work.tags,
-            Work.studio, Work.label, Work.series, Work.family, Work.category, Work.runtime_seconds,
-            Work.rating_value, Work.rating_max, *artwork, raiseload=True,
-        ))
+        return statement.options(
+            load_only(
+                Work.id,
+                Work.title,
+                Work.primary_code,
+                Work.release_date,
+                Work.actors,
+                Work.tags,
+                Work.studio,
+                Work.label,
+                Work.series,
+                Work.family,
+                Work.category,
+                Work.runtime_seconds,
+                Work.rating_value,
+                Work.rating_max,
+                *artwork,
+                raiseload=True,
+            )
+        )
 
     def query_works(filters: CatalogFilter, request: Request, session: Session) -> CatalogPage:
         statement = filtered_statement(filters, request, session)
@@ -880,26 +1106,37 @@ def build_catalog_router(
                 if cursor_scope != scope or not isinstance(value, str) or not isinstance(last_id, str):
                     raise ValueError("invalid scope")
                 comparison = datetime.fromisoformat(value) if filters.sort == "added" else value
-                statement = statement.where(or_(
-                    order_column > comparison if ascending else order_column < comparison,
-                    and_(order_column == comparison, Work.id > last_id if ascending else Work.id < last_id),
-                ))
+                statement = statement.where(
+                    or_(
+                        order_column > comparison if ascending else order_column < comparison,
+                        and_(
+                            order_column == comparison, Work.id > last_id if ascending else Work.id < last_id
+                        ),
+                    )
+                )
             except (ValueError, TypeError) as exc:
                 raise HTTPException(400, "invalid catalog cursor") from exc
-        total = session.scalar(count) or 0
         order_key: ColumnElement[str | datetime] = order_column.label("order_key")
-        page = card_query(statement).add_columns(order_key).order_by(
-            order_key.asc() if ascending else order_key.desc(),
-            Work.id.asc() if ascending else Work.id.desc(),
+        page = (
+            card_query(statement)
+            .add_columns(order_key)
+            .order_by(
+                order_key.asc() if ascending else order_key.desc(),
+                Work.id.asc() if ascending else Work.id.desc(),
+            )
         )
         rows = session.execute(page.limit(filters.limit + 1)).all()
+        # A complete first page already gives the exact count, including empty searches.
+        total = (
+            len(rows) if not filters.cursor and len(rows) <= filters.limit else (session.scalar(count) or 0)
+        )
         next_cursor = None
         if len(rows) > filters.limit:
             last, key = rows[filters.limit - 1]
             value = key.isoformat() if isinstance(key, datetime) else str(key)
             encoded = json.dumps([scope, value, last.id]).encode()
             next_cursor = base64.urlsafe_b64encode(encoded).decode()
-        cards = work_cards(request, session, [work for work, _ in rows[:filters.limit]], order.honors)
+        cards = work_cards(request, session, [work for work, _ in rows[: filters.limit]], order.honors)
         return CatalogPage(items=cards, next_cursor=next_cursor, total=total)
 
     def _export_conditions() -> tuple[ColumnElement[bool], ...]:
@@ -910,27 +1147,45 @@ def build_catalog_router(
         )
 
     def work_cards(
-        request: Request, session: Session, rows: list[Work],
+        request: Request,
+        session: Session,
+        rows: list[Work],
         honors: dict[str, WorkJavRankingInfo] | None = None,
     ) -> list[CatalogCard]:
         if not rows:
             return []
         runtime_state = runtime(request)
         work_ids = [work.id for work in rows]
-        years = dict(session.execute(select(WorkTaxonomy.work_id, WorkTaxonomy.release_year).where(
-            WorkTaxonomy.work_id.in_(work_ids),
-        )).tuples().all())
+        years = dict(
+            session.execute(
+                select(WorkTaxonomy.work_id, WorkTaxonomy.release_year).where(
+                    WorkTaxonomy.work_id.in_(work_ids),
+                )
+            )
+            .tuples()
+            .all()
+        )
         names = catalog_credit_names(runtime_state, session, rows)
         refs = work_classifications(session, rows)
         web = prefix == "/api/catalog"
         data_dir = runtime_state.settings.data_dir
         images = resolve_work_display_images(rows, data_dir=data_dir) if web else {}
-        local_ids = set(session.scalars(select(MediaAsset.work_id).where(
-            MediaAsset.work_id.in_(work_ids), MediaAsset.visible,
-        )))
-        exported_ids = set(session.scalars(select(PanOfflineTask.work_id).where(
-            PanOfflineTask.work_id.in_(work_ids), *_export_conditions(),
-        )))
+        local_ids = set(
+            session.scalars(
+                select(MediaAsset.work_id).where(
+                    MediaAsset.work_id.in_(work_ids),
+                    MediaAsset.visible,
+                )
+            )
+        )
+        exported_ids = set(
+            session.scalars(
+                select(PanOfflineTask.work_id).where(
+                    PanOfflineTask.work_id.in_(work_ids),
+                    *_export_conditions(),
+                )
+            )
+        )
         if web and honors is None:
             honors = JavRankingIndexCache(data_dir / "javranking").read_honors_map()
         cards: list[CatalogCard] = []
@@ -946,11 +1201,14 @@ def build_catalog_router(
         return cards
 
     if prefix != "/api/catalog":
+
         @router.get("/playlists/{playlist_id}/page")
         def playlist_page(
-            playlist_id: str, request: Request,
+            playlist_id: str,
+            request: Request,
             x_catalog_owner: str | None = Header(default=None),
-            offset: int = Query(default=0, ge=0), limit: int = Query(default=48, ge=1, le=100),
+            offset: int = Query(default=0, ge=0),
+            limit: int = Query(default=48, ge=1, le=100),
             revision: int | None = Query(default=None, ge=1),
             q: str = Query(default="", max_length=200),
         ) -> PlaylistPage:
@@ -965,10 +1223,18 @@ def build_catalog_router(
                 if rule is None:
                     # Page in saved order without binding thousands of ids or returning every member.
                     members = func.json_each(CatalogPlaylist.work_ids).table_valued("key", "value")
-                    statement = select(Work).select_from(CatalogPlaylist).join(members, true()).join(
-                        Work, Work.id == members.c.value,
-                    ).where(CatalogPlaylist.id == playlist_id, CatalogPlaylist.owner == namespace).order_by(
-                        members.c.key,
+                    statement = (
+                        select(Work)
+                        .select_from(CatalogPlaylist)
+                        .join(members, true())
+                        .join(
+                            Work,
+                            Work.id == members.c.value,
+                        )
+                        .where(CatalogPlaylist.id == playlist_id, CatalogPlaylist.owner == namespace)
+                        .order_by(
+                            members.c.key,
+                        )
                     )
                 else:
                     filters = CatalogFilter.model_validate(rule.filters)
@@ -980,8 +1246,10 @@ def build_catalog_router(
                 rows = list(session.scalars(card_query(statement).offset(offset).limit(limit)))
                 end = offset + len(rows)
                 return PlaylistPage(
-                    name=playlist.name, revision=playlist.revision,
-                    items=work_cards(request, session, rows), total=total,
+                    name=playlist.name,
+                    revision=playlist.revision,
+                    items=work_cards(request, session, rows),
+                    total=total,
                     next_offset=end if rows and end < total else None,
                 )
 
@@ -995,43 +1263,62 @@ def build_catalog_router(
         with runtime(request).database.session() as session:
             items = people(request, session)
             return sorted(
-                [p for p in items
-                 if (not q or q.casefold() in " ".join([p.name, *p.aliases, *p.refs]).casefold())
-                 and (work_id is None or work_id in p.work_ids or work_id in p.directed_work_ids)],
+                [
+                    p
+                    for p in items
+                    if (not q or q.casefold() in " ".join([p.name, *p.aliases, *p.refs]).casefold())
+                    and (work_id is None or work_id in p.work_ids or work_id in p.directed_work_ids)
+                ],
                 key=lambda p: (-len(p.work_ids), p.name, p.id),
             )
 
     if prefix != "/api/catalog":
+
         @router.get("/works/{work_id}/filters")
         def work_filter_links(work_id: str, request: Request) -> list[WorkFilterLink]:
             with runtime(request).database.session() as session:
                 if session.get(Work, work_id) is None:
                     raise HTTPException(404, "work not found")
                 _card_snapshot(runtime(request), session)
-                people = session.execute(text("""
+                people = session.execute(
+                    text("""
                     SELECT p.id, p.name FROM mdc_people_card_works w
                     JOIN mdc_people_cards p ON p.id=w.person_id
                     WHERE w.work_id=:work_id ORDER BY p.sort_name,p.id
-                """), {"work_id": work_id})
+                """),
+                    {"work_id": work_id},
+                )
                 links = [WorkFilterLink(dimension="actor", id=key, name=name) for key, name in people]
                 series = series_relationships()
-                links.extend(WorkFilterLink(dimension="series", id=key, name=name)
-                             for key, name in session.execute(select(CatalogSeries.id, CatalogSeries.name)
-                                 .join(series, series.c.series_id == CatalogSeries.id)
-                                 .where(series.c.work_id == work_id).distinct().order_by(CatalogSeries.name)))
+                links.extend(
+                    WorkFilterLink(dimension="series", id=key, name=name)
+                    for key, name in session.execute(
+                        select(CatalogSeries.id, CatalogSeries.name)
+                        .join(series, series.c.series_id == CatalogSeries.id)
+                        .where(series.c.work_id == work_id)
+                        .distinct()
+                        .order_by(CatalogSeries.name)
+                    )
+                )
                 orgs = organization_relationships()
-                for key, name, kind in session.execute(select(Collection.id, Collection.name, Collection.kind)
-                        .join(orgs, orgs.c.organization_id == Collection.id)
-                        .where(orgs.c.work_id == work_id,
-                               Collection.kind.in_(("organization", "studio", "label")))
-                        .distinct().order_by(Collection.name)):
-                    links.append(WorkFilterLink(dimension="label" if kind == "label" else "studio",
-                                                id=key, name=name))
+                for key, name, kind in session.execute(
+                    select(Collection.id, Collection.name, Collection.kind)
+                    .join(orgs, orgs.c.organization_id == Collection.id)
+                    .where(
+                        orgs.c.work_id == work_id, Collection.kind.in_(("organization", "studio", "label"))
+                    )
+                    .distinct()
+                    .order_by(Collection.name)
+                ):
+                    links.append(
+                        WorkFilterLink(dimension="label" if kind == "label" else "studio", id=key, name=name)
+                    )
                 return links
 
         @router.get("/people-cards")
         def mobile_person_cards(
-            request: Request, q: str = Query(default="", max_length=200),
+            request: Request,
+            q: str = Query(default="", max_length=200),
             sort: Literal["works", "name"] = "works",
             limit: int = Query(default=48, ge=1, le=100),
             cursor: str | None = Query(default=None, max_length=512),
@@ -1049,15 +1336,21 @@ def build_catalog_router(
                     except (ValueError, TypeError) as error:
                         raise HTTPException(400, "person catalog changed; restart pagination") from error
                 items = page_cards(session, query, sort, offset, limit + 1)
-            next_cursor = (base64.urlsafe_b64encode(json.dumps([offset + limit, scope]).encode()).decode()
-                           if len(items) > limit else None)
+            next_cursor = (
+                base64.urlsafe_b64encode(json.dumps([offset + limit, scope]).encode()).decode()
+                if len(items) > limit
+                else None
+            )
             return MobilePeoplePage(items=items[:limit], next_cursor=next_cursor)
 
     if prefix == "/api/catalog":
+
         @router.get("/people-cards")
         def person_cards(
-            request: Request, q: str = Query(default="", max_length=300),
-            sort: Literal["works", "name"] = "works", followed: bool = False,
+            request: Request,
+            q: str = Query(default="", max_length=300),
+            sort: Literal["works", "name"] = "works",
+            followed: bool = False,
             offset: int = Query(default=0, ge=0),
             limit: int = Query(default=48, ge=1, le=100),
             ids: Annotated[list[str] | None, Query(alias="id", max_length=100)] = None,
@@ -1080,7 +1373,8 @@ def build_catalog_router(
                         )
                     }
                     return PeoplePage(
-                        items=[], next_offset=None,
+                        items=[],
+                        next_offset=None,
                         labels={
                             raw_key: card_names[target_id]
                             for raw_key, target_id in resolved_targets.items()
@@ -1095,7 +1389,8 @@ def build_catalog_router(
                 for card in cards:
                     card.image_url = actor_images().display_url(card.image_url)
                 return PeoplePage(
-                    items=cards, total=total,
+                    items=cards,
+                    total=total,
                     next_offset=offset + limit if offset + limit < total else None,
                 )
 
@@ -1103,14 +1398,20 @@ def build_catalog_router(
     def metadata_gaps(filters: CatalogFilter, request: Request) -> list[Facet]:
         with runtime(request).database.session() as session:
             gap_base = filtered_statement(
-                filters.model_copy(update={"missing_metadata": None}), request, session,
+                filters.model_copy(update={"missing_metadata": None}),
+                request,
+                session,
             )
             gaps = gap_conditions()
-            gap_counts = session.execute(gap_base.with_only_columns(*(
-                func.count(case((condition, 1))) for condition in gaps.values()
-            ), maintain_column_froms=True)).one()
-            return [Facet(id=gap, name=GAP_NAMES[gap], count=n)
-                    for gap, n in zip(gaps, gap_counts, strict=True)]
+            gap_counts = session.execute(
+                gap_base.with_only_columns(
+                    *(func.count(case((condition, 1))) for condition in gaps.values()),
+                    maintain_column_froms=True,
+                )
+            ).one()
+            return [
+                Facet(id=gap, name=GAP_NAMES[gap], count=n) for gap, n in zip(gaps, gap_counts, strict=True)
+            ]
 
     @router.post("/facets")
     def facets(filters: CatalogFilter, request: Request) -> dict[str, list[Facet | TagFacet]]:
@@ -1119,36 +1420,64 @@ def build_catalog_router(
             text_match = None
             if q or filters.actor_name or filters.actors:
                 text_match = catalog_text_match(
-                    runtime(request), session, q, actor_name=filters.actor_name,
-                    actors=filters.actors, actors_all=filters.actors_all,
+                    runtime(request),
+                    session,
+                    q,
+                    actor_name=filters.actor_name,
+                    actors=filters.actors,
+                    actors_all=filters.actors_all,
                 )
 
             def matching(selected: CatalogFilter) -> Select[tuple[Work]]:
                 return filtered_statement(selected, request, session, text_match)
 
-            year_filters = filters.model_copy(update={
-                "year_from": None, "year_to": None, "unknown_year": False,
-            })
+            year_filters = filters.model_copy(
+                update={
+                    "year_from": None,
+                    "year_to": None,
+                    "unknown_year": False,
+                }
+            )
             years, decades = _year_facets(session, matching(year_filters))
             tag_filters = filters if filters.tags_all else filters.model_copy(update={"tags": []})
             tag_base = matching(tag_filters).subquery()
             spellings = select(work_tags.c.raw).distinct().cte("facet_tags").prefix_with("MATERIALIZED")
             ancestors = func.json_each(func.mdc_tag_tree_ids(spellings.c.raw)).table_valued("value")
-            paths = select(spellings.c.raw, ancestors.c.value.label("identity")).select_from(
-                spellings.join(ancestors, true()),
-            ).cte("facet_tag_paths").prefix_with("MATERIALIZED")
-            tags = list(session.execute(
-                select(paths.c.identity, func.min(paths.c.raw),
-                       func.count(func.distinct(work_tags.c.work_id)))
-                .select_from(paths.join(work_tags, work_tags.c.raw == paths.c.raw)
-                             .join(tag_base, tag_base.c.id == work_tags.c.work_id))
-                .group_by(paths.c.identity),
-            ))
+            paths = (
+                select(spellings.c.raw, ancestors.c.value.label("identity"))
+                .select_from(
+                    spellings.join(ancestors, true()),
+                )
+                .cte("facet_tag_paths")
+                .prefix_with("MATERIALIZED")
+            )
+            tags = list(
+                session.execute(
+                    select(
+                        paths.c.identity,
+                        func.min(paths.c.raw),
+                        func.count(func.distinct(work_tags.c.work_id)),
+                    )
+                    .select_from(
+                        paths.join(work_tags, work_tags.c.raw == paths.c.raw).join(
+                            tag_base, tag_base.c.id == work_tags.c.work_id
+                        )
+                    )
+                    .group_by(paths.c.identity),
+                )
+            )
             tag_counts = {key: count for key, _raw, count in tags}
             tag_facets = {
-                key: TagFacet(id=key, name=tag.name, count=count, aliases=list(tag.aliases), group=tag.group,
-                              parent_id=tag.parent_id, path=list(current_registry().path(tag.id)),
-                              redirect_ids=current_registry().redirect_ids(tag.id))
+                key: TagFacet(
+                    id=key,
+                    name=tag.name,
+                    count=count,
+                    aliases=list(tag.aliases),
+                    group=tag.group,
+                    parent_id=tag.parent_id,
+                    path=list(current_registry().path(tag.id)),
+                    redirect_ids=current_registry().redirect_ids(tag.id),
+                )
                 for key, raw, count in tags
                 if (tag := resolve_tag(key if key in current_registry().ids else raw)) is not None
             }
@@ -1163,39 +1492,60 @@ def build_catalog_router(
                         node = tag if ancestor_id == tag.id else resolve_tag(ancestor_id)
                         if node is not None and ancestor_id not in tag_facets:
                             tag_facets[ancestor_id] = TagFacet(
-                                id=node.id, name=node.name, count=tag_counts.get(node.id, 0),
+                                id=node.id,
+                                name=node.name,
+                                count=tag_counts.get(node.id, 0),
                                 aliases=list(node.aliases),
                                 group=node.group,
-                                parent_id=node.parent_id, path=list(current_registry().path(node.id)),
+                                parent_id=node.parent_id,
+                                path=list(current_registry().path(node.id)),
                                 redirect_ids=current_registry().redirect_ids(node.id),
                             )
             organization_filters = filters.model_copy(update={"organizations": [], "organization_role": ""})
             organization_rows = matching(organization_filters).subquery()
             relationships = organization_relationships()
-            organizations = list(session.execute(
-                select(Collection.id, Collection.name, Collection.kind,
-                       func.count(func.distinct(relationships.c.work_id)))
-                .join(relationships, relationships.c.organization_id == Collection.id)
-                .join(organization_rows, organization_rows.c.id == relationships.c.work_id)
-                .group_by(Collection.id),
-            ))
+            organizations = list(
+                session.execute(
+                    select(
+                        Collection.id,
+                        Collection.name,
+                        Collection.kind,
+                        func.count(func.distinct(relationships.c.work_id)),
+                    )
+                    .join(relationships, relationships.c.organization_id == Collection.id)
+                    .join(organization_rows, organization_rows.c.id == relationships.c.work_id)
+                    .group_by(Collection.id),
+                )
+            )
             organization_facets: dict[str, list[Facet]] = {}
             for field, kind in (("labels", "label"), ("platforms", "platform")):
                 matching_rows = matching(filters.model_copy(update={field: []})).subquery()
-                credit_counts = session.execute(select(
-                    Collection.id, Collection.name, func.count(func.distinct(relationships.c.work_id)),
-                ).join(relationships, relationships.c.organization_id == Collection.id)
+                credit_counts = session.execute(
+                    select(
+                        Collection.id,
+                        Collection.name,
+                        func.count(func.distinct(relationships.c.work_id)),
+                    )
+                    .join(relationships, relationships.c.organization_id == Collection.id)
                     .join(matching_rows, matching_rows.c.id == relationships.c.work_id)
-                    .where(Collection.kind == kind).group_by(Collection.id)).all()
-                organization_facets[field] = [Facet(id=k, name=n, role=kind, count=v)
-                                              for k, n, v in credit_counts]
+                    .where(Collection.kind == kind)
+                    .group_by(Collection.id)
+                ).all()
+                organization_facets[field] = [
+                    Facet(id=k, name=n, role=kind, count=v) for k, n, v in credit_counts
+                ]
             memberships = series_relationships()
             series_rows = matching(filters.model_copy(update={"series": []})).subquery()
-            series_facets = session.execute(select(
-                CatalogSeries.id, CatalogSeries.name, func.count(func.distinct(memberships.c.work_id)),
-            ).join(memberships, memberships.c.series_id == CatalogSeries.id)
+            series_facets = session.execute(
+                select(
+                    CatalogSeries.id,
+                    CatalogSeries.name,
+                    func.count(func.distinct(memberships.c.work_id)),
+                )
+                .join(memberships, memberships.c.series_id == CatalogSeries.id)
                 .join(series_rows, series_rows.c.id == memberships.c.work_id)
-                .group_by(CatalogSeries.id)).all()
+                .group_by(CatalogSeries.id)
+            ).all()
             taxonomy: dict[str, list[Facet | TagFacet]] = {}
             terms = {term.id: term for term in session.scalars(select(CatalogClassificationTerm))}
             for dimension in classification_dimensions():
@@ -1204,32 +1554,66 @@ def build_catalog_router(
                 for selected in filters.selections()[dimension.id]:
                     if selected not in DURATION_FORM_IDS:
                         counts.setdefault(selected, 0)
-                taxonomy[dimension.id] = [TagFacet(
-                    id=identity, name=terms[identity].name, count=count, aliases=terms[identity].aliases,
-                ) for identity, count in counts.items()]
+                taxonomy[dimension.id] = [
+                    TagFacet(
+                        id=identity,
+                        name=terms[identity].name,
+                        count=count,
+                        aliases=terms[identity].aliases,
+                    )
+                    for identity, count in counts.items()
+                ]
             collection_base = matching(filters.model_copy(update={"collection": ""})).subquery()
-            collections = session.execute(select(Collection.kind, Collection.name, func.count()).join(
-                WorkCollection, WorkCollection.collection_id == Collection.id,
-            ).join(collection_base, collection_base.c.id == WorkCollection.work_id).group_by(
-                Collection.kind, Collection.name,
-            )).all()
-            duration_base = matching(filters.model_copy(update={
-                "duration_min": None, "duration_max": None, "unknown_duration": False,
-            })).subquery()
+            collections = session.execute(
+                select(Collection.kind, Collection.name, func.count())
+                .join(
+                    WorkCollection,
+                    WorkCollection.collection_id == Collection.id,
+                )
+                .join(collection_base, collection_base.c.id == WorkCollection.work_id)
+                .group_by(
+                    Collection.kind,
+                    Collection.name,
+                )
+            ).all()
+            duration_base = matching(
+                filters.model_copy(
+                    update={
+                        "duration_min": None,
+                        "duration_max": None,
+                        "unknown_duration": False,
+                    }
+                )
+            ).subquery()
             runtime_seconds = duration_base.c.runtime_seconds
-            counts_by_band = session.execute(select(*(
-                func.count(case((duration_condition(runtime_seconds, band), 1))) for band in DURATION_BANDS
-            )).select_from(duration_base)).one()
-            duration_counts = [Facet(id=band.id, name=band.name, count=count)
-                               for band, count in zip(DURATION_BANDS, counts_by_band, strict=True)]
-            legacy_facets = {dimension: [Facet(id=identity, name=terms[identity].name, count=0)
-                                        for identity in selected if identity in terms]
-                             for dimension, selected in (("genres", filters.genres),
-                                                         ("subtitle_languages", filters.subtitle_languages))}
+            counts_by_band = session.execute(
+                select(
+                    *(
+                        func.count(case((duration_condition(runtime_seconds, band), 1)))
+                        for band in DURATION_BANDS
+                    )
+                ).select_from(duration_base)
+            ).one()
+            duration_counts = [
+                Facet(id=band.id, name=band.name, count=count)
+                for band, count in zip(DURATION_BANDS, counts_by_band, strict=True)
+            ]
+            legacy_facets = {
+                dimension: [
+                    Facet(id=identity, name=terms[identity].name, count=0)
+                    for identity in selected
+                    if identity in terms
+                ]
+                for dimension, selected in (
+                    ("genres", filters.genres),
+                    ("subtitle_languages", filters.subtitle_languages),
+                )
+            }
             # Older mobile clients still ask for genres; these choices read the
             # same grouped tags, without restoring a separate genre vocabulary.
-            grouped_tags = {tag.id: tag for tag in tag_facets.values()
-                            if current_registry().in_branch(tag.id, "题材")}
+            grouped_tags = {
+                tag.id: tag for tag in tag_facets.values() if current_registry().in_branch(tag.id, "题材")
+            }
             for facet in legacy_facets["genres"]:
                 term = terms[facet.id]
                 tag_facet = tag_facets.get(term.tag_id or "")
@@ -1237,14 +1621,18 @@ def build_catalog_router(
                     grouped_tags[facet.id] = tag_facet.model_copy(update={"id": facet.id})
             legacy_facets["genres"] = list(grouped_tags.values())
             return {
-                "collections": [Facet(id=f"{kind}:{name}", name=name, count=count)
-                                for kind, name, count in collections],
+                "collections": [
+                    Facet(id=f"{kind}:{name}", name=name, count=count) for kind, name, count in collections
+                ],
                 **taxonomy,
                 "years": years,
                 "decades": decades,
                 "tags": sorted(tag_facets.values(), key=lambda tag: (-tag.count, tag.name.casefold())),
-                "organizations": [Facet(id=k, name=n, role=r, count=v) for k, n, r, v in organizations
-                                  if r in ("organization", "studio")],
+                "organizations": [
+                    Facet(id=k, name=n, role=r, count=v)
+                    for k, n, r, v in organizations
+                    if r in ("organization", "studio")
+                ],
                 **organization_facets,
                 "series": [Facet(id=k, name=n, count=v) for k, n, v in series_facets],
                 "durations": duration_counts,
@@ -1263,13 +1651,13 @@ def build_catalog_router(
         image_url = await asyncio.to_thread(_person_image_url, runtime(request), person_id)
         url = actor_images().display_url(image_url) or ""
         lazy_prefix = "/api/actor-images/remote/"
-        if url.startswith(lazy_prefix) and valid_key(url[len(lazy_prefix):]):
-            path = await actor_images().localize(url[len(lazy_prefix):])
+        if url.startswith(lazy_prefix) and valid_key(url[len(lazy_prefix) :]):
+            path = await actor_images().localize(url[len(lazy_prefix) :])
             if path is not None:
                 return FileResponse(path)
         for route in ("/api/actor-images/", "/api/non-jav-actor-images/"):
             if url.startswith(route):
-                name = url[len(route):].split("?", 1)[0]
+                name = url[len(route) :].split("?", 1)[0]
                 if Path(name).name == name and name not in ("", ".", ".."):
                     path = runtime(request).settings.data_dir / "actor-images" / name
                     if path.is_file():
@@ -1283,10 +1671,14 @@ def build_catalog_router(
             _sync_people(runtime_state, session)
             refresh_cards(session)
             result = read_single_catalog_person(
-                runtime_state, session, person_id, private=prefix == "/api/catalog",
+                runtime_state,
+                session,
+                person_id,
+                private=prefix == "/api/catalog",
             )
             ids = set(result.work_ids)
-            collab_rows = session.execute(text("""
+            collab_rows = session.execute(
+                text("""
                 SELECT c.id, c.name, count(*) AS shared
                 FROM mdc_people_card_works self_w
                 JOIN mdc_people_card_works other_w ON other_w.work_id = self_w.work_id
@@ -1295,36 +1687,118 @@ def build_catalog_router(
                 GROUP BY c.id, c.name
                 ORDER BY shared DESC, c.name ASC
                 LIMIT 20
-            """), {"person_id": result.id})
+            """),
+                {"person_id": result.id},
+            )
             result.collaborators = [
                 Collaboration(id=str(cid), name=str(cname), count=int(shared))
                 for cid, cname, shared in collab_rows
             ]
-            result.years = sorted({
-                release_date.year
-                for release_date in session.scalars(
-                    select(Work.release_date).where(Work.id.in_(ids), Work.release_date.is_not(None))
+            result.years = (
+                sorted(
+                    {
+                        release_date.year
+                        for release_date in session.scalars(
+                            select(Work.release_date).where(Work.id.in_(ids), Work.release_date.is_not(None))
+                        )
+                        if release_date is not None
+                    },
+                    reverse=True,
                 )
-                if release_date is not None
-            }, reverse=True) if ids else []
+                if ids
+                else []
+            )
             relationships = organization_relationships()
-            linked = session.execute(select(
-                Collection.id, Collection.name, func.count(func.distinct(relationships.c.work_id)),
-            ).join(relationships, relationships.c.organization_id == Collection.id).where(
-                relationships.c.work_id.in_(ids),
-            ).group_by(Collection.id))
-            result.organizations = [Collaboration(id=key, name=name, count=count)
-                                    for key, name, count in linked]
+            linked = session.execute(
+                select(
+                    Collection.id,
+                    Collection.name,
+                    func.count(func.distinct(relationships.c.work_id)),
+                )
+                .join(relationships, relationships.c.organization_id == Collection.id)
+                .where(
+                    relationships.c.work_id.in_(ids),
+                )
+                .group_by(Collection.id)
+            )
+            result.organizations = [
+                Collaboration(id=key, name=name, count=count) for key, name, count in linked
+            ]
             memberships = series_relationships()
-            linked_series = session.execute(select(
-                CatalogSeries.id, CatalogSeries.name, func.count(func.distinct(memberships.c.work_id)),
-            ).join(memberships, memberships.c.series_id == CatalogSeries.id)
-                .where(memberships.c.work_id.in_(ids)).group_by(CatalogSeries.id))
-            result.series = [Collaboration(id=key, name=name, count=count)
-                             for key, name, count in linked_series]
+            linked_series = session.execute(
+                select(
+                    CatalogSeries.id,
+                    CatalogSeries.name,
+                    func.count(func.distinct(memberships.c.work_id)),
+                )
+                .join(memberships, memberships.c.series_id == CatalogSeries.id)
+                .where(memberships.c.work_id.in_(ids))
+                .group_by(CatalogSeries.id)
+            )
+            result.series = [
+                Collaboration(id=key, name=name, count=count) for key, name, count in linked_series
+            ]
             return result
 
     if prefix == "/api/catalog":
+
+        @router.get("/works/{work_id}/versions")
+        def work_versions(work_id: str, request: Request) -> VersionView:
+            with runtime(request).database.session() as session:
+                return versions(session, work_id)
+
+        @router.post("/works/{work_id}/versions")
+        def change_version(work_id: str, payload: VersionRequest, request: Request) -> VersionView:
+            with runtime(request).database.session() as session:
+                return versions(session, work_id, payload)
+
+        @router.get("/people/{person_id}/filmography")
+        def person_filmography(
+            person_id: str,
+            request: Request,
+            shelf: Shelf = "all",
+            offset: int = Query(0, ge=0),
+            limit: int = Query(12, ge=1, le=100),
+        ) -> Filmography:
+            with runtime(request).database.session() as session:
+                _sync_people(runtime(request), session)
+                current = stored_person(session, person_id, private=True)
+                if current.id != person_id:
+                    raise HTTPException(409, "请通过当前人物档案打开片单")
+                return filmography(session, current, shelf, offset, limit)
+
+        @router.post("/people/{person_id}/filmography/preview")
+        def preview_person_filmography(person_id: str, payload: SourceSync, request: Request) -> SyncPreview:
+            with runtime(request).database.session() as session:
+                current = stored_person(session, person_id, private=True)
+                if current.id != person_id:
+                    raise HTTPException(409, "人物档案已变化。请重新打开演员资料")
+                return sync_filmography(session, current, payload, preview=True)
+
+        @router.post("/people/{person_id}/filmography/undo")
+        def undo_person_filmography(
+            person_id: str,
+            payload: SourceSelection,
+            request: Request,
+        ) -> SyncPreview:
+            with runtime(request).database.session() as session:
+                if payload.token:
+                    session.execute(text("BEGIN IMMEDIATE"))
+                current = stored_person(session, person_id, private=True)
+                if current.id != person_id:
+                    raise HTTPException(409, "人物档案已变化。请重新打开演员资料")
+                return undo_filmography(session, current, payload)
+
+        @router.put("/people/{person_id}/filmography")
+        def update_person_filmography(person_id: str, payload: SourceSync, request: Request) -> Filmography:
+            with runtime(request).database.session() as session:
+                session.execute(text("BEGIN IMMEDIATE"))
+                current = stored_person(session, person_id, private=True)
+                if current.id != person_id:
+                    raise HTTPException(409, "人物档案已变化。请重新打开演员资料")
+                sync_filmography(session, current, payload)
+                return filmography(session, current)
+
         @router.put("/people/{person_id}/works")
         def edit_credit(person_id: str, payload: PersonWorkEdit, request: Request) -> CatalogPerson:
             with runtime(request).database.session() as session:
@@ -1340,37 +1814,52 @@ def build_catalog_router(
                         excluded.discard(payload.work_id)
                     else:
                         excluded.add(payload.work_id)
-                changed = session.execute(update(CatalogPersonRecord).where(
-                    CatalogPersonRecord.id == current.id, CatalogPersonRecord.revision == payload.revision,
-                ).values(edits={**record.edits, "excluded_work_ids": sorted(excluded)},
-                         revision=payload.revision + 1))
+                changed = session.execute(
+                    update(CatalogPersonRecord)
+                    .where(
+                        CatalogPersonRecord.id == current.id,
+                        CatalogPersonRecord.revision == payload.revision,
+                    )
+                    .values(
+                        edits={**record.edits, "excluded_work_ids": sorted(excluded)},
+                        revision=payload.revision + 1,
+                    )
+                )
                 if type_cast(CursorResult[tuple[object, ...]], changed).rowcount != 1:
                     raise HTTPException(409, "person changed; reload")
                 if payload.included:
                     statement = insert(CatalogPersonCredit).values(
-                        person_id=current.id, work_id=payload.work_id, role=payload.role,
+                        person_id=current.id,
+                        work_id=payload.work_id,
+                        role=payload.role,
                     )
                     session.execute(statement.on_conflict_do_nothing())
                 else:
-                    session.execute(delete(CatalogPersonCredit).where(
-                        CatalogPersonCredit.person_id == current.id,
-                        CatalogPersonCredit.work_id == payload.work_id,
-                        CatalogPersonCredit.role == payload.role,
-                    ))
+                    session.execute(
+                        delete(CatalogPersonCredit).where(
+                            CatalogPersonCredit.person_id == current.id,
+                            CatalogPersonCredit.work_id == payload.work_id,
+                            CatalogPersonCredit.role == payload.role,
+                        )
+                    )
                 session.flush()
                 session.expire_all()
                 return stored_person(session, current.id, private=True)
 
         @router.put("/people/{person_id}/preference")
         def person_preference(
-            person_id: str, payload: PersonPreference, request: Request,
+            person_id: str,
+            payload: PersonPreference,
+            request: Request,
         ) -> PersonPreference:
             with runtime(request).database.session() as session:
                 _sync_people(runtime(request), session)
                 current = stored_person(session, person_id)
                 keys = [current.id, *[ref.split(":", 1)[-1] for ref in current.refs]]
                 runtime(request).library_prefs_store.set_actor_tag_group(
-                    keys, favorite=payload.favorite, blacklist=payload.blacklist,
+                    keys,
+                    favorite=payload.favorite,
+                    blacklist=payload.blacklist,
                 )
             return payload
 
@@ -1379,15 +1868,20 @@ def build_catalog_router(
             with runtime(request).database.session() as session:
                 before = len(stored_people(session))
                 migrated = people(request, session)
-                return {"people": len(migrated), "new_people": len(migrated) - before,
-                        "works": session.scalar(select(func.count()).select_from(Work)) or 0,
-                        "emby_bindings": (
-                            session.scalar(select(func.count()).select_from(MediaEmbyBinding)) or 0
-                        )}
+                return {
+                    "people": len(migrated),
+                    "new_people": len(migrated) - before,
+                    "works": session.scalar(select(func.count()).select_from(Work)) or 0,
+                    "emby_bindings": (
+                        session.scalar(select(func.count()).select_from(MediaEmbyBinding)) or 0
+                    ),
+                }
 
         @router.post("/people/{person_id}/image")
         async def upload_person_image(
-            person_id: str, revision: int, request: Request,
+            person_id: str,
+            revision: int,
+            request: Request,
         ) -> CatalogPerson:
             content = bytearray()
             async for chunk in request.stream():
@@ -1395,15 +1889,28 @@ def build_catalog_router(
                 if len(content) > 5 * 1024 * 1024:
                     raise HTTPException(413, "portrait must be at most 5 MiB")
             return await asyncio.to_thread(
-                _store_person_image, runtime(request), person_id, revision, bytes(content),
+                _store_person_image,
+                runtime(request),
+                person_id,
+                revision,
+                bytes(content),
             )
 
         def _store_person_image(
-            runtime_state: Runtime, person_id: str, revision: int, content: bytes,
+            runtime_state: Runtime,
+            person_id: str,
+            revision: int,
+            content: bytes,
         ) -> CatalogPerson:
-            extension = (".png" if content.startswith(b"\x89PNG\r\n\x1a\n") else ".jpg"
-                         if content.startswith(b"\xff\xd8\xff") else ".webp"
-                         if content.startswith(b"RIFF") and content[8:12] == b"WEBP" else None)
+            extension = (
+                ".png"
+                if content.startswith(b"\x89PNG\r\n\x1a\n")
+                else ".jpg"
+                if content.startswith(b"\xff\xd8\xff")
+                else ".webp"
+                if content.startswith(b"RIFF") and content[8:12] == b"WEBP"
+                else None
+            )
             if extension is None:
                 raise HTTPException(415, "only PNG, JPEG and WebP portraits are supported")
             try:
@@ -1430,9 +1937,14 @@ def build_catalog_router(
                     finally:
                         temporary.unlink(missing_ok=True)
                 edit = PersonEdit(
-                    name=current.name, aliases=current.aliases, biography=current.biography,
-                    image_url="/api/actor-images/" + filename, notes=current.notes, groups=current.groups,
-                    match_names=current.match_names, revision=revision,
+                    name=current.name,
+                    aliases=current.aliases,
+                    biography=current.biography,
+                    image_url="/api/actor-images/" + filename,
+                    notes=current.notes,
+                    groups=current.groups,
+                    match_names=current.match_names,
+                    revision=revision,
                 )
                 return edit_person(session, current.id, edit)
 
@@ -1446,8 +1958,10 @@ def build_catalog_router(
             with runtime(request).database.session() as session:
                 _sync_people(runtime(request), session)
                 current = stored_person(session, person_id, private=True)
-                if ("image_url" in payload.model_fields_set
-                        and payload.image_url == actor_images().display_url(current.image_url)):
+                if (
+                    "image_url" in payload.model_fields_set
+                    and payload.image_url == actor_images().display_url(current.image_url)
+                ):
                     payload = payload.model_copy(update={"image_url": current.image_url})
                 return edit_person(session, person_id, payload)
 
@@ -1461,11 +1975,21 @@ def build_catalog_router(
         @router.get("/people-merges")
         def person_merges(request: Request) -> list[dict[str, object]]:
             with runtime(request).database.session() as session:
-                return [{"id": entry.id, "target_id": entry.target_id,
-                         "members": entry.members, "undone": entry.undone}
-                        for entry in session.scalars(select(CatalogPersonMerge).order_by(
+                return [
+                    {
+                        "id": entry.id,
+                        "target_id": entry.target_id,
+                        "members": entry.members,
+                        "undone": entry.undone,
+                    }
+                    for entry in session.scalars(
+                        select(CatalogPersonMerge)
+                        .order_by(
                             CatalogPersonMerge.created_at.desc(),
-                        ).limit(100))]
+                        )
+                        .limit(100)
+                    )
+                ]
 
         @router.post("/people-merges/{merge_id}/undo", status_code=204)
         def undo_person_merge(merge_id: str, request: Request) -> None:
@@ -1496,32 +2020,65 @@ def build_catalog_router(
             definitions = classification_dimensions()
             counts = {dim.id: _dimension_counts(session, dim.id) for dim in definitions}
             _, decades = _year_facets(session, select(Work))
-            terms = list(session.scalars(select(CatalogClassificationTerm).order_by(
-                CatalogClassificationTerm.name, CatalogClassificationTerm.id,
-            )))
-            dimensions = [ClassificationDimensionOut(
-                id=dimension.id, name=dimension.name, description=dimension.description,
-                values=[ClassificationTermOut(
-                    id=term.id, name=term.name, aliases=term.aliases, revision=term.revision,
-                    count=counts[dimension.id].get(term.id, 0),
-                ) for term in terms if term.dimension == dimension.id and term.id not in DURATION_FORM_IDS],
-            ) for dimension in definitions]
-            dimensions.append(ClassificationDimensionOut(
-                id="decades", name="年代", description="按发行年归类、支持年代与其它维度组合筛选。",
-                values=[ClassificationTermOut(
-                    id=f"decades:{facet.id}",
-                    name="年代待补" if facet.id == "unknown" else f"{facet.id} 年代",
-                    count=facet.count,
-                ) for facet in decades],
-            ))
-            legacy_terms = {dimension: [ClassificationTermOut(
-                id=term.id, name=term.name, aliases=term.aliases, revision=term.revision,
-            ) for term in terms if term.dimension == dimension
-                and (dimension != "forms" or term.id in DURATION_FORM_IDS)]
-                for dimension in ("genres", "subtitle_languages", "forms")}
+            terms = list(
+                session.scalars(
+                    select(CatalogClassificationTerm).order_by(
+                        CatalogClassificationTerm.name,
+                        CatalogClassificationTerm.id,
+                    )
+                )
+            )
+            dimensions = [
+                ClassificationDimensionOut(
+                    id=dimension.id,
+                    name=dimension.name,
+                    description=dimension.description,
+                    values=[
+                        ClassificationTermOut(
+                            id=term.id,
+                            name=term.name,
+                            aliases=term.aliases,
+                            revision=term.revision,
+                            count=counts[dimension.id].get(term.id, 0),
+                        )
+                        for term in terms
+                        if term.dimension == dimension.id and term.id not in DURATION_FORM_IDS
+                    ],
+                )
+                for dimension in definitions
+            ]
+            dimensions.append(
+                ClassificationDimensionOut(
+                    id="decades",
+                    name="年代",
+                    description="按发行年归类、支持年代与其它维度组合筛选。",
+                    values=[
+                        ClassificationTermOut(
+                            id=f"decades:{facet.id}",
+                            name="年代待补" if facet.id == "unknown" else f"{facet.id} 年代",
+                            count=facet.count,
+                        )
+                        for facet in decades
+                    ],
+                )
+            )
+            legacy_terms = {
+                dimension: [
+                    ClassificationTermOut(
+                        id=term.id,
+                        name=term.name,
+                        aliases=term.aliases,
+                        revision=term.revision,
+                    )
+                    for term in terms
+                    if term.dimension == dimension and (dimension != "forms" or term.id in DURATION_FORM_IDS)
+                ]
+                for dimension in ("genres", "subtitle_languages", "forms")
+            }
             return ClassificationsOut(dimensions=dimensions, legacy_terms=legacy_terms)
 
     if prefix == "/api/catalog":
+
         @router.put("/works/{work_id}/taxonomy")
         def edit_taxonomy(work_id: str, payload: TaxonomyEdit, request: Request) -> TaxonomyOut:
             with runtime(request).database.session() as session:
@@ -1531,31 +2088,45 @@ def build_catalog_router(
                 for dimension, identities in payload.selections().items():
                     if dimension not in payload.model_fields_set:
                         continue
-                    session.execute(delete(WorkClassification).where(
-                        WorkClassification.work_id == work_id,
-                        WorkClassification.term_id.in_(select(CatalogClassificationTerm.id).where(
-                            CatalogClassificationTerm.dimension == dimension,
-                            CatalogClassificationTerm.id.not_in(DURATION_FORM_IDS),
-                        )),
-                    ))
-                    session.add_all([WorkClassification(work_id=work_id, term_id=identity)
-                                     for identity in dict.fromkeys(identities)])
+                    session.execute(
+                        delete(WorkClassification).where(
+                            WorkClassification.work_id == work_id,
+                            WorkClassification.term_id.in_(
+                                select(CatalogClassificationTerm.id).where(
+                                    CatalogClassificationTerm.dimension == dimension,
+                                    CatalogClassificationTerm.id.not_in(DURATION_FORM_IDS),
+                                )
+                            ),
+                        )
+                    )
+                    session.add_all(
+                        [
+                            WorkClassification(work_id=work_id, term_id=identity)
+                            for identity in dict.fromkeys(identities)
+                        ]
+                    )
                 if "release_year" in payload.model_fields_set:
                     session.merge(WorkTaxonomy(work_id=work_id, release_year=payload.release_year))
                 session.flush()
                 return taxonomy_document(work_id, session)
 
         def check_term_name(
-            session: Session, dimension: str, payload: ClassificationTermEdit, identity: str = "",
+            session: Session,
+            dimension: str,
+            payload: ClassificationTermEdit,
+            identity: str = "",
         ) -> None:
             if dimension not in {item.id for item in classification_dimensions()}:
                 raise HTTPException(422, "invalid classification dimension")
             names = {fold_tag(name) for name in [payload.name, *payload.aliases]}
             if "" in names:
                 raise HTTPException(422, "classification names cannot be blank")
-            for term in session.scalars(select(CatalogClassificationTerm).where(
-                CatalogClassificationTerm.dimension == dimension, CatalogClassificationTerm.id != identity,
-            )):
+            for term in session.scalars(
+                select(CatalogClassificationTerm).where(
+                    CatalogClassificationTerm.dimension == dimension,
+                    CatalogClassificationTerm.id != identity,
+                )
+            ):
                 if names.intersection(fold_tag(name) for name in [term.name, *term.aliases]):
                     raise HTTPException(409, "classification name or alias already exists")
 
@@ -1564,8 +2135,11 @@ def build_catalog_router(
             with runtime(request).database.session() as session:
                 check_term_name(session, payload.dimension, payload)
                 term = CatalogClassificationTerm(
-                    id=f"{payload.dimension}:custom-{uuid4()}", dimension=payload.dimension,
-                    name=payload.name.strip(), aliases=[name.strip() for name in payload.aliases], revision=1,
+                    id=f"{payload.dimension}:custom-{uuid4()}",
+                    dimension=payload.dimension,
+                    name=payload.name.strip(),
+                    aliases=[name.strip() for name in payload.aliases],
+                    revision=1,
                     normalized_name=fold_tag(payload.name),
                 )
                 session.add(term)
@@ -1574,12 +2148,17 @@ def build_catalog_router(
                 except IntegrityError as exc:
                     raise HTTPException(409, "classification name already exists") from exc
                 return ClassificationTermOut(
-                    id=term.id, name=term.name, aliases=term.aliases, revision=term.revision,
+                    id=term.id,
+                    name=term.name,
+                    aliases=term.aliases,
+                    revision=term.revision,
                 )
 
         @router.put("/classifications/terms/{term_id}")
         def edit_term(
-            term_id: str, payload: ClassificationTermEdit, request: Request,
+            term_id: str,
+            payload: ClassificationTermEdit,
+            request: Request,
         ) -> ClassificationTermOut:
             with runtime(request).database.session() as session:
                 term = session.get(CatalogClassificationTerm, term_id)
@@ -1589,20 +2168,36 @@ def build_catalog_router(
                 requested = payload.aliases if "aliases" in payload.model_fields_set else term.aliases
                 aliases = list(dict.fromkeys([*requested, term.name]))
                 try:
-                    changed = session.execute(update(CatalogClassificationTerm).where(
-                        CatalogClassificationTerm.id == term_id,
-                        CatalogClassificationTerm.revision == payload.revision,
-                    ).values(name=payload.name.strip(), normalized_name=fold_tag(payload.name),
-                             aliases=aliases, revision=payload.revision + 1))
+                    changed = session.execute(
+                        update(CatalogClassificationTerm)
+                        .where(
+                            CatalogClassificationTerm.id == term_id,
+                            CatalogClassificationTerm.revision == payload.revision,
+                        )
+                        .values(
+                            name=payload.name.strip(),
+                            normalized_name=fold_tag(payload.name),
+                            aliases=aliases,
+                            revision=payload.revision + 1,
+                        )
+                    )
                 except IntegrityError as exc:
                     raise HTTPException(409, "classification name already exists") from exc
                 if type_cast(CursorResult[tuple[()]], changed).rowcount != 1:
                     raise HTTPException(409, "classification revision conflict")
                 return ClassificationTermOut(
-                    id=term_id, name=payload.name.strip(), aliases=aliases, revision=payload.revision + 1,
+                    id=term_id,
+                    name=payload.name.strip(),
+                    aliases=aliases,
+                    revision=payload.revision + 1,
                 )
 
-    router.include_router(build_management_router(
-        runtime, ordered_playlist_works, prefix="", writable=prefix == "/api/catalog",
-    ))
+    router.include_router(
+        build_management_router(
+            runtime,
+            ordered_playlist_works,
+            prefix="",
+            writable=prefix == "/api/catalog",
+        )
+    )
     return router

@@ -3,6 +3,7 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../api";
+import * as media from "../lib/mediaUrl";
 import { InAppPlayer } from "../components/InAppPlayer";
 import { libraryPrefsSchema, workSchema } from "../model";
 import { queryClient } from "../query/client";
@@ -12,18 +13,33 @@ import { CategoriesView } from "./CategoriesView";
 import { CatalogFeedView } from "./CatalogFeedView";
 import { type CatalogFeedStart, UnifiedCatalogView } from "./UnifiedCatalogView";
 
-vi.mock("../api", () => ({ appUrl: (path: string | null) => path, api: {
-  categories: vi.fn(), classifications: vi.fn(), createClassification: vi.fn(), libraryPrefs: vi.fn(), setWantList: vi.fn(), workPlayResolve: vi.fn(),
-} }));
+vi.mock("../api", () => ({
+  appUrl: (path: string | null) => path,
+  api: {
+    categories: vi.fn(),
+    classifications: vi.fn(),
+    createClassification: vi.fn(),
+    libraryPrefs: vi.fn(),
+    setWantList: vi.fn(),
+    workPlayResolve: vi.fn(),
+  },
+}));
 vi.mock("../components/InAppPlayer", () => ({ InAppPlayer: vi.fn(() => null) }));
 let root: Root;
 let container: HTMLDivElement;
 const categories = Array.from({ length: 60 }, (_, index) => ({
-  slug: `tag-${index}`, label: `分类 ${index}`, aliases: [`alias-${index}`], image_url: null, work_count: index,
+  slug: `tag-${index}`,
+  label: `分类 ${index}`,
+  aliases: [`alias-${index}`],
+  image_url: null,
+  work_count: index,
 }));
-const renderActors = () => root.render(<UnifiedCatalogView mode="actors" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />);
-const button = (label: string) => [...container.querySelectorAll<HTMLButtonElement>("button")]
-  .find(item => item.textContent === label || item.getAttribute("aria-label") === label)!;
+const renderActors = () =>
+  root.render(<UnifiedCatalogView mode="actors" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />);
+const button = (label: string) =>
+  [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+    (item) => item.textContent === label || item.getAttribute("aria-label") === label,
+  )!;
 async function change(label: string, value: string) {
   const element = container.querySelector<HTMLInputElement | HTMLSelectElement>(`[aria-label="${label}"]`)!;
   await act(async () => {
@@ -37,30 +53,58 @@ async function change(label: string, value: string) {
   });
 }
 beforeEach(() => {
-  vi.clearAllMocks(); queryClient.clear(); notifyManager.setScheduler(queueMicrotask);
+  vi.clearAllMocks();
+  queryClient.clear();
+  notifyManager.setScheduler(queueMicrotask);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("sessionStorage", memoryStorage()); vi.stubGlobal("localStorage", memoryStorage());
-  sessionStorage.setItem("mdc:category-browsing", JSON.stringify({ dimension: "tags", query: "", onlyWithWorks: false, sort: "featured", page: 1, pageSize: 24 }));
+  vi.stubGlobal("sessionStorage", memoryStorage());
+  vi.stubGlobal("localStorage", memoryStorage());
+  sessionStorage.setItem(
+    "mdc:category-browsing",
+    JSON.stringify({
+      dimension: "tags",
+      query: "",
+      onlyWithWorks: false,
+      sort: "featured",
+      page: 1,
+      pageSize: 24,
+    }),
+  );
   vi.mocked(api.classifications).mockResolvedValue({ dimensions: [] });
   vi.mocked(api.categories).mockResolvedValue({ categories });
   vi.mocked(api.libraryPrefs).mockResolvedValue(libraryPrefsSchema.parse({}));
   vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
   window.history.replaceState({}, "", "/");
-  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
 });
 afterEach(async () => {
-  await act(async () => root.unmount()); queryClient.clear(); container.remove();
-  vi.restoreAllMocks(); vi.unstubAllGlobals();
+  await act(async () => root.unmount());
+  queryClient.clear();
+  container.remove();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 it("commits a Chinese actor search when composition ends in StrictMode", async () => {
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ items: [], total: 0, next_offset: null }))));
-  await act(async () => root.render(<StrictMode><UnifiedCatalogView mode="actors"
-    onOpenWork={vi.fn()} onOpenActor={vi.fn()} /></StrictMode>));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(JSON.stringify({ items: [], total: 0, next_offset: null }))),
+  );
+  await act(async () =>
+    root.render(
+      <StrictMode>
+        <UnifiedCatalogView mode="actors" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />
+      </StrictMode>,
+    ),
+  );
   const input = container.querySelector<HTMLInputElement>('input[aria-label="搜索演员与别名"]')!;
   await act(async () => input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
   await change("搜索演员与别名", "演员");
-  await act(async () => input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "演员" })));
+  await act(async () =>
+    input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "演员" })),
+  );
   expect(input.value).toBe("演员");
   expect(JSON.parse(sessionStorage.getItem("mdc:actor-browsing")!).search).toBe("演员");
 });
@@ -70,13 +114,29 @@ it("retries the actor profile before showing the actor's works", async () => {
   const fetch = vi.fn(async (url: string) => {
     if (url.endsWith("/people/fixture")) {
       if (++attempts === 1) return new Response(null, { status: 503 });
-      return Response.json({ id: "fixture", ref: "fixture", name: "演员示例", aliases: [], groups: [], work_ids: [], match_names: [] });
+      return Response.json({
+        id: "fixture",
+        ref: "fixture",
+        name: "演员示例",
+        aliases: [],
+        groups: [],
+        work_ids: [],
+        match_names: [],
+      });
     }
     return Response.json(url.endsWith("/facets") ? {} : { items: [], total: 0, next_cursor: null });
   });
   vi.stubGlobal("fetch", fetch);
-  await act(async () => root.render(<UnifiedCatalogView mode="actors" initialPersonRef="fixture"
-    onOpenActor={vi.fn()} onOpenWork={vi.fn()} />));
+  await act(async () =>
+    root.render(
+      <UnifiedCatalogView
+        mode="actors"
+        initialPersonRef="fixture"
+        onOpenActor={vi.fn()}
+        onOpenWork={vi.fn()}
+      />,
+    ),
+  );
   expect(container.querySelector(".work-grid")).toBeNull();
   expect(fetch.mock.calls.some(([url]) => url.endsWith("/works/query"))).toBe(false);
   await act(async () => button("重试演员资料").click());
@@ -85,15 +145,22 @@ it("retries the actor profile before showing the actor's works", async () => {
 });
 
 it("does not save old cards or use their cursor with a new filter", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-    if (url.endsWith("/facets")) return new Response("{}");
-    const search = JSON.parse(String(init?.body)).q;
-    const work = { id: search ? "new" : "old", title: search ? "新结果" : "旧结果", actors: [], tags: [] };
-    return new Response(JSON.stringify({ items: [work], total: search ? 1 : 2, next_cursor: search ? null : "old-cursor" }));
-  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/facets")) return new Response("{}");
+      const search = JSON.parse(String(init?.body)).q;
+      const work = { id: search ? "new" : "old", title: search ? "新结果" : "旧结果", actors: [], tags: [] };
+      return new Response(
+        JSON.stringify({ items: [work], total: search ? 1 : 2, next_cursor: search ? null : "old-cursor" }),
+      );
+    }),
+  );
   const open = vi.fn();
-  const render = () => root.render(<UnifiedCatalogView mode="works" onOpenWork={open}
-    onOpenActor={vi.fn()} onStartFeed={vi.fn()} />);
+  const render = () =>
+    root.render(
+      <UnifiedCatalogView mode="works" onOpenWork={open} onOpenActor={vi.fn()} onStartFeed={vi.fn()} />,
+    );
   await act(async () => render());
   await change("检索作品", "新条件");
   expect(button("按当前筛选刷片").disabled).toBe(true);
@@ -169,9 +236,9 @@ it("opens a group beyond the current page and preserves it during global search"
 
 it("opens a category by its stable ID while displaying its name", async () => {
   const open = vi.fn();
-  vi.mocked(api.categories).mockResolvedValue({ categories: [
-    { ...categories[0]!, id: "tag:amateur", label: "爱好者", aliases: ["素人", "Amateur"] },
-  ] });
+  vi.mocked(api.categories).mockResolvedValue({
+    categories: [{ ...categories[0]!, id: "tag:amateur", label: "爱好者", aliases: ["素人", "Amateur"] }],
+  });
   await act(async () => root.render(<CategoriesView onOpenTag={open} />));
   await act(async () => container.querySelector<HTMLButtonElement>(".category-works")!.click());
   expect(open).toHaveBeenCalledWith("tag:amateur", "爱好者");
@@ -186,10 +253,15 @@ it("expands branches in place, opens works at any level, and remembers the tree"
     { id: "region", label: "地区", parent_id: null },
     { id: "asia", label: "亚洲", parent_id: "region" },
   ];
-  vi.mocked(api.categories).mockResolvedValue({ categories: nodes.map(node => ({
-    ...categories[0]!, ...node, aliases: [node.id + "-alias"], work_count: 3,
-  })) });
-  const labels = () => [...container.querySelectorAll(".category-works strong")].map(el => el.textContent);
+  vi.mocked(api.categories).mockResolvedValue({
+    categories: nodes.map((node) => ({
+      ...categories[0]!,
+      ...node,
+      aliases: [node.id + "-alias"],
+      work_count: 3,
+    })),
+  });
+  const labels = () => [...container.querySelectorAll(".category-works strong")].map((el) => el.textContent);
   const render = () => root.render(<CategoriesView onOpenTag={open} />);
   await act(async () => render());
   expect(labels()).toEqual(["年代", "现代", "地区", "亚洲"]);
@@ -217,46 +289,99 @@ it("expands branches in place, opens works at any level, and remembers the tree"
 });
 
 it("keeps the category page as a tag tree with covers and stable tag navigation", async () => {
-  sessionStorage.setItem("mdc:category-browsing", JSON.stringify({ dimension: "contents", query: "", onlyWithWorks: false, sort: "featured", page: 1, pageSize: 24 }));
+  sessionStorage.setItem(
+    "mdc:category-browsing",
+    JSON.stringify({
+      dimension: "contents",
+      query: "",
+      onlyWithWorks: false,
+      sort: "featured",
+      page: 1,
+      pageSize: 24,
+    }),
+  );
   const open = vi.fn();
-  vi.mocked(api.categories).mockResolvedValue({ categories: [
-    { ...categories[0]!, id: "tag:amateur", label: "素人", image_url: "/api/category-covers/amateur.jpg" },
-  ] });
+  vi.mocked(api.categories).mockResolvedValue({
+    categories: [
+      { ...categories[0]!, id: "tag:amateur", label: "素人", image_url: "/api/category-covers/amateur.jpg" },
+    ],
+  });
   await act(async () => root.render(<CategoriesView onOpenTag={open} />));
   expect(api.categories).toHaveBeenCalledOnce();
   expect(api.classifications).not.toHaveBeenCalled();
   expect(container.querySelector('[aria-label="分类维度"]')).toBeNull();
   expect(container.querySelector(".category-works strong")?.textContent).toBe("素人");
-  expect(container.querySelector(".category-works img")?.getAttribute("src")).toBe("/api/category-covers/amateur.jpg");
+  expect(container.querySelector(".category-works img")?.getAttribute("src")).toBe(
+    "/api/category-covers/amateur.jpg",
+  );
   await act(async () => container.querySelector<HTMLButtonElement>(".category-works")!.click());
   expect(open).toHaveBeenCalledWith("tag:amateur", "素人");
 });
 
 it("migrates local saved classifications once under StrictMode", async () => {
-  localStorage.setItem("mdc:saved-filters", JSON.stringify([{ name: "Old", filters: {
-    ...EMPTY_CATALOG_FILTERS, q: "keep", forms: ["自定义旧题材"],
-  } }]));
-  vi.mocked(api.createClassification).mockResolvedValue({ id: "forms:custom", name: "自定义旧题材", aliases: [], count: 0, revision: 1 });
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(
-    url.endsWith("/facets") ? {} : { items: [], next_cursor: null, total: 0 },
-  ))));
-  await act(async () => root.render(<StrictMode><UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} /></StrictMode>));
+  localStorage.setItem(
+    "mdc:saved-filters",
+    JSON.stringify([
+      {
+        name: "Old",
+        filters: {
+          ...EMPTY_CATALOG_FILTERS,
+          q: "keep",
+          forms: ["自定义旧题材"],
+        },
+      },
+    ]),
+  );
+  vi.mocked(api.createClassification).mockResolvedValue({
+    id: "forms:custom",
+    name: "自定义旧题材",
+    aliases: [],
+    count: 0,
+    revision: 1,
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async (url: string) =>
+        new Response(
+          JSON.stringify(url.endsWith("/facets") ? {} : { items: [], next_cursor: null, total: 0 }),
+        ),
+    ),
+  );
+  await act(async () =>
+    root.render(
+      <StrictMode>
+        <UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />
+      </StrictMode>,
+    ),
+  );
   expect(api.createClassification).toHaveBeenCalledOnce();
-  expect(JSON.parse(localStorage.getItem("mdc:saved-filters")!)[0].filters).toMatchObject({ q: "keep", forms: ["forms:custom"] });
+  expect(JSON.parse(localStorage.getItem("mdc:saved-filters")!)[0].filters).toMatchObject({
+    q: "keep",
+    forms: ["forms:custom"],
+  });
   expect(localStorage.getItem("mdc:saved-classification-version")).toBe("1");
 });
 
 it("keeps a legacy tag selection readable and removes it when toggling the new ID", async () => {
   window.history.replaceState({}, "", "/?tag=Amateur");
-  vi.mocked(api.categories).mockResolvedValue({ categories: [
-    { ...categories[0]!, id: "tag:amateur", label: "爱好者", aliases: ["Amateur"] },
-  ] });
-  const fetch = vi.fn(async (url: string, init?: RequestInit) => new Response(JSON.stringify(
-    url.endsWith("/facets") ? { tags: [{ id: "tag:amateur", name: "爱好者", aliases: ["素人", "Amateur"], count: 1 }] }
-    : { items: [], next_cursor: null, total: 0, filters: JSON.parse(String(init?.body)) },
-  )));
+  vi.mocked(api.categories).mockResolvedValue({
+    categories: [{ ...categories[0]!, id: "tag:amateur", label: "爱好者", aliases: ["Amateur"] }],
+  });
+  const fetch = vi.fn(
+    async (url: string, init?: RequestInit) =>
+      new Response(
+        JSON.stringify(
+          url.endsWith("/facets")
+            ? { tags: [{ id: "tag:amateur", name: "爱好者", aliases: ["素人", "Amateur"], count: 1 }] }
+            : { items: [], next_cursor: null, total: 0, filters: JSON.parse(String(init?.body)) },
+        ),
+      ),
+  );
   vi.stubGlobal("fetch", fetch);
-  await act(async () => root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />));
+  await act(async () =>
+    root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />),
+  );
   expect(container.querySelector(".active-filter-chips")?.textContent).toContain("爱好者 ×");
   expect(fetch.mock.calls.some(([url]) => url.endsWith("/facets"))).toBe(false);
   await act(async () => {
@@ -267,7 +392,9 @@ it("keeps a legacy tag selection readable and removes it when toggling the new I
   const tag = container.querySelector<HTMLButtonElement>('.catalog-tags [aria-pressed="true"]')!;
   await act(async () => tag.click());
   expect(new URLSearchParams(window.location.search).has("tag")).toBe(false);
-  await act(async () => container.querySelector<HTMLButtonElement>('.catalog-tags button[aria-pressed]')!.click());
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>(".catalog-tags button[aria-pressed]")!.click(),
+  );
   expect(new URLSearchParams(window.location.search).get("tag")).toBe("tag:amateur");
   expect(container.querySelector(".active-filter-chips")?.textContent).toContain("爱好者 ×");
 });
@@ -276,9 +403,13 @@ it("shows a Chinese raw tag while the dictionary loads and queries by its unchan
   const id = "raw:" + encodeURIComponent("图书馆");
   window.history.replaceState({}, "", "/?" + new URLSearchParams({ tag: id, exclude: id }));
   vi.mocked(api.categories).mockReturnValue(new Promise(() => {}));
-  const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ items: [], total: 0, next_cursor: null }));
+  const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
+    Response.json({ items: [], total: 0, next_cursor: null }),
+  );
   vi.stubGlobal("fetch", fetch);
-  await act(async () => root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />));
+  await act(async () =>
+    root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />),
+  );
   expect(container.querySelector(".active-filter-chips")?.textContent).toBe("图书馆 ×排除 图书馆 ×");
   const calls = fetch.mock.calls;
   expect(calls.some(([url]) => url.endsWith("/facets"))).toBe(false);
@@ -288,15 +419,31 @@ it("shows a Chinese raw tag while the dictionary loads and queries by its unchan
 
 it("reads gap counts without refetching the tag dictionary and clears a selected gap", async () => {
   window.history.replaceState({}, "", "/?tag=tag-1");
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(
-    url.endsWith("/metadata-gaps") ? [{ id: "cover", name: "缺封面记录", count: 3 }]
-      : url.endsWith("/facets") ? {}
-      : { items: [], next_cursor: null, total: 0 },
-  ))));
-  await act(async () => root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async (url: string) =>
+        new Response(
+          JSON.stringify(
+            url.endsWith("/metadata-gaps")
+              ? [{ id: "cover", name: "缺封面记录", count: 3 }]
+              : url.endsWith("/facets")
+                ? {}
+                : { items: [], next_cursor: null, total: 0 },
+          ),
+        ),
+    ),
+  );
+  await act(async () =>
+    root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />),
+  );
   await act(async () => button("分类与筛选").click());
-  await act(async () => { await import("./MetadataGapFilter"); });
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 210)); });
+  await act(async () => {
+    await import("./MetadataGapFilter");
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 210));
+  });
   expect(container.querySelector('[aria-label="资料待补"]')?.textContent).toContain("缺封面记录 · 3");
   expect(api.categories).toHaveBeenCalledOnce();
   await change("资料待补", "cover");
@@ -306,12 +453,20 @@ it("reads gap counts without refetching the tag dictionary and clears a selected
 });
 
 it("filters runtime and keeps work types under more filters", async () => {
-  const fetch = vi.fn(async (url: string) => new Response(JSON.stringify(
-    url.endsWith("/facets") ? { durations: [{ id: "30to60", name: "30-60 分钟", count: 2 }] }
-      : { items: [], next_cursor: null, total: 0 },
-  )));
+  const fetch = vi.fn(
+    async (url: string) =>
+      new Response(
+        JSON.stringify(
+          url.endsWith("/facets")
+            ? { durations: [{ id: "30to60", name: "30-60 分钟", count: 2 }] }
+            : { items: [], next_cursor: null, total: 0 },
+        ),
+      ),
+  );
   vi.stubGlobal("fetch", fetch);
-  await act(async () => root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />));
+  await act(async () =>
+    root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />),
+  );
   await act(async () => button("分类与筛选").click());
   expect(container.querySelector('[aria-label="筛选字幕语言"]')).toBeNull();
   expect(container.querySelector('[aria-label="筛选音轨语言"]')).toBeNull();
@@ -319,7 +474,10 @@ it("filters runtime and keeps work types under more filters", async () => {
   expect(container.querySelector('[aria-label="筛选语言"]')).not.toBeNull();
   expect(container.querySelector('[aria-label="筛选作品类型"]')).toBeNull();
   await change("筛选时长", "30to60");
-  expect(readCatalogFilters(window.location.search)).toMatchObject({ duration_min: 1800, duration_max: 3600 });
+  expect(readCatalogFilters(window.location.search)).toMatchObject({
+    duration_min: 1800,
+    duration_max: 3600,
+  });
   await act(async () => button("更多筛选").click());
   expect(container.querySelector('[aria-label="筛选作品类型"]')).not.toBeNull();
   const requests = fetch.mock.calls.filter(([url]) => url.endsWith("/works/query"));
@@ -327,15 +485,27 @@ it("filters runtime and keeps work types under more filters", async () => {
 });
 
 it("combines production, brand, channel and series without treating series as an organization", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(
-    url.endsWith("/facets") ? {
-      organizations: [{ id: "maker", name: "Company", role: "organization", count: 3 }],
-      labels: [{ id: "brand", name: "Brand", count: 2 }],
-      platforms: [{ id: "channel", name: "Channel", count: 1 }],
-      series: [{ id: "cycle", name: "Cycle", count: 2 }],
-    } : { items: [], next_cursor: null, total: 0 },
-  ))));
-  await act(async () => root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async (url: string) =>
+        new Response(
+          JSON.stringify(
+            url.endsWith("/facets")
+              ? {
+                  organizations: [{ id: "maker", name: "Company", role: "organization", count: 3 }],
+                  labels: [{ id: "brand", name: "Brand", count: 2 }],
+                  platforms: [{ id: "channel", name: "Channel", count: 1 }],
+                  series: [{ id: "cycle", name: "Cycle", count: 2 }],
+                }
+              : { items: [], next_cursor: null, total: 0 },
+          ),
+        ),
+    ),
+  );
+  await act(async () =>
+    root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />),
+  );
   await act(async () => button("分类与筛选").click());
   expect(container.querySelector('[aria-label="合集"]')).toBeNull();
   expect(container.querySelector('[aria-label="机构和系列"]')).toBeNull();
@@ -344,35 +514,59 @@ it("combines production, brand, channel and series without treating series as an
   await change("筛选发布平台", "channel");
   await change("筛选系列", "cycle");
   expect(readCatalogFilters(window.location.search)).toMatchObject({
-    organizations: ["maker"], labels: ["brand"], platforms: ["channel"], series: ["cycle"],
+    organizations: ["maker"],
+    labels: ["brand"],
+    platforms: ["channel"],
+    series: ["cycle"],
   });
   expect(container.querySelector(".active-filter-chips")?.textContent).toContain("系列：Cycle");
 });
 
 it("combines wanted preference with media availability and clears either independently", async () => {
   window.history.replaceState({}, "", "/?status=want");
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(
-    url.endsWith("/facets") ? {} : { items: [], next_cursor: null, total: 0 },
-  ))));
-  await act(async () => root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async (url: string) =>
+        new Response(
+          JSON.stringify(url.endsWith("/facets") ? {} : { items: [], next_cursor: null, total: 0 }),
+        ),
+    ),
+  );
+  await act(async () =>
+    root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />),
+  );
   await act(async () => button("分类与筛选").click());
   expect(container.querySelector<HTMLSelectElement>('[aria-label="想看偏好"]')!.value).toBe("yes");
   await change("媒体可用性", "files");
-  expect(readCatalogFilters(window.location.search)).toMatchObject({ status: "all", wanted: true, availability: "files" });
+  expect(readCatalogFilters(window.location.search)).toMatchObject({
+    status: "all",
+    wanted: true,
+    availability: "files",
+  });
   await change("想看偏好", "no");
   expect(readCatalogFilters(window.location.search)).toMatchObject({ wanted: false, availability: "files" });
   await act(async () => button("有关联文件 ×").click());
   expect(readCatalogFilters(window.location.search)).toMatchObject({ wanted: false, availability: "all" });
   await change("媒体可用性", "emby");
   await act(async () => button("未标记想看 ×").click());
-  expect(readCatalogFilters(window.location.search)).toMatchObject({ wanted: undefined, availability: "emby" });
+  expect(readCatalogFilters(window.location.search)).toMatchObject({
+    wanted: undefined,
+    availability: "emby",
+  });
 });
 
 it("jumps actor pages, resets offsets on sort and search, and requests only the chosen page size", async () => {
   const fetch = vi.fn(async (url: string) => {
     const params = new URL(url, "https://example.com").searchParams;
-    return new Response(JSON.stringify({ items: [{ id: "actor", name: "Actor", aliases: [], work_count: 2 }],
-      total: 1000, next_offset: Number(params.get("offset")) + Number(params.get("limit")), labels: {} }));
+    return new Response(
+      JSON.stringify({
+        items: [{ id: "actor", name: "Actor", aliases: [], work_count: 2 }],
+        total: 1000,
+        next_offset: Number(params.get("offset")) + Number(params.get("limit")),
+        labels: {},
+      }),
+    );
   });
   vi.stubGlobal("fetch", fetch);
   await act(async () => renderActors());
@@ -384,17 +578,31 @@ it("jumps actor pages, resets offsets on sort and search, and requests only the 
   await change("演员每页数量", "24");
   expect(fetch.mock.calls.at(-1)?.[0]).toContain("limit=24");
   await change("搜索演员与别名", "Alias");
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 210)); });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 210));
+  });
   expect(fetch.mock.calls.at(-1)?.[0]).toContain("q=Alias");
   expect(fetch.mock.calls.at(-1)?.[0]).toContain("offset=0");
 });
 
 it("recovers an actor page that disappeared after the list shrank", async () => {
-  sessionStorage.setItem("mdc:actor-browsing", JSON.stringify({ search: "", sort: "works", followed: false, page: 9, pageSize: 48 }));
-  const fetch = vi.fn(async (url: string) => new Response(JSON.stringify({
-    items: url.includes("offset=0") ? [{ id: "actor", name: "Remaining", aliases: [], work_count: 0 }] : [],
-    total: 1, next_offset: null, labels: {},
-  })));
+  sessionStorage.setItem(
+    "mdc:actor-browsing",
+    JSON.stringify({ search: "", sort: "works", followed: false, page: 9, pageSize: 48 }),
+  );
+  const fetch = vi.fn(
+    async (url: string) =>
+      new Response(
+        JSON.stringify({
+          items: url.includes("offset=0")
+            ? [{ id: "actor", name: "Remaining", aliases: [], work_count: 0 }]
+            : [],
+          total: 1,
+          next_offset: null,
+          labels: {},
+        }),
+      ),
+  );
   vi.stubGlobal("fetch", fetch);
   await act(async () => renderActors());
   expect(fetch).toHaveBeenCalledTimes(2);
@@ -410,12 +618,18 @@ it("retains works on a failed next page, retries the same cursor, and removes du
     const body = JSON.parse(String(init?.body));
     if (body.cursor && ++attempt === 1) return new Response(null, { status: 502 });
     const card = (id: string) => ({ id, title: id, actors: [], tags: [], poster: "" });
-    return new Response(JSON.stringify(body.cursor
-      ? { items: [card("First"), card("Second")], next_cursor: null, total: 2 }
-      : { items: [card("First")], next_cursor: "next", total: 2 }));
+    return new Response(
+      JSON.stringify(
+        body.cursor
+          ? { items: [card("First"), card("Second")], next_cursor: null, total: 2 }
+          : { items: [card("First")], next_cursor: "next", total: 2 },
+      ),
+    );
   });
   vi.stubGlobal("fetch", fetch);
-  await act(async () => root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />));
+  await act(async () =>
+    root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />),
+  );
   await act(async () => button("加载下一页").click());
   expect(container.querySelectorAll(".work-grid .work")).toHaveLength(1);
   await act(async () => button("重试作品").click());
@@ -428,14 +642,28 @@ function mockTwoPages() {
   const fetch = vi.fn(async (_path: string, init?: RequestInit) => {
     const second = Boolean(JSON.parse(String(init?.body)).cursor);
     const id = second ? "b" : "a";
-    return Response.json({ items: [{ id, title: "Title " + id, actors: [], tags: [], poster: "",
-      code: "TEST-" + id, duration_ms: 3731000 }], total: 2, next_cursor: second ? null : "next" });
+    return Response.json({
+      items: [
+        {
+          id,
+          title: "Title " + id,
+          actors: [],
+          tags: [],
+          poster: "",
+          code: "TEST-" + id,
+          duration_ms: 3731000,
+        },
+      ],
+      total: 2,
+      next_cursor: second ? null : "next",
+    });
   });
   vi.stubGlobal("fetch", fetch);
   return fetch;
 }
 
-const renderLibrary = () => root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />);
+const renderLibrary = () =>
+  root.render(<UnifiedCatalogView mode="works" onOpenWork={vi.fn()} onOpenActor={vi.fn()} />);
 
 it("discards an expired return snapshot and restarts ranked works with the same filters", async () => {
   window.history.replaceState({}, "", "/?sort=ranked&q=Fixture");
@@ -453,7 +681,9 @@ it("discards an expired return snapshot and restarts ranked works with the same 
   expect(sessionStorage.getItem("mdc:catalog-return")).toBeNull();
   await act(async () => button("Title a").click());
   expect(sessionStorage.getItem("mdc:catalog-return")).toBeNull();
-  fetch.mockResolvedValueOnce(Response.json({ items: [{ id: "fresh", title: "New ranking" }], total: 1, next_cursor: null }));
+  fetch.mockResolvedValueOnce(
+    Response.json({ items: [{ id: "fresh", title: "New ranking" }], total: 1, next_cursor: null }),
+  );
   await act(async () => button("从第一页重新加载").click());
   const requests = fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
   expect(requests[0]).toMatchObject({ sort: "ranked", q: "Fixture" });
@@ -467,12 +697,17 @@ it("ignores an expired cursor response from a previous filter", async () => {
   const fetch = mockTwoPages();
   await act(async () => renderLibrary());
   let expire!: () => void;
-  fetch.mockImplementationOnce(() => new Promise(resolve => {
-    expire = () => resolve(Response.json({ detail: "invalid catalog cursor" }, { status: 400 }));
-  }));
+  fetch.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        expire = () => resolve(Response.json({ detail: "invalid catalog cursor" }, { status: 400 }));
+      }),
+  );
   await act(async () => button("加载下一页").click());
   await change("检索作品", "New");
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 210)); });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 210));
+  });
   await act(async () => button("加载下一页").click());
   expect(container.querySelectorAll(".work-tile")).toHaveLength(2);
   await act(async () => button("Title a").click());
@@ -487,15 +722,20 @@ it("ignores an expired cursor response from a previous filter", async () => {
 it("loads catalog tools on demand and preserves a draft across collapse", async () => {
   mockTwoPages();
   await act(async () => renderLibrary());
-  const panel = container.querySelector<HTMLDetailsElement>(".catalog-controls > details.catalog-management")!;
+  const panel = container.querySelector<HTMLDetailsElement>(
+    ".catalog-controls > details.catalog-management",
+  )!;
   const field = () => panel.querySelector<HTMLInputElement>('input[aria-label="番号或来源地址"]');
-  const toggle = (open: boolean) => act(async () => {
-    panel.open = open;
-    panel.dispatchEvent(new Event("toggle"));
-  });
+  const toggle = (open: boolean) =>
+    act(async () => {
+      panel.open = open;
+      panel.dispatchEvent(new Event("toggle"));
+    });
   expect(field()).toBeNull();
   await toggle(true);
-  await act(async () => { await import("./CatalogTools"); });
+  await act(async () => {
+    await import("./CatalogTools");
+  });
   await change("番号或来源地址", "TEST-123");
   await toggle(false);
   await toggle(true);
@@ -511,9 +751,10 @@ it("loads catalog tools on demand and preserves a draft across collapse", async 
 
 it("remembers the layout and shows the last position without fetching again", async () => {
   const fetch = mockTwoPages();
-  localStorage.setItem("shadow-mdc:playback:v1", JSON.stringify([
-    { key: "work:a:version:cut", seconds: 735, duration: 1470, updatedAt: Date.now() },
-  ]));
+  localStorage.setItem(
+    "shadow-mdc:playback:v1",
+    JSON.stringify([{ key: "work:a:version:cut", seconds: 735, duration: 1470, updatedAt: Date.now() }]),
+  );
   await act(async () => renderLibrary());
   const card = container.querySelector(".work-tile");
   expect(card?.textContent).toContain("已看 12:15");
@@ -540,9 +781,13 @@ it("does not parse existing cards again when appending another page", async () =
 
 it("starts a feed at the selected card without opening details, including via the action menu", async () => {
   mockTwoPages();
-  const feed = vi.fn(), open = vi.fn();
-  await act(async () => root.render(<UnifiedCatalogView mode="works" onStartFeed={feed}
-    onOpenWork={open} onOpenActor={vi.fn()} />));
+  const feed = vi.fn(),
+    open = vi.fn();
+  await act(async () =>
+    root.render(
+      <UnifiedCatalogView mode="works" onStartFeed={feed} onOpenWork={open} onOpenActor={vi.fn()} />,
+    ),
+  );
   await act(async () => button("加载下一页").click());
   expect(container.querySelectorAll(".work-tile")[1]?.textContent).toContain("01:02:11");
   await act(async () => button("从《Title b》开始刷片").click());
@@ -558,22 +803,40 @@ async function openFeed() {
   const fetch = mockTwoPages();
   const start = vi.fn<(state: CatalogFeedStart) => void>();
   const update = vi.fn();
-  await act(async () => root.render(<UnifiedCatalogView mode="works" onStartFeed={start}
-    onOpenWork={vi.fn()} onOpenActor={vi.fn()} />));
+  await act(async () =>
+    root.render(
+      <UnifiedCatalogView mode="works" onStartFeed={start} onOpenWork={vi.fn()} onOpenActor={vi.fn()} />,
+    ),
+  );
   await act(async () => button("按当前筛选刷片").click());
-  await act(async () => root.render(<CatalogFeedView initial={start.mock.calls[0]![0]}
-    onState={update} onOpenWork={vi.fn()} onClose={renderLibrary} />));
+  await act(async () =>
+    root.render(
+      <CatalogFeedView
+        initial={start.mock.calls[0]![0]}
+        onState={update}
+        onOpenWork={vi.fn()}
+        onClose={renderLibrary}
+      />,
+    ),
+  );
   return { fetch, update };
 }
 
 it("never mounts the previous feed source under another work's playback key", async () => {
   const source = (id: string) => ({
-    work_id: id, emby_in_library: false, sources: [{ kind: "local", label: id, url: "/" + id + ".mp4" }],
+    work_id: id,
+    emby_in_library: false,
+    sources: [{ kind: "local", label: id, url: "/" + id + ".mp4" }],
   });
   let finish!: () => void;
-  vi.mocked(api.workPlayResolve).mockResolvedValueOnce(source("a")).mockImplementationOnce(() => new Promise(resolve => {
-    finish = () => resolve(source("b"));
-  }));
+  vi.mocked(api.workPlayResolve)
+    .mockResolvedValueOnce(source("a"))
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(source("b"));
+        }),
+    );
   await openFeed();
   await act(async () => button("继续加载同一筛选").click());
   expect(api.workPlayResolve).toHaveBeenCalledOnce();
@@ -581,13 +844,17 @@ it("never mounts the previous feed source under another work's playback key", as
   await act(async () => button("下一部").click());
   expect(InAppPlayer).not.toHaveBeenCalled();
   await act(async () => finish());
-  expect(vi.mocked(InAppPlayer).mock.calls.at(-1)?.[0]).toMatchObject({ playbackKey: "work:b", sources: source("b").sources });
+  expect(vi.mocked(InAppPlayer).mock.calls.at(-1)?.[0]).toMatchObject({
+    playbackKey: "work:b",
+    sources: source("b").sources,
+  });
 });
 
 it("retries transient feed errors but discards expired pagination before returning to the list", async () => {
   vi.mocked(api.workPlayResolve).mockResolvedValueOnce({ work_id: "a", emby_in_library: false, sources: [] });
   const { fetch, update } = await openFeed();
-  fetch.mockResolvedValueOnce(new Response(null, { status: 502 }))
+  fetch
+    .mockResolvedValueOnce(new Response(null, { status: 502 }))
     .mockResolvedValueOnce(Response.json({ detail: "invalid catalog cursor" }, { status: 400 }));
   await act(async () => button("继续加载同一筛选").click());
   expect(sessionStorage.getItem("mdc:catalog-return")).toBeTruthy();
@@ -606,11 +873,17 @@ it("shares one pending feed page and ignores late expiry after leaving the feed"
   vi.mocked(api.workPlayResolve).mockResolvedValueOnce({ work_id: "a", emby_in_library: false, sources: [] });
   const { fetch, update } = await openFeed();
   let expire!: () => void;
-  fetch.mockImplementation(() => new Promise(resolve => {
-    expire = () => resolve(Response.json({ detail: "invalid catalog cursor" }, { status: 400 }));
-  }));
+  fetch.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        expire = () => resolve(Response.json({ detail: "invalid catalog cursor" }, { status: 400 }));
+      }),
+  );
   const more = button("继续加载同一筛选");
-  await act(async () => { more.click(); more.click(); });
+  await act(async () => {
+    more.click();
+    more.click();
+  });
   expect(fetch).toHaveBeenCalledTimes(2); // first page, then one append
   await act(async () => root.render(null));
   expect(fetch.mock.calls[1]![1]?.signal?.aborted).toBe(true);
@@ -636,10 +909,18 @@ it("combines shortcuts with the search and clears only the search on Escape", as
   mockTwoPages();
   await act(async () => renderLibrary());
   await act(async () => button("有文件").click());
-  expect(readCatalogFilters(window.location.search)).toMatchObject({ q: "keyword", wanted: true, availability: "files" });
+  expect(readCatalogFilters(window.location.search)).toMatchObject({
+    q: "keyword",
+    wanted: true,
+    availability: "files",
+  });
   const field = container.querySelector("input[aria-label=检索作品]")!;
   await act(async () => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-  expect(readCatalogFilters(window.location.search)).toMatchObject({ q: "", wanted: true, availability: "files" });
+  expect(readCatalogFilters(window.location.search)).toMatchObject({
+    q: "",
+    wanted: true,
+    availability: "files",
+  });
   await act(async () => button("清空筛选").click());
   expect(window.location.search).toBe("");
 });
@@ -654,7 +935,9 @@ it("restores the appended sequence after clearing a cast filter and changing the
   await act(async () => button("换一批").click());
   const seed = readCatalogFilters(window.location.search).seed;
   expect(seed).not.toEqual(first);
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 220)); });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 220));
+  });
   await act(async () => button("加载下一页").click());
   expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toMatchObject({ seed, cursor: "next" });
   await act(async () => button("Title b").click());
@@ -670,7 +953,9 @@ it("keeps the cursor scope after removing the last AND tag and returning from de
   const fetch = mockTwoPages();
   await act(async () => renderLibrary());
   await act(async () => button("分类 1 ×").click());
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 210)); });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 210));
+  });
   expect(window.location.search).toBe("");
   const cleared = JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body));
   await act(async () => button("Title a").click());
@@ -703,14 +988,75 @@ it("clears the shared search field without resetting the category order or movin
 });
 
 it("keeps favorite and subscription actions accessible outside actor management", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(url.endsWith("/people/fixture")
-    ? { id: "fixture", ref: "fixture", name: "演员示例", aliases: [], groups: [], work_ids: [], match_names: [] }
-    : { items: [], total: 0, next_cursor: null })));
-  await act(async () => root.render(<UnifiedCatalogView mode="actors" initialPersonRef="fixture"
-    onOpenActor={vi.fn()} onOpenWork={vi.fn()} />));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) =>
+      Response.json(
+        url.endsWith("/people/fixture")
+          ? {
+              id: "fixture",
+              ref: "fixture",
+              name: "演员示例",
+              aliases: [],
+              groups: [],
+              work_ids: [],
+              match_names: [],
+            }
+          : { items: [], total: 0, next_cursor: null },
+      ),
+    ),
+  );
+  await act(async () =>
+    root.render(
+      <UnifiedCatalogView
+        mode="actors"
+        initialPersonRef="fixture"
+        onOpenActor={vi.fn()}
+        onOpenWork={vi.fn()}
+      />,
+    ),
+  );
   const tools = container.querySelector<HTMLDetailsElement>(".actor-tools")!;
   expect(tools.open).toBe(false);
   expect(button("关注").closest("details")).toBeNull();
   expect(button("订阅演员").closest("details")).toBeNull();
   expect(tools.contains(button("编辑 演员示例 的资料"))).toBe(true);
+});
+
+it("keeps unchanged tiles memoized while naming a filter", async () => {
+  mockTwoPages();
+  const mediaUrl = vi.spyOn(media, "mediaUrl");
+  await act(async () => renderLibrary());
+  await act(async () => button("加载下一页").click());
+  expect(mediaUrl).toHaveBeenCalled();
+  mediaUrl.mockClear();
+  await change("筛选名称", "my saved search");
+  expect(mediaUrl).not.toHaveBeenCalled();
+  expect(button("保存到本机").disabled).toBe(false);
+});
+
+it("tracks saves on two different cards until each request finishes", async () => {
+  const fetch = mockTwoPages();
+  const done: ((value: ReturnType<typeof libraryPrefsSchema.parse>) => void)[] = [];
+  vi.mocked(api.setWantList)
+    .mockImplementationOnce(() => new Promise((resolve) => done.push(resolve)))
+    .mockImplementationOnce(() => new Promise((resolve) => done.push(resolve)));
+  await act(async () => renderLibrary());
+  await act(async () => button("加载下一页").click());
+  const [first, second] = container.querySelectorAll<HTMLButtonElement>('button[title="想看"]');
+  await act(async () => {
+    first!.click();
+    first!.click();
+    second!.click();
+  });
+  expect(api.setWantList).toHaveBeenCalledTimes(2);
+  expect(first!.disabled).toBe(true);
+  expect(second!.disabled).toBe(true);
+  await act(async () => done[0]!(libraryPrefsSchema.parse({ want_list: ["a"] })));
+  expect(first!.disabled).toBe(false);
+  expect(second!.disabled).toBe(true);
+  await act(async () => done[1]!(libraryPrefsSchema.parse({ want_list: ["a", "b"] })));
+  expect(second!.disabled).toBe(false);
+  expect(container.querySelectorAll('button[title="取消想看"]')).toHaveLength(2);
+  expect(fetch).toHaveBeenCalledTimes(2);
 });

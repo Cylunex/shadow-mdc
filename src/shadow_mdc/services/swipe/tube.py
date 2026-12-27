@@ -14,7 +14,7 @@ from starlette.background import BackgroundTask
 
 from ..playback import type_name_banned
 from ..tvbox_http import TvBoxError
-from ..tvbox_stream import HLS, BrowserStreams
+from ..tvbox_stream import HLS, BrowserStreams, playback_account
 from .catalog import PlayRequest, Quality, Resolved, Site
 from .content import Card, Category, Detail, Episode, Page, Person
 from .host import PageParams
@@ -71,7 +71,7 @@ class TubeItem(BaseModel):
 class Tube:
     def __init__(self, upstream: str | None) -> None:
         self.base = (upstream or "").rstrip("/")
-        self.cards: OrderedDict[str, tuple[str, TubeItem]] = OrderedDict()
+        self.cards: OrderedDict[str, tuple[str, str, TubeItem]] = OrderedDict()
         self.sessions = BrowserStreams()
 
     async def _call(
@@ -113,7 +113,7 @@ class Tube:
 
     def issue(self, site: str, item: TubeItem, prefix: str) -> Card:
         key = secrets.token_urlsafe(18)
-        self.cards[key] = site, item
+        self.cards[key] = playback_account.get(), site, item
         if len(self.cards) > 4096:
             self.cards.popitem(last=False)
         return item.card(site, key, prefix)
@@ -144,15 +144,19 @@ class Tube:
         return Page(items=result, nextCursor=json.dumps(cursor) if more else None)
 
     async def detail(self, client: httpx.AsyncClient, site: str, key: str, prefix: str) -> Detail:
-        owner, item = self.cards[key]
-        if owner != site or not any(entry.id == site for entry in await self.sites(client)):
+        account, owner, item = self.cards[key]
+        if (
+            account != playback_account.get()
+            or owner != site
+            or not any(entry.id == site for entry in await self.sites(client))
+        ):
             raise LookupError
         card = item.card(site, key, prefix)
         return Detail(**card.model_dump(), episodes=[Episode(id="main", title="正片")])
 
     async def poster(self, client: httpx.AsyncClient, key: str) -> Response:
-        _, card = self.cards[key]
-        if not card.cover:
+        account, _, card = self.cards[key]
+        if account != playback_account.get() or not card.cover:
             raise LookupError
         query = urlencode({"u": card.cover, "r": card.pageUrl or ""})
         res = await client.send(httpx.Request("GET", self.base + "/api/img?" + query))
@@ -180,8 +184,8 @@ class Tube:
     async def resolve(
         self, client: httpx.AsyncClient, site: str, request: PlayRequest, prefix: str
     ) -> Resolved:
-        owner, item = self.cards[request.ticket]
-        if owner != site:
+        account, owner, item = self.cards[request.ticket]
+        if account != playback_account.get() or owner != site:
             raise LookupError
         payload = await self._call(
             client,

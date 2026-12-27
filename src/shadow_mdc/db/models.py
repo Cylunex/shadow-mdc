@@ -109,7 +109,8 @@ class Work(Base):
     @property
     def artwork_locked(self) -> bool:
         return "artwork" in (self.field_locks or []) or (self.field_sources or {}).get("artwork") in {
-            "manual", "local-manual",
+            "manual",
+            "local-manual",
         }
 
     @hybrid_property
@@ -138,7 +139,9 @@ class Work(Base):
             for key in _COVER_LOCATIONS
         ]
         return exists(
-            select(1).select_from(artwork).where(
+            select(1)
+            .select_from(artwork)
+            .where(
                 func.lower(func.coalesce(func.json_extract(item, "$.kind"), "")) != "sample",
                 or_(*locations),
             )
@@ -165,7 +168,6 @@ class WorkMagnet(Base):
     hd: Mapped[bool] = mapped_column(default=False)
     files_count: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
-
 
 
 class Actor(Base):
@@ -239,6 +241,8 @@ class MediaAsset(Base):
     sidecar_state: Mapped[dict[str, str]] = mapped_column(JSON, default=dict, server_default="{}")
     media_info: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
     oshash: Mapped[str | None] = mapped_column(String(16), index=True)
+    local_file_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    scan_revision: Mapped[str | None] = mapped_column(String(64))
     state: Mapped[str] = mapped_column(String(30), default=AssetState.NEW.value, index=True)
     hints: Mapped[dict[str, object]] = mapped_column(JSON)
     error: Mapped[str | None] = mapped_column(Text)
@@ -312,6 +316,7 @@ class TaskRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+
 class JobCheckpoint(Base):
     """Resumable cursor for long-running background jobs (one row per job key)."""
 
@@ -355,7 +360,6 @@ class OrganizeJournalRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     undo_summary: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
-
 
 
 class Collection(Base):
@@ -461,7 +465,8 @@ class WorkClassification(Base):
     __tablename__ = "work_classifications"
     work_id: Mapped[str] = mapped_column(ForeignKey("works.id", ondelete="CASCADE"), primary_key=True)
     term_id: Mapped[str] = mapped_column(
-        ForeignKey("catalog_classification_terms.id", ondelete="RESTRICT"), primary_key=True,
+        ForeignKey("catalog_classification_terms.id", ondelete="RESTRICT"),
+        primary_key=True,
     )
     __table_args__ = (Index("ix_work_classifications_term_work", "term_id", "work_id"),)
 
@@ -554,6 +559,48 @@ class CatalogPersonCredit(Base):
     role: Mapped[str] = mapped_column(String(30), primary_key=True, default="actor")
 
 
+class CatalogWorkVersion(Base):
+    """A non-owning link. Missing endpoints are inspectable and never hide works."""
+
+    __tablename__ = "catalog_work_versions"
+    work_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    parent_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    change_id: Mapped[str] = mapped_column(String(36), default=new_id)
+
+
+class CatalogVersionChange(Base):
+    __tablename__ = "catalog_version_changes"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    anchor_id: Mapped[str] = mapped_column(String(36), index=True)
+    action: Mapped[str] = mapped_column(String(20))
+    changes: Mapped[list[dict[str, object]]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    undone: Mapped[bool] = mapped_column(default=False)
+
+
+class CatalogFilmographySource(Base):
+    """A confirmed source person, attached to its original (possibly merged) profile."""
+
+    __tablename__ = "catalog_filmography_sources"
+    provider: Mapped[str] = mapped_column(String(100), primary_key=True)
+    native_person_id: Mapped[str] = mapped_column(String(300), primary_key=True)
+    person_id: Mapped[str] = mapped_column(ForeignKey("catalog_people.id"), index=True)
+    entries: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    last_complete_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    complete: Mapped[bool] = mapped_column(default=False)
+
+
+class CatalogFilmographyUndo(Base):
+    __tablename__ = "catalog_filmography_undo"
+    provider: Mapped[str] = mapped_column(String(100), primary_key=True)
+    native_person_id: Mapped[str] = mapped_column(String(300), primary_key=True)
+    person_id: Mapped[str] = mapped_column(String(36), index=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    previous: Mapped[dict[str, object] | None] = mapped_column(JSON)
+
+
 class TvBoxSite(Base):
     __tablename__ = "tvbox_sites"
 
@@ -570,6 +617,16 @@ class TvBoxSite(Base):
     hidden: Mapped[bool] = mapped_column(default=False)
     pinned: Mapped[bool] = mapped_column(default=False)
     allow_http: Mapped[bool] = mapped_column(default=False)
+
+
+class TvBoxSiteProbe(Base):
+    """Diagnostics for the most recent probe, independent of the active revision."""
+
+    __tablename__ = "tvbox_site_probes"
+
+    site_id: Mapped[str] = mapped_column(ForeignKey("tvbox_sites.id"), primary_key=True)
+    stages: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list)
+    withdrawn: Mapped[bool] = mapped_column(default=False)
 
 
 class TvBoxRevision(Base):
@@ -592,6 +649,19 @@ class TvBoxPack(Base):
     sync_minutes: Mapped[int] = mapped_column(Integer, default=1440)
     site_ids: Mapped[list[str]] = mapped_column(JSON)
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class TvBoxPackSnapshot(Base):
+    """Last discovery state. Origin keys identify child manifests without exposing their URLs."""
+
+    __tablename__ = "tvbox_pack_snapshots"
+
+    pack_id: Mapped[str] = mapped_column(ForeignKey("tvbox_packs.id"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(20))
+    warnings: Mapped[list[str]] = mapped_column(JSON)
+    origins: Mapped[dict[str, list[str]]] = mapped_column(JSON)
+    browse_only: Mapped[list[str]] = mapped_column(JSON)
+    stale: Mapped[list[str]] = mapped_column(JSON)
 
 
 class TvBoxGroup(Base):

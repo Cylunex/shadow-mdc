@@ -183,7 +183,6 @@ class DirectoryActorAssignOut(BaseModel):
     skipped: int
 
 
-
 class CollectionSummaryOut(BaseModel):
     id: str
     name: str
@@ -240,6 +239,7 @@ class IdentifyRequest(BaseModel):
 
 
 class ManualCandidateRequest(BaseModel):
+    independent: bool = False
     title: str | None = Field(default=None, min_length=1)
     studio: str | None = Field(default=None, min_length=1)
     series: str | None = Field(default=None, min_length=1)
@@ -312,14 +312,12 @@ class BulkTranslateOut(BaseModel):
     errors: tuple[str, ...]
 
 
-
 class ArtworkBackfillOut(BaseModel):
     scanned: int = 0
     downloaded: int = 0
     cached: int = 0
     failed: int = 0
     actors_localized: int = 0
-
 
 
 class ScreenshotGenerateOut(BaseModel):
@@ -538,6 +536,7 @@ class JavRankingInfoOut(BaseModel):
     honors: list[JavRankingHonorOut] = Field(default_factory=list)
     compact_badge: str | None = None
 
+
 class ActorJavRankingHonorOut(BaseModel):
     list_slug: str
     list_title: str
@@ -617,9 +616,18 @@ class JavRankingSeedOut(BaseModel):
     run_log_path: str | None = None
 
 
+class WorkSamplePreviewOut(BaseModel):
+    url: str
+    sample_id: str | None = None
+    asset_id: str | None = None
+    content_revision: str | None = None
+    version_id: str | None = None
+    timestamp_seconds: float | None = None
+
 
 class WorkDetailOut(WorkOut):
     assets: list[AssetOut] = Field(default_factory=list)
+    sample_previews: list[WorkSamplePreviewOut] = Field(default_factory=list)
     magnets: list[WorkMagnetOut] = Field(default_factory=list)
     javranking: JavRankingInfoOut | None = None
 
@@ -676,6 +684,7 @@ class CollectionSeedResultOut(BaseModel):
     kind_studio: int = 0
     kind_platform: int = 0
     kind_label: int = 0
+
 
 class CatalogExportRequest(BaseModel):
     output: str = Field(min_length=1)
@@ -746,7 +755,6 @@ class MediaServerSettingsPayload(BaseModel):
     notify_debounce_seconds: float = Field(default=5.0, ge=0.0, le=600.0)
 
 
-
 class PlaySourceOut(BaseModel):
     subtitle_url: str | None = None
     subtitles: list[WorkSubtitle] = Field(default_factory=list)
@@ -811,7 +819,6 @@ class GfriendsFillOut(BaseModel):
 
 class ActorXHandleEdit(BaseModel):
     x_handle: str | None = Field(default=None, max_length=100)
-
 
 
 class DiscoverItemOut(BaseModel):
@@ -890,7 +897,6 @@ class MultiSiteSearchOut(BaseModel):
 class SaveMagnetsRequest(BaseModel):
     magnets: list[MagnetLinkOut] = Field(min_length=1)
     provider: str | None = None
-
 
 
 class PanLoginOut(BaseModel):
@@ -1094,7 +1100,6 @@ class PanOfflineTaskOut(BaseModel):
     can_switch: bool | None = None
 
 
-
 class ActorTagStateOut(BaseModel):
     favorite: bool = False
     subscribe: bool = False
@@ -1170,7 +1175,6 @@ class CategoriesOut(BaseModel):
 
 
 class WantListEdit(BaseModel):
-
     work_id: str
     wanted: bool
 
@@ -1197,6 +1201,7 @@ class WorkSearchOut(BaseModel):
     """Paginated, ranked local library search results."""
 
     items: list[WorkOut] = Field(default_factory=list)
+    match_reasons: dict[str, str] = Field(default_factory=dict)
     total: int = 0
     offset: int = 0
     limit: int = 48

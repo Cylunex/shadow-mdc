@@ -96,8 +96,13 @@ class ArtworkStore:
         work_root.mkdir(parents=True, exist_ok=True)
         jacket_url = _dmm_jacket_url(work)
         jacket_path = next(
-            (Path(raw) for item in work.artwork if jacket_url and item.get("url") == jacket_url
-             and isinstance(raw := item.get("local_path"), str)),
+            (
+                Path(raw)
+                for item in work.artwork
+                if jacket_url
+                and item.get("url") == jacket_url
+                and isinstance(raw := item.get("local_path"), str)
+            ),
             None,
         )
         local_paths = self.adopt_cached(work)
@@ -481,7 +486,10 @@ def package_portrait(work: Work, root: Path) -> Path | None:
 
 
 def _derive_package_portrait(
-    work: Work, root: Path, jacket_url: str | None, jacket_path: Path | None,
+    work: Work,
+    root: Path,
+    jacket_url: str | None,
+    jacket_path: Path | None,
 ) -> None:
     if _manual_poster(work) or package_portrait(work, root):
         return
@@ -512,11 +520,19 @@ def _derive_package_portrait(
         os.replace(temporary, image_path)
         temporary = None
         metadata = {
-            "rule": _PACKAGE_RULE, "inputs": revisions, "source_sha256": signature,
-            "box": box, "output": _original_revision(image_path), "fallback_url": fallback_url,
+            "rule": _PACKAGE_RULE,
+            "inputs": revisions,
+            "source_sha256": signature,
+            "box": box,
+            "output": _original_revision(image_path),
+            "fallback_url": fallback_url,
         }
         with tempfile.NamedTemporaryFile(
-            dir=root, suffix=".tmp", mode="w", encoding="utf-8", delete=False,
+            dir=root,
+            suffix=".tmp",
+            mode="w",
+            encoding="utf-8",
+            delete=False,
         ) as stream:
             temporary = Path(stream.name)
             json.dump(metadata, stream)
@@ -532,8 +548,12 @@ def _derive_package_portrait(
 def _reference_crop(reference: Path, artwork: Image.Image) -> tuple[int, int, int, int] | None:
     with Image.open(reference) as thumb:
         front = ImageOps.exif_transpose(thumb).convert("RGB")
-    if not (0.5 <= front.width / front.height <= 0.85 and 100 <= front.width < 360
-            and artwork.width / artwork.height >= 1.25 and artwork.height >= front.height * 1.5):
+    if not (
+        0.5 <= front.width / front.height <= 0.85
+        and 100 <= front.width < 360
+        and artwork.width / artwork.height >= 1.25
+        and artwork.height >= front.height * 1.5
+    ):
         return None
     width = round(artwork.height * front.width / front.height)
     sample_size = (32, 48)
@@ -686,7 +706,8 @@ def resolve_work_display_images(
             continue
         work_root = (
             _resolve_artwork_root(work, data_dir)
-            if names is None else (root / work.id if work.id in names else None)
+            if names is None
+            else (root / work.id if work.id in names else None)
         )
         resolved[work.id] = _work_display_image(work, kind, work_root)
     return resolved

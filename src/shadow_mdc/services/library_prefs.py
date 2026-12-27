@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import uuid
 from collections.abc import Callable
 from datetime import UTC, date, datetime
@@ -53,8 +52,7 @@ class LibraryPrefsStore:
         with self._lock:
             if not self.path.is_file():
                 return LibraryPrefs()
-            payload = json.loads(self.path.read_text(encoding="utf-8"))
-            return LibraryPrefs.model_validate(payload)
+            return LibraryPrefs.model_validate_json(self.path.read_bytes())
 
     def save(self, prefs: LibraryPrefs) -> LibraryPrefs:
         with self._lock:
@@ -114,7 +112,6 @@ class LibraryPrefsStore:
                     values.pop(key, None)
             return self.save(prefs.model_copy(update={"actor_tags": values}))
 
-
     def upsert_subscription(self, subscription: ActorSubscription) -> LibraryPrefs:
         with self._lock:
             prefs = self.load()
@@ -134,6 +131,8 @@ class LibraryPrefsStore:
             if previous is not None and previous.seen_codes and not subscription.seen_codes:
                 # Edit payload never carries seen_codes; keep the durable set.
                 update["seen_codes"] = list(previous.seen_codes)
+            if previous is not None and previous.seen_work_ids and not subscription.seen_work_ids:
+                update["seen_work_ids"] = list(previous.seen_work_ids)
             subscription = subscription.model_copy(update=update)
             items.append(subscription)
             # Keep actor tag subscribe in sync
@@ -148,7 +147,8 @@ class LibraryPrefsStore:
             return self.save(prefs.model_copy(update={"subscriptions": items, "actor_tags": tags}))
 
     def update_subscriptions(
-        self, update: Callable[[LibraryPrefs], LibraryPrefs],
+        self,
+        update: Callable[[LibraryPrefs], LibraryPrefs],
     ) -> tuple[LibraryPrefs, LibraryPrefs]:
         """Merge a completed catalog read with the latest edits while holding the file lock."""
         with self._lock:
@@ -194,22 +194,21 @@ class LibraryPrefsStore:
             for sub in prefs.subscriptions:
                 extra = seen_by_actor.get(sub.actor_key)
                 if extra:
-                    sub = sub.model_copy(
-                        update={"seen_codes": merge_seen_codes(sub.seen_codes, extra)}
-                    )
+                    sub = sub.model_copy(update={"seen_codes": merge_seen_codes(sub.seen_codes, extra)})
                 subscriptions.append(sub)
-            return self.save(
-                prefs.model_copy(update={"queue": merged, "subscriptions": subscriptions})
-            )
+            return self.save(prefs.model_copy(update={"queue": merged, "subscriptions": subscriptions}))
 
-    def update_queue_item(self, item_id: str, status: str) -> LibraryPrefs:
+    def update_queue_item(self, item_id: str, status: str) -> LibraryPrefs | None:
         with self._lock:
             prefs = self.load()
-            queue = [
-                item.model_copy(update={"status": status}) if item.id == item_id else item
-                for item in prefs.queue
-            ]
-            return self.save(prefs.model_copy(update={"queue": queue}))
+            for index, item in enumerate(prefs.queue):
+                if item.id != item_id:
+                    continue
+                if item.status == status:
+                    return prefs
+                prefs.queue[index] = item.model_copy(update={"status": status})
+                return self.save(prefs)
+            return None
 
 
 def new_queue_id() -> str:

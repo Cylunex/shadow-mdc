@@ -84,10 +84,12 @@ class JavDBProvider(HttpProvider):
                 if not rows:
                     return []
                 records = await asyncio.gather(
-                    *(api.movie_detail(movie_id) for movie_id in ids), return_exceptions=True,
+                    *(api.movie_detail(movie_id) for movie_id in ids),
+                    return_exceptions=True,
                 )
                 matches = [
-                    record for movie_id, record in zip(ids, records, strict=True)
+                    record
+                    for movie_id, record in zip(ids, records, strict=True)
                     if isinstance(record, ProviderRecord) and record.external_id == movie_id
                 ]
                 if matches:

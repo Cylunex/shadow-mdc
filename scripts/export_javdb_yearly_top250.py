@@ -22,12 +22,11 @@ import sys
 from datetime import date
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from shadow_mdc.config import Settings  # noqa: E402
-from shadow_mdc.services.javdb_yearly_top250 import (  # noqa: E402
+from shadow_mdc.config import Settings
+from shadow_mdc.services.javdb_yearly_top250 import (
     current_calendar_year,
     export_historical_from_jinjier,
     export_year_from_search_index,
@@ -133,10 +132,10 @@ def main() -> int:
         years=arguments.years,
         today=today,
     )
-    for listing in written:
+    for historical in written:
         print(
-            f"  jinjier {listing.year}: {len(listing.items)} items "
-            f"rev={listing.revision} frozen={listing.frozen}"
+            f"  jinjier {historical.year}: {len(historical.items)} items "
+            f"rev={historical.revision} frozen={historical.frozen}"
         )
 
     index_years = list(arguments.from_index_years or [])

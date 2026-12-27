@@ -267,7 +267,13 @@ async def test_stream_rechecks_dns_after_timeout_and_never_replays_an_http_error
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
     streams = BrowserStreams()
     url = streams.issue(
-        "probe", MEDIA, HLS, {}, allow_http=False, prefix="/p", allowed_hosts=CONFIG.media_hosts,
+        "probe",
+        MEDIA,
+        HLS,
+        {},
+        allow_http=False,
+        prefix="/p",
+        allowed_hosts=CONFIG.media_hosts,
     )
     key, item = url.split("/")[-2:]
     session = streams.lookup(key, "/p")

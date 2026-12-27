@@ -17,26 +17,25 @@ import os
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-import httpx  # noqa: E402
+import httpx
 
-from shadow_mdc.config import Settings  # noqa: E402
-from shadow_mdc.http_clients import ExternalClient  # noqa: E402
-from shadow_mdc.services.r18_dump import (  # noqa: E402
+from shadow_mdc.config import Settings
+from shadow_mdc.http_clients import ExternalClient
+from shadow_mdc.services.r18_dump import (
     PROVIDER_ID,
     R18DumpStore,
     import_dump_to_sqlite,
 )
-from shadow_mdc.services.r18_dump_download import (  # noqa: E402
+from shadow_mdc.services.r18_dump_download import (
     LATEST_DUMP_URL,
     NetworkStallWatch,
     R18DumpDownloadError,
     download_latest_dump,
 )
-from shadow_mdc.services.r18_dump_refresh import dump_dir, resolve_proxy  # noqa: E402
+from shadow_mdc.services.r18_dump_refresh import dump_dir, resolve_proxy
 
 
 def _download_latest(target_dir: Path, *, proxy: str | None, stall: NetworkStallWatch | None = None) -> Path:

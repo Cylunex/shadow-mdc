@@ -21,7 +21,7 @@ from ..db.models import MediaAsset, Work
 from ..db.repository import Repository
 from ..domain import MatchEvidence, NfoActorCredit, NfoDetails, NfoProvider, ProviderRecord, ScoredCandidate
 from ..enums import ContentFamily, MatchDecision, MediaCategory
-from ..identity import extract_code
+from ..identity import parse_catalog_code
 from ..normalize_code import is_format_equivalent
 from ..remaster import parse_remaster_identity
 from .parts import SidecarDirectory
@@ -120,7 +120,10 @@ class NfoImporter:
     policy: NfoImportPolicy = field(default_factory=NfoImportPolicy)
 
     def import_library_assets(
-        self, assets: list[MediaAsset], *, directories: Mapping[Path, SidecarDirectory] | None = None,
+        self,
+        assets: list[MediaAsset],
+        *,
+        directories: Mapping[Path, SidecarDirectory] | None = None,
     ) -> NfoImportResult:
         layouts = dict(directories or {})
         scanned = trusted = candidates = ignored = 0
@@ -148,6 +151,11 @@ class NfoImporter:
             try:
                 parsed = parse_movie_nfo(nfo_path)
                 expected = asset.hints.get("code")
+                possible_volume = asset.hints.get("possible_volume_code")
+                if not isinstance(possible_volume, str):
+                    possible_volume = None
+                if possible_volume and not parsed.code:
+                    raise ValueError("NFO needs a code to resolve the edition or volume")
                 if not expected and asset.work_id is not None:
                     work = self.repository.get_work(asset.work_id)
                     expected = work.primary_code if work is not None else None
@@ -155,6 +163,7 @@ class NfoImporter:
                     isinstance(expected, str)
                     and parsed.code
                     and not is_format_equivalent(expected, parsed.code)
+                    and not is_format_equivalent(possible_volume, parsed.code)
                 ):
                     raise ValueError(f"NFO code conflict: expected={expected}; received={parsed.code}")
             except (OSError, ValueError) as exc:
@@ -164,6 +173,13 @@ class NfoImporter:
             if self.policy.mode == "trust":
                 work = self.repository.upsert_provider_record(record, overwrite=False)
                 self.repository.attach_asset_to_work(asset, work)
+                if possible_volume and parsed.code:
+                    asset.hints = {
+                        **asset.hints,
+                        "code": parsed.code,
+                        "term": parsed.code,
+                        "possible_volume_code": None,
+                    }
                 apply_nfo_locked_fields(self.repository, work, parsed)
                 trusted += 1
             else:
@@ -255,18 +271,24 @@ def parse_movie_nfo(path: Path, *, allow_wrapper: bool = False) -> ParsedNfo:
     plot = _last_field(root, "plot", "review", "biography")
     studio = _text(root, "studio")
     country = (_text(root, "country") or "").casefold()
-    category = next((
-        value for value in MediaCategory
-        if country in (value.casefold(), NFO_COUNTRIES.get(value, value).casefold())
-    ), None)
+    category = next(
+        (
+            value
+            for value in MediaCategory
+            if country in (value.casefold(), NFO_COUNTRIES.get(value, value).casefold())
+        ),
+        None,
+    )
     series_names = [
-        name for node in root.findall("set")
+        name
+        for node in root.findall("set")
         if (name := _text(node, "name") or (node.text or "").strip()) and len(name) <= 300
     ]
     if not series_names and (show := _text(root, "showtitle")) and len(show) <= 300:
         series_names.append(show)
     series_names.extend(
-        name for node in root.findall("shadowmdc_series/name")
+        name
+        for node in root.findall("shadowmdc_series/name")
         if (name := (node.text or "").strip()) and len(name) <= 300
     )
     series = tuple(dict.fromkeys(series_names))[:100]
@@ -301,8 +323,8 @@ def parse_movie_nfo(path: Path, *, allow_wrapper: bool = False) -> ParsedNfo:
     provider_ids = _provider_ids(root, unique_ids)
     unique_ids.update(provider_ids.items())
     if code:
-        # extract_code returns (code, family); keep remaster tails (HD/AI/H) verbatim.
-        extracted, _family = extract_code(code)
+        # NFO numbers are explicit identities. Keep edition and remaster tails.
+        extracted, _family = parse_catalog_code(code)
         literal = code.strip().upper()
         code = literal if parse_remaster_identity(literal) is not None else extracted
     if not title and not code:
@@ -332,9 +354,9 @@ def parse_movie_nfo(path: Path, *, allow_wrapper: bool = False) -> ParsedNfo:
         runtime_seconds=_runtime_seconds(_text(root, "runtime")),
         actors=actors,
         details=NfoDetails(series=series, cast=cast, provider_ids=provider_ids),
-        directors=tuple(dict.fromkeys(
-            value for node in root.findall("director") if (value := (node.text or "").strip())
-        )),
+        directors=tuple(
+            dict.fromkeys(value for node in root.findall("director") if (value := (node.text or "").strip()))
+        ),
         tags=tags,
         unique_ids=unique_ids,
         locked_fields=locked,
@@ -365,8 +387,14 @@ def safe_actor_thumb(value: str | None) -> str | None:
         return None
     portable = value.replace("\\", "/")
     path = PurePosixPath(unquote(portable))
-    if (path.is_absolute() or ".." in path.parts or not path.name
-            or parsed.netloc or parsed.query or parsed.fragment):
+    if (
+        path.is_absolute()
+        or ".." in path.parts
+        or not path.name
+        or parsed.netloc
+        or parsed.query
+        or parsed.fragment
+    ):
         return None
     return portable
 
@@ -378,7 +406,8 @@ def _nfo_actor(node: ElementTree.Element) -> NfoActorCredit | None:
     raw_order = _text(node, "order") or ""
     order = int(raw_order) if raw_order.isascii() and raw_order.isdecimal() and len(raw_order) < 6 else None
     return NfoActorCredit(
-        name=name, role=(_text(node, "role") or "")[:500] or None,
+        name=name,
+        role=(_text(node, "role") or "")[:500] or None,
         order=order if order is not None and order <= 10000 else None,
         thumb=safe_actor_thumb(_text(node, "thumb")),
     )

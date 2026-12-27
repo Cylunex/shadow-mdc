@@ -85,6 +85,7 @@ class Settings(BaseSettings):
             if raw and raw.strip():
                 return raw.strip()
         return value
+
     translation_backend: str = "google"
     translation_endpoint: str = "https://translate.google.com/translate_a/single"
     translation_api_key: str | None = None

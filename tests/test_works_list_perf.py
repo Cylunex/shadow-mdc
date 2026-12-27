@@ -88,9 +88,9 @@ def test_works_list_is_lean_and_cached(tmp_path: Path, monkeypatch: pytest.Monke
         again = client.get("/api/works").json()
         assert any(item["id"] == work_id for item in again)
 
-    assert works_list_key(
-        collection_id=None, collection_kind=None, collection=None, tags=()
-    ).startswith("works:list:")
+    assert works_list_key(collection_id=None, collection_kind=None, collection=None, tags=()).startswith(
+        "works:list:"
+    )
     assert TTL_WORKS >= 120
 
 

@@ -137,12 +137,14 @@ async def test_pan_client_token_and_offline_flow(tmp_path: Path) -> None:
                 json={
                     "state": True,
                     "code": 0,
-                    "data": [{
-                        "state": True,
-                        "code": 0,
-                        "info_hash": "ABC123",
-                        "url": "magnet:?xt=urn:btih:ABC123",
-                    }],
+                    "data": [
+                        {
+                            "state": True,
+                            "code": 0,
+                            "info_hash": "ABC123",
+                            "url": "magnet:?xt=urn:btih:ABC123",
+                        }
+                    ],
                 },
             )
         if path.endswith("/open/offline/get_task_list"):
@@ -211,9 +213,7 @@ async def test_pan_client_token_and_offline_flow(tmp_path: Path) -> None:
     assert creds.access_token == "access-1"
     client.bind_tokens(creds)
 
-    submitted = await client.enqueue_remote_urls(
-        ["magnet:?xt=urn:btih:ABC123"], directory_id="42"
-    )
+    submitted = await client.enqueue_remote_urls(["magnet:?xt=urn:btih:ABC123"], directory_id="42")
     assert submitted[0]["info_hash"] == "ABC123"
     listing = await client.get_task_list(page=1)
     assert listing["tasks"][0]["local_status"] == "done"
@@ -288,12 +288,8 @@ async def test_pan_client_honors_retry_after_and_caps_inflight() -> None:
         if path.endswith("/open/user/info"):
             if started == 0:
                 started = 1
-                return httpx.Response(
-                    429, headers={"Retry-After": "0"}, json={"message": "slow down"}
-                )
-            return httpx.Response(
-                200, json={"state": True, "code": 0, "data": {"user_id": "1"}}
-            )
+                return httpx.Response(429, headers={"Retry-After": "0"}, json={"message": "slow down"})
+            return httpx.Response(200, json={"state": True, "code": 0, "data": {"user_id": "1"}})
         return httpx.Response(404, json={"message": path})
 
     client = Pan115Client(client_id="100197303")
@@ -353,14 +349,16 @@ async def test_offline_exists_reconcile_wrong_dir_and_stale_clear() -> None:
                         "page": 1,
                         "page_count": 1,
                         "count": 1,
-                        "tasks": [{
-                            "info_hash": hash_a,
-                            "status": 1,
-                            "percentDone": 10,
-                            "file_id": "",
-                            "wp_path_id": "999",
-                            "name": "x",
-                        }],
+                        "tasks": [
+                            {
+                                "info_hash": hash_a,
+                                "status": 1,
+                                "percentDone": 10,
+                                "file_id": "",
+                                "wp_path_id": "999",
+                                "name": "x",
+                            }
+                        ],
                     },
                 },
             )
@@ -411,21 +409,21 @@ async def test_offline_exists_reconcile_wrong_dir_and_stale_clear() -> None:
                         "page": 1,
                         "page_count": 1,
                         "count": 1,
-                        "tasks": [{
-                            "info_hash": hash_b,
-                            "status": 2,
-                            "percentDone": 100,
-                            "file_id": "gone",
-                            "wp_path_id": "42",
-                            "name": "old",
-                        }],
+                        "tasks": [
+                            {
+                                "info_hash": hash_b,
+                                "status": 2,
+                                "percentDone": 100,
+                                "file_id": "gone",
+                                "wp_path_id": "42",
+                                "name": "old",
+                            }
+                        ],
                     },
                 },
             )
         if path.endswith("/open/folder/get_info"):
-            return httpx.Response(
-                200, json={"state": False, "code": 430004, "message": "not found"}
-            )
+            return httpx.Response(200, json={"state": False, "code": 430004, "message": "not found"})
         if path.endswith("/open/offline/del_task"):
             return httpx.Response(200, json={"state": True, "code": 0})
         return httpx.Response(404, json={"message": path})

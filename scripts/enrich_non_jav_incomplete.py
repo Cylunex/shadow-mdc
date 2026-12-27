@@ -23,7 +23,6 @@ import asyncio
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 import unicodedata
@@ -40,12 +39,17 @@ from pydantic import HttpUrl
 if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts._catalog_jobs import sync_nas
+from scripts.actor_avatars import theporndb_token_from_env
 from shadow_mdc.config import Settings
-from shadow_mdc.http_clients import ExternalAsyncClient  # noqa: E402
 from shadow_mdc.db.models import Work
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import Artwork, ProviderRecord
 from shadow_mdc.enums import ContentFamily, MediaCategory
+from shadow_mdc.http_clients import ExternalAsyncClient
 from shadow_mdc.media.artwork import ArtworkStore
 from shadow_mdc.reference_models import catalog_rules
 from shadow_mdc.services.javranking_client import BROWSER_UA
@@ -58,11 +62,6 @@ from shadow_mdc.services.translation import (
 
 ROOT = Path(__file__).resolve().parents[1]
 
-try:
-    from actor_avatars import theporndb_token_from_env
-except ImportError:  # pragma: no cover
-    sys.path.insert(0, str(ROOT / "scripts"))
-    from actor_avatars import theporndb_token_from_env
 
 _TPDB_SCENES = "https://api.theporndb.net/scenes"
 _COLLAPSE = re.compile(r"[^a-z0-9\u4e00-\u9fff]+")
@@ -223,7 +222,7 @@ def with_sqlite_retry[T](operation: Callable[[], T], *, attempts: int = 8, base_
             if not any(marker in message for marker in _SQLITE_LOCK_MARKERS):
                 raise
             last_exc = exc
-            time.sleep(base_delay * (1.6 ** attempt))
+            time.sleep(base_delay * (1.6**attempt))
     assert last_exc is not None
     raise last_exc
 
@@ -431,7 +430,8 @@ def build_search_queries(work: Work | _WorkSnapshot) -> list[str]:
     code = (work.primary_code or "").strip()
     # Skip Mongo-style seed ids.
     if (
-        len(code) >= 3 and code.upper() not in {"N/A", "NA", "NONE"}
+        len(code) >= 3
+        and code.upper() not in {"N/A", "NA", "NONE"}
         and not re.fullmatch(r"[0-9a-f]{16,}", code.casefold())
     ):
         queries.append(code)
@@ -471,7 +471,7 @@ def build_search_queries(work: Work | _WorkSnapshot) -> list[str]:
 def scene_to_record(row: dict[str, Any], *, family: ContentFamily, category: MediaCategory) -> ProviderRecord:
     external_id = str(row.get("id") or row.get("_id") or "")
     title = str(row.get("title") or "").strip()
-    plot = (row.get("description") or row.get("details") or "")
+    plot = row.get("description") or row.get("details") or ""
     plot_text = plot.strip() if isinstance(plot, str) else None
     actors = tuple(_performer_names(row))
     tags = tuple(_scene_tags(row))
@@ -520,9 +520,7 @@ class TpdbClient:
         self._token = token
         self._detail_cache: dict[str, dict[str, Any]] = {}
 
-    async def search(
-        self, query: str, *, per_page: int = 5, site: str | None = None
-    ) -> list[dict[str, Any]]:
+    async def search(self, query: str, *, per_page: int = 5, site: str | None = None) -> list[dict[str, Any]]:
         params: dict[str, str | int] = {"q": query, "per_page": per_page}
         if site:
             params["site"] = site
@@ -630,20 +628,6 @@ async def find_best_scene(
         if detailed is not None:
             return detailed, best_score
     return best, best_score
-
-
-def _maybe_sync_nas(*, data_dir: Path, dry_run: bool) -> int:
-    script = ROOT / "scripts" / "sync_catalog_to_nas.sh"
-    if not script.is_file():
-        print(f"sync script missing: {script}", file=sys.stderr)
-        return 2
-    env = os.environ.copy()
-    env["SOURCE_DATA_DIR"] = str(data_dir)
-    cmd = [str(script)]
-    if dry_run:
-        cmd.append("--dry-run")
-    print(f"==> post-enrich NAS sync: {' '.join(cmd)}")
-    return int(subprocess.run(cmd, cwd=str(ROOT), env=env, check=False).returncode)
 
 
 _PLACEHOLDER_TITLE_MARKERS = (
@@ -795,6 +779,7 @@ async def _run(arguments: argparse.Namespace) -> int:
     )
 
     try:
+
         def _load_targets() -> list[Work]:
             with database.session() as session:
                 return list_incomplete_non_jav(
@@ -900,9 +885,7 @@ async def _run(arguments: argparse.Namespace) -> int:
                             sources = dict(updated.field_sources or {})
                             sources["release_date"] = "theporndb"
                             updated.field_sources = sources
-                        if (
-                            updated.rating_value is None and record.rating is not None and record.rating > 0
-                        ):
+                        if updated.rating_value is None and record.rating is not None and record.rating > 0:
                             updated.rating_value = float(record.rating)
                             updated.rating_max = float(record.rating_max) if record.rating_max else 5.0
                             updated.rating_source = "theporndb"
@@ -942,7 +925,8 @@ async def _run(arguments: argparse.Namespace) -> int:
                     ).acquire(updated)
 
                     def _art_write(
-                        work_id: str = snapshot_id, local_paths: dict[str, str] = local_paths,
+                        work_id: str = snapshot_id,
+                        local_paths: dict[str, str] = local_paths,
                     ) -> Work | None:
                         with database.session() as session:
                             repo = Repository(session)
@@ -1016,7 +1000,7 @@ async def _run(arguments: argparse.Namespace) -> int:
         "yes",
     }
     if want_sync and not arguments.dry_run:
-        sync_rc = _maybe_sync_nas(data_dir=settings.data_dir, dry_run=False)
+        sync_rc = sync_nas(data_dir=settings.data_dir, dry_run=False)
     elif want_sync and arguments.dry_run:
         print("skipping --sync-nas because this was a dry-run")
     return sync_rc if sync_rc else (1 if stats.failed and stats.matched == 0 else 0)

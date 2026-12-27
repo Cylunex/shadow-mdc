@@ -48,8 +48,14 @@ class SeedOfflineStats:
     results: list[dict[str, object]] = field(default_factory=list)
 
     def record(
-        self, work_id: str, code: str | None, outcome: str, reason: str = "",
-        *, task_id: str | None = None, status_code: int | None = None,
+        self,
+        work_id: str,
+        code: str | None,
+        outcome: str,
+        reason: str = "",
+        *,
+        task_id: str | None = None,
+        status_code: int | None = None,
     ) -> None:
         row: dict[str, object] = {"work_id": work_id, "code": code, "outcome": outcome, "reason": reason}
         if task_id is not None:
@@ -375,7 +381,11 @@ async def _process_one(
         repo = Repository(session)
         try:
             result = await enqueue_work_offline(
-                repo, pan, work_id, magnet_id=best.id, directory_id=directory_id,
+                repo,
+                pan,
+                work_id,
+                magnet_id=best.id,
+                directory_id=directory_id,
                 retain_work_task=directory_id is None,
             )
         except OfflineEnqueueError as exc:
@@ -388,7 +398,10 @@ async def _process_one(
         if result.reused_running:
             stats.reused += 1
             stats.record(
-                work_id, primary_code, "reused", "matching offline task already running",
+                work_id,
+                primary_code,
+                "reused",
+                "matching offline task already running",
                 task_id=result.task.id,
             )
         elif result.reused_completed:

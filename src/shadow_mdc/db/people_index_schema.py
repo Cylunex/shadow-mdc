@@ -64,16 +64,19 @@ def init_people_index(connection: Connection) -> None:
     columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(mdc_people_cards)")}
     if "portrait_url" not in columns:
         connection.exec_driver_sql("ALTER TABLE mdc_people_cards ADD COLUMN portrait_url TEXT")
-        connection.exec_driver_sql(
-            "INSERT OR IGNORE INTO mdc_people_state VALUES ('portrait_backfill', '1')"
-        )
+        connection.exec_driver_sql("INSERT OR IGNORE INTO mdc_people_state VALUES ('portrait_backfill', '1')")
     for table, kind, column in (
-        ("actors", "actor", "id"), ("work_actors", "actor", "actor_id"),
-        ("works", "work", "id"), ("catalog_people", "card", "id"),
-        ("catalog_person_references", "card", "person_id"), ("catalog_person_credits", "card", "person_id"),
+        ("actors", "actor", "id"),
+        ("work_actors", "actor", "actor_id"),
+        ("works", "work", "id"),
+        ("catalog_people", "card", "id"),
+        ("catalog_person_references", "card", "person_id"),
+        ("catalog_person_credits", "card", "person_id"),
     ):
         for operation, references in (
-            ("INSERT", ("NEW",)), ("UPDATE", ("OLD", "NEW")), ("DELETE", ("OLD",)),
+            ("INSERT", ("NEW",)),
+            ("UPDATE", ("OLD", "NEW")),
+            ("DELETE", ("OLD",)),
         ):
             expressions = [f"{ref}.{column}" for ref in references]
             if table == "catalog_people":

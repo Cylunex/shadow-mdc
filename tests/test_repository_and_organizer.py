@@ -466,13 +466,15 @@ def test_sidecar_plan_copies_cached_artwork_next_to_media(
 
 
 def test_in_place_plan_switches_to_owned_sidecars_in_a_mixed_directory(
-    repository: Repository, tmp_path: Path,
+    repository: Repository,
+    tmp_path: Path,
 ) -> None:
     root = tmp_path / "flat"
     root.mkdir()
     library, asset = _asset(repository, root, name="[Feature].mp4")
     work = repository.upsert_provider_record(
-        ProviderRecord(provider="fixture", external_id="feature", title="Feature"), overwrite=False,
+        ProviderRecord(provider="fixture", external_id="feature", title="Feature"),
+        overwrite=False,
     )
     cached = tmp_path / "image.jpeg"
     cached.write_bytes(b"feature image")
@@ -484,14 +486,30 @@ def test_in_place_plan_switches_to_owned_sidecars_in_a_mixed_directory(
     for name in ("movie.nfo", "poster.jpg", "fanart.jpg"):
         (root / name).write_bytes(b"other movie")
     with pytest.raises(ValueError, match="plan changed"):
-        organizer.execute(asset=asset, work=work, library=library, identities=[], mode=mode,
-                          token=single.token, nfo_policy=NfoPolicy.REPLACE)
+        organizer.execute(
+            asset=asset,
+            work=work,
+            library=library,
+            identities=[],
+            mode=mode,
+            token=single.token,
+            nfo_policy=NfoPolicy.REPLACE,
+        )
     plan = organizer.plan(asset=asset, work=work, library=library, mode=mode)
     assert [Path(op.destination).name for op in plan.operations] == [
-        "[Feature]-fanart.jpg", "[Feature]-poster.jpg", "[Feature].nfo",
+        "[Feature]-fanart.jpg",
+        "[Feature]-poster.jpg",
+        "[Feature].nfo",
     ]
-    organizer.execute(asset=asset, work=work, library=library, identities=[], mode=mode,
-                      token=plan.token, nfo_policy=NfoPolicy.REPLACE)
+    organizer.execute(
+        asset=asset,
+        work=work,
+        library=library,
+        identities=[],
+        mode=mode,
+        token=plan.token,
+        nfo_policy=NfoPolicy.REPLACE,
+    )
     for name in ("movie.nfo", "poster.jpg", "fanart.jpg"):
         assert (root / name).read_bytes() == b"other movie"
     nfo = ElementTree.parse(root / "[Feature].nfo")
@@ -502,7 +520,8 @@ def test_in_place_plan_switches_to_owned_sidecars_in_a_mixed_directory(
 
 
 def test_mixed_directory_references_only_matching_existing_artwork(
-    repository: Repository, tmp_path: Path,
+    repository: Repository,
+    tmp_path: Path,
 ) -> None:
     root = tmp_path / "flat"
     root.mkdir()
@@ -512,12 +531,14 @@ def test_mixed_directory_references_only_matching_existing_artwork(
     (root / "[Film]-fanart.png").touch()
     (root / "poster.jpg").touch()
     work = repository.upsert_provider_record(
-        ProviderRecord(provider="fixture", external_id="film", title="Film"), overwrite=False,
+        ProviderRecord(provider="fixture", external_id="film", title="Film"),
+        overwrite=False,
     )
     organizer = Organizer(repository)
     plan = organizer.plan(asset=asset, work=work, library=library, mode=OutputMode.SIDECAR)
-    organizer.execute(asset=asset, work=work, library=library, identities=[], mode=OutputMode.SIDECAR,
-                      token=plan.token)
+    organizer.execute(
+        asset=asset, work=work, library=library, identities=[], mode=OutputMode.SIDECAR, token=plan.token
+    )
     nfo = ElementTree.parse(root / "[Film].nfo")
     assert nfo.findtext("thumb") == "[Film]-fanart.png"
     assert nfo.findtext("fanart/thumb") == "[Film]-fanart.png"
@@ -525,23 +546,29 @@ def test_mixed_directory_references_only_matching_existing_artwork(
 
 @pytest.mark.parametrize(("name", "other"), [("movie.mp4", "Other.strm"), ("Film.strm", "Film.mp4")])
 def test_in_place_plan_rejects_ambiguous_nfo_basename(
-    repository: Repository, tmp_path: Path, name: str, other: str,
+    repository: Repository,
+    tmp_path: Path,
+    name: str,
+    other: str,
 ) -> None:
     library, asset = _asset(repository, tmp_path, name=name)
     (tmp_path / other).touch()
     work = repository.upsert_provider_record(
-        ProviderRecord(provider="fixture", external_id="one", title="One"), overwrite=False,
+        ProviderRecord(provider="fixture", external_id="one", title="One"),
+        overwrite=False,
     )
     with pytest.raises(ValueError, match="ambiguous sidecar basename"):
         Organizer(repository).plan(asset=asset, work=work, library=library, mode=OutputMode.SIDECAR)
 
 
 def test_missing_media_cannot_claim_remaining_siblings(
-    repository: Repository, tmp_path: Path,
+    repository: Repository,
+    tmp_path: Path,
 ) -> None:
     library, asset = _asset(repository, tmp_path, name="Gone.mp4")
     work = repository.upsert_provider_record(
-        ProviderRecord(provider="fixture", external_id="gone", title="Gone"), overwrite=False,
+        ProviderRecord(provider="fixture", external_id="gone", title="Gone"),
+        overwrite=False,
     )
     organizer = Organizer(repository)
     plan = organizer.plan(asset=asset, work=work, library=library, mode=OutputMode.SIDECAR)
@@ -549,15 +576,23 @@ def test_missing_media_cannot_claim_remaining_siblings(
     nfo = tmp_path / "movie.nfo"
     nfo.write_bytes(b"Remaining movie")
     with pytest.raises(ValueError, match="media file unavailable"):
-        organizer.execute(asset=asset, work=work, library=library, identities=[], mode=OutputMode.SIDECAR,
-                          token=plan.token, nfo_policy=NfoPolicy.REPLACE)
+        organizer.execute(
+            asset=asset,
+            work=work,
+            library=library,
+            identities=[],
+            mode=OutputMode.SIDECAR,
+            token=plan.token,
+            nfo_policy=NfoPolicy.REPLACE,
+        )
     assert nfo.read_bytes() == b"Remaining movie"
 
 
 def test_single_movie_updates_the_sidecars_used_by_scan(repository: Repository, tmp_path: Path) -> None:
     library, asset = _asset(repository, tmp_path, name="Selected.strm")
     work = repository.upsert_provider_record(
-        ProviderRecord(provider="fixture", external_id="selected", title="Selected title"), overwrite=False,
+        ProviderRecord(provider="fixture", external_id="selected", title="Selected title"),
+        overwrite=False,
     )
     cached = tmp_path / "cached.png"
     cached.write_bytes(b"cache")
@@ -571,10 +606,19 @@ def test_single_movie_updates_the_sidecars_used_by_scan(repository: Repository, 
     organizer = Organizer(repository)
     plan = organizer.plan(asset=asset, work=work, library=library, mode=OutputMode.SIDECAR)
     assert [Path(op.destination).name for op in plan.operations] == [
-        "fanart.png", "Selected-poster.webp", "Selected.nfo",
+        "fanart.png",
+        "Selected-poster.webp",
+        "Selected.nfo",
     ]
-    organizer.execute(asset=asset, work=work, library=library, identities=[], mode=OutputMode.SIDECAR,
-                      token=plan.token, nfo_policy=NfoPolicy.REPLACE)
+    organizer.execute(
+        asset=asset,
+        work=work,
+        library=library,
+        identities=[],
+        mode=OutputMode.SIDECAR,
+        token=plan.token,
+        nfo_policy=NfoPolicy.REPLACE,
+    )
     assert shared_nfo.read_bytes() == b"keep"
     assert (tmp_path / "Selected-poster.webp").read_bytes() == b"specific"
     nfo = ElementTree.parse(specific_nfo)
@@ -660,8 +704,8 @@ def test_default_jav_layout_writes_four_media_server_files(
     assert "<height>2160</height>" in nfo
     assert "<framerate>23.976</framerate>" in nfo
     assert '<thumb aspect="poster">poster.jpg</thumb>' in nfo
-    assert '<thumb>fanart.jpg</thumb>' in nfo
-    assert 'https://images.example' not in nfo
+    assert "<thumb>fanart.jpg</thumb>" in nfo
+    assert "https://images.example" not in nfo
 
 
 def test_organize_plan_shortens_long_windows_paths_deterministically(
@@ -813,11 +857,15 @@ def test_subtitle_target_collision_blocks_before_any_media_move(
 @pytest.mark.parametrize("mode", [OutputMode.COPY, OutputMode.SIDECAR])
 @pytest.mark.parametrize("with_poster", [True, False])
 def test_organize_never_exports_samples_as_covers(
-    repository: Repository, tmp_path: Path, mode: OutputMode, with_poster: bool,
+    repository: Repository,
+    tmp_path: Path,
+    mode: OutputMode,
+    with_poster: bool,
 ) -> None:
     library, asset = _asset(repository, tmp_path, name="Film.mp4")
     work = repository.upsert_provider_record(
-        ProviderRecord(provider="fixture", external_id="film", title="Film"), overwrite=False,
+        ProviderRecord(provider="fixture", external_id="film", title="Film"),
+        overwrite=False,
     )
     sample = tmp_path / "frame.jpg"
     sample.write_bytes(b"sample")
@@ -831,8 +879,15 @@ def test_organize_never_exports_samples_as_covers(
     organizer = Organizer(repository)
     plan = organizer.plan(asset=asset, work=work, library=library, mode=mode, target_root=str(target))
     assert all(op.source != str(sample) for op in plan.operations)
-    organizer.execute(asset=asset, work=work, library=library, identities=[], mode=mode,
-                      target_root=str(target), token=plan.token)
+    organizer.execute(
+        asset=asset,
+        work=work,
+        library=library,
+        identities=[],
+        mode=mode,
+        target_root=str(target),
+        token=plan.token,
+    )
     nfo_path = Path(plan.operations[-1].destination)
     nfo = ElementTree.parse(nfo_path)
     for kind, field in (("poster", "thumb"), ("fanart", "fanart/thumb")):

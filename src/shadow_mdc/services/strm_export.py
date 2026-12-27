@@ -354,7 +354,10 @@ def excluded_video(path: str, rules: MediaPathFilter) -> bool:
 
 
 def plan_strm_entries(
-    code: str, videos: Sequence[RemoteVideo], *, folder_name: str | None = None,
+    code: str,
+    videos: Sequence[RemoteVideo],
+    *,
+    folder_name: str | None = None,
     path_filter: MediaPathFilter | None = None,
 ) -> list[StrmEntry]:
     """Group by explicit part markers and by the release name around each marker."""
@@ -364,16 +367,22 @@ def plan_strm_entries(
     unique = {v.file_id: v for v in videos if not excluded_video(v.relative_path or v.name, rules)}
     # The first published stream is also the playback, subtitle and receipt default.
     # Never drop a release solely for being small. Keep explicit parts in sequence.
-    items = sorted(unique.values(), key=lambda item: (
-        not (pattern and pattern.search(item.name)), -(item.size or 0), item.name.casefold(), item.file_id,
-    ))
+    items = sorted(
+        unique.values(),
+        key=lambda item: (
+            not (pattern and pattern.search(item.name)),
+            -(item.size or 0),
+            item.name.casefold(),
+            item.file_id,
+        ),
+    )
     groups: dict[str, list[tuple[RemoteVideo, int | None]]] = {}
     for item in items:
         name = Path(item.name).stem
         part = detect_part_number(item.name)
         marker = _PART_RE.search(name)
         if marker and part:
-            release = (name[:marker.start()] + name[marker.end():]).strip(" -_.").casefold()
+            release = (name[: marker.start()] + name[marker.end() :]).strip(" -_.").casefold()
         elif part:
             release = name[:-1].rstrip(" -_.").casefold()
         else:
@@ -396,9 +405,15 @@ def plan_strm_entries(
                 label = _PART_RE.sub("", Path(item.name).stem).strip(" ._-")
                 part_label = f" 第{part}段" if part is not None else ""
                 name = f"{stem} - {safe_stem(label)[:48]}{part_label} [{key}].strm"
-            result.append(StrmEntry(
-                name, item.file_id, item.pick_code, item.relative_path or item.name, item.sign,
-            ))
+            result.append(
+                StrmEntry(
+                    name,
+                    item.file_id,
+                    item.pick_code,
+                    item.relative_path or item.name,
+                    item.sign,
+                )
+            )
     return result
 
 
@@ -482,8 +497,11 @@ def _sidecar(directory: Path) -> dict[str, object]:
 
 def _basename(name: object) -> bool:
     return (
-        isinstance(name, str) and bool(name) and name not in {".", "..", SIDECAR_NAME}
-        and "/" not in name and "\\" not in name
+        isinstance(name, str)
+        and bool(name)
+        and name not in {".", "..", SIDECAR_NAME}
+        and "/" not in name
+        and "\\" not in name
     )
 
 
@@ -506,14 +524,18 @@ def _digests(payload: dict[str, object], key: str) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
     return {
-        name: value for name, value in raw.items()
+        name: value
+        for name, value in raw.items()
         if _basename(name) and isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
     }
 
 
 def _owned(directory: Path, payload: dict[str, object]) -> dict[str, str]:
-    return {name: value for name, value in _digests(payload, "managed").items()
-            if _digest_file(directory / name) == value}
+    return {
+        name: value
+        for name, value in _digests(payload, "managed").items()
+        if _digest_file(directory / name) == value
+    }
 
 
 def _legacy_stream_digest(settings: PanSettings, entry: StrmEntry) -> str | None:
@@ -564,11 +586,15 @@ def read_sidecar_scope(directory: Path) -> str | None:
 
 
 def read_sidecar(
-    directory: Path, *, work_id: str | None = None, source_scope: str | None = None,
+    directory: Path,
+    *,
+    work_id: str | None = None,
+    source_scope: str | None = None,
 ) -> list[StrmEntry]:
     payload = _sidecar(directory)
-    if ((work_id is not None and payload.get("work_id") != work_id)
-            or (source_scope is not None and payload.get("source_scope") != source_scope)):
+    if (work_id is not None and payload.get("work_id") != work_id) or (
+        source_scope is not None and payload.get("source_scope") != source_scope
+    ):
         return []
     raw = payload.get("entries")
     entries: list[StrmEntry] = []
@@ -588,8 +614,13 @@ def read_sidecar(
 
 
 def write_sidecar(
-    directory: Path, code: str, entries: Sequence[StrmEntry], *, work_id: str | None,
-    managed: dict[str, str] | None = None, nfo_fields: dict[str, str] | None = None,
+    directory: Path,
+    code: str,
+    entries: Sequence[StrmEntry],
+    *,
+    work_id: str | None,
+    managed: dict[str, str] | None = None,
+    nfo_fields: dict[str, str] | None = None,
     source_scope: str | None = None,
 ) -> bool:
     """Write the sidecar; returns False (and leaves the file alone) when unchanged."""
@@ -638,8 +669,12 @@ def _select_output(directory: Path, name: str, allowed: dict[str, str], identity
 
 
 def _write_details(
-    directory: Path, payload: dict[str, object], owned: dict[str, str],
-    work: Work, identities: list[ExternalIdentity], result: ExportResult,
+    directory: Path,
+    payload: dict[str, object],
+    owned: dict[str, str],
+    work: Work,
+    identities: list[ExternalIdentity],
+    result: ExportResult,
     series_names: tuple[str, ...] | None = None,
 ) -> dict[str, str]:
     local_artwork: dict[str, str] = {}
@@ -746,8 +781,9 @@ def export_work(
         previous = read_sidecar(directory)
         owned = _owned(directory, payload)
         pending = _digests(payload, "pending")
-        owned.update({name: digest for name, digest in pending.items()
-                      if _digest_file(directory / name) == digest})
+        owned.update(
+            {name: digest for name, digest in pending.items() if _digest_file(directory / name) == digest}
+        )
         # An old manifest can be adopted only when the published locator is reproducible.
         if payload.get("version") == 1:
             for entry in previous:
@@ -759,15 +795,24 @@ def export_work(
         nfo_fields = _digests(payload, "nfo_fields")
         if work is not None:
             nfo_fields = _write_details(
-                directory, payload, owned, work, identities or [], result, series_names,
+                directory,
+                payload,
+                owned,
+                work,
+                identities or [],
+                result,
+                series_names,
             )
         published: list[StrmEntry] = []
         previous_names = {entry.file_id: entry.name for entry in previous}
         for entry, locator in locators:
             if not complete and entry.file_id in previous_names:
                 entry = replace(entry, name=previous_names[entry.file_id])
-            writable = {name: digest for name, digest in owned.items()
-                        if old_ids.get(name, entry.file_id) == entry.file_id}
+            writable = {
+                name: digest
+                for name, digest in owned.items()
+                if old_ids.get(name, entry.file_id) == entry.file_id
+            }
             target = _select_output(directory, entry.name, writable, entry.file_id)
             digest = hashlib.sha256(strm_payload(locator)).hexdigest()
             current = _digest_file(target)
@@ -790,8 +835,15 @@ def export_work(
                 target.unlink()
                 result.changed_paths.append(target)
                 owned.pop(name, None)
-        write_sidecar(directory, code, published, work_id=work.id if work is not None else None,
-                      managed=owned, nfo_fields=nfo_fields, source_scope=source_scope or previous_scope)
+        write_sidecar(
+            directory,
+            code,
+            published,
+            work_id=work.id if work is not None else None,
+            managed=owned,
+            nfo_fields=nfo_fields,
+            source_scope=source_scope or previous_scope,
+        )
         return result
 
 
@@ -803,7 +855,10 @@ def iter_export_dirs(root: Path) -> Iterable[Path]:
 
 
 def rewrite_strm_tree(
-    root: Path, settings: PanSettings, *, previous_settings: PanSettings | None = None,
+    root: Path,
+    settings: PanSettings,
+    *,
+    previous_settings: PanSettings | None = None,
 ) -> RewriteResult:
     """Rewrite ``.strm`` bodies in place after token / public URL / mode changes.
 
@@ -826,8 +881,11 @@ def rewrite_strm_tree(
                 result.scanned += 1
                 strm = directory / entry.name
                 current = _digest_file(strm)
-                legacy = (_legacy_stream_digest(previous_settings or settings, entry)
-                          if payload.get("version") == 1 else None)
+                legacy = (
+                    _legacy_stream_digest(previous_settings or settings, entry)
+                    if payload.get("version") == 1
+                    else None
+                )
                 expected = (managed.get(entry.name), pending.get(entry.name), legacy)
                 if current is None or current not in expected:
                     result.skipped += 1
@@ -918,7 +976,11 @@ def _prune_empty_parents(start: Path, root: Path) -> None:
 
 
 def migrate_strm_tree(
-    old_root: Path, new_root: Path, settings: PanSettings, *, previous_settings: PanSettings | None = None,
+    old_root: Path,
+    new_root: Path,
+    settings: PanSettings,
+    *,
+    previous_settings: PanSettings | None = None,
 ) -> MigrateResult:
     """Move every managed export folder (has a sidecar) from ``old_root`` to ``new_root``.
 
@@ -979,7 +1041,8 @@ def _is_within(child: Path, parent: Path) -> bool:
 async def reconcile_deleted(
     root: Path,
     exists: Callable[[str], Awaitable[bool | None]],
-    *, source_scope: str | None = None,
+    *,
+    source_scope: str | None = None,
     source_is_current: Callable[[], bool] | None = None,
 ) -> ReconcileResult:
     """Plan cleanup for fully missing sources, then apply it only for a normal batch."""
@@ -1112,14 +1175,20 @@ def rematerialize_layout(
                 series_names = series_for(work) if series_for is not None else None
                 fields = _write_details(directory, payload, owned, work, identities, updates, series_names)
                 if updates.changed:
-                    write_sidecar(directory, code, entries, work_id=work.id, managed=owned, nfo_fields=fields,
-                                  source_scope=read_sidecar_scope(directory))
+                    write_sidecar(
+                        directory,
+                        code,
+                        entries,
+                        work_id=work.id,
+                        managed=owned,
+                        nfo_fields=fields,
+                        source_scope=read_sidecar_scope(directory),
+                    )
                     if same:
                         result.modified.append(directory)
                 result.nfo_written += sum(path.name == "movie.nfo" for path in updates.changed_paths)
                 result.artwork_written += sum(path.name != "movie.nfo" for path in updates.changed_paths)
     return result
-
 
 
 def find_export_dirs_for_code(root: Path, code: str) -> list[Path]:
@@ -1141,9 +1210,7 @@ def find_export_dirs_for_code(root: Path, code: str) -> list[Path]:
         except (OSError, UnicodeError, ValueError):
             sidecar_code = ""
         candidate = sidecar_code or directory.name
-        if is_format_equivalent(candidate, target) or (
-            normalize_code(candidate) == normalize_code(target)
-        ):
+        if is_format_equivalent(candidate, target) or (normalize_code(candidate) == normalize_code(target)):
             found.append(directory)
     return found
 
@@ -1197,7 +1264,12 @@ def is_generated_export_name(filename: str, code: str) -> bool:
     return match is not None and safe_stem(match.group("stem")) == stem
 
 
-def cleanup_generated_export_files(directory: Path, code: str) -> list[Path]:
+def cleanup_generated_export_files(
+    directory: Path,
+    code: str,
+    *,
+    before_delete: Callable[[Path, list[Path]], bool] | None = None,
+) -> list[Path]:
     """Remove files proven to be unchanged outputs of this export."""
     deleted: list[Path] = []
     with _EXPORT_LOCK:
@@ -1205,6 +1277,13 @@ def cleanup_generated_export_files(directory: Path, code: str) -> list[Path]:
         if payload.get("version") != 2 or payload.get("code") != code or payload.get("pending"):
             return deleted
         managed = _digests(payload, "managed")
+        if before_delete is not None:
+            # Checkpoint the intended paths under the export lock before unlinking.
+            # Custom files and the final directory are rechecked before notification.
+            paths = [directory / name for name in managed if (directory / name).is_file()]
+            sidecar = directory / SIDECAR_NAME
+            if not before_delete(sidecar, [*paths, sidecar, directory]):
+                return deleted
         for name, digest in managed.items():
             target = directory / name
             if _digest_file(target) == digest:
@@ -1219,7 +1298,12 @@ def cleanup_generated_export_files(directory: Path, code: str) -> list[Path]:
     return deleted
 
 
-def remove_export_dirs_for_code(root: Path, code: str) -> list[Path]:
+def remove_export_dirs_for_code(
+    root: Path,
+    code: str,
+    *,
+    before_delete: Callable[[Path, list[Path]], bool] | None = None,
+) -> list[Path]:
     """Remove generated sidecars for ``code``; drop empty export dirs under root.
 
     Narrow cleanup (generated names only) so user custom files in the old folder
@@ -1231,7 +1315,11 @@ def remove_export_dirs_for_code(root: Path, code: str) -> list[Path]:
     for directory in find_export_dirs_for_code(root, code):
         if not _is_within(directory, root):
             continue
-        deleted = cleanup_generated_export_files(directory, str(_sidecar(directory).get("code", "")))
+        deleted = cleanup_generated_export_files(
+            directory,
+            str(_sidecar(directory).get("code", "")),
+            before_delete=before_delete,
+        )
         touched.extend(deleted)
         # Remove the folder only when nothing user-owned remains.
         try:
@@ -1245,8 +1333,10 @@ def remove_export_dirs_for_code(root: Path, code: str) -> list[Path]:
             with contextlib.suppress(OSError):
                 parent = directory.parent
                 if (
-                    parent != root and _is_within(parent, root)
-                    and parent.is_dir() and not any(parent.iterdir())
+                    parent != root
+                    and _is_within(parent, root)
+                    and parent.is_dir()
+                    and not any(parent.iterdir())
                 ):
                     parent.rmdir()
     return touched

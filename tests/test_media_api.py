@@ -31,7 +31,8 @@ from shadow_mdc.services.playback import PlayResolveResult, PlaySource
 
 
 def test_mobile_detail_and_search_return_the_same_year_and_rating(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'card.db'}")
@@ -40,8 +41,16 @@ def test_mobile_detail_and_search_return_the_same_year_and_rating(
         runtime.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_MOBILE_TOKEN"))
         client.headers["Authorization"] = "Bearer REPLACE_MOBILE_TOKEN"
         with runtime.database.session() as session:
-            session.add(Work(id="a", title="First", plot="Synopsis", release_date=date(2020, 1, 1),
-                             rating_value=4.5, rating_max=5))
+            session.add(
+                Work(
+                    id="a",
+                    title="First",
+                    plot="Synopsis",
+                    release_date=date(2020, 1, 1),
+                    rating_value=4.5,
+                    rating_max=5,
+                )
+            )
             session.add(Work(id="b", title="Second", release_date=date(2021, 1, 1)))
             session.flush()
             session.add(WorkTaxonomy(work_id="a", release_year=2022))
@@ -69,14 +78,19 @@ def test_mobile_detail_and_search_return_the_same_year_and_rating(
 
 
 def test_automatic_emby_resolve_keeps_concurrent_manual_binding(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'binding.db'}")
     searching, release_search = Event(), Event()
 
     async def get(
-        url: str, *, headers: dict[str, str], params: dict[str, str], timeout: int,
+        url: str,
+        *,
+        headers: dict[str, str],
+        params: dict[str, str],
+        timeout: int,
     ) -> httpx.Response:
         payload: dict[str, object]
         if url.endswith("System/Info/Public"):
@@ -94,9 +108,14 @@ def test_automatic_emby_resolve_keeps_concurrent_manual_binding(
 
     with TestClient(app) as client, ThreadPoolExecutor() as executor:
         runtime = app.state.runtime
-        runtime.media_server_store.save(MediaServerSettings(
-            enabled=True, base_url="https://example.com", api_key="fixture", media_client_token="fixture",
-        ))
+        runtime.media_server_store.save(
+            MediaServerSettings(
+                enabled=True,
+                base_url="https://example.com",
+                api_key="fixture",
+                media_client_token="fixture",
+            )
+        )
         monkeypatch.setattr(runtime.http, "get", get)
         with runtime.database.session() as session:
             session.add(Work(id="work", title="Fixture", primary_code="ABC-123"))
@@ -127,26 +146,47 @@ def test_mobile_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         assert request.url.path.endswith("Items"), "Emby exact lookup uses /Items?Ids=..."
         if request.url.params.get("Ids"):
             item_id = request.url.params["Ids"]
-            rows = [] if item_id == "missing" else [{
-                "Id": "item-a" if item_id == "wrong-id" else item_id,
-                "Type": "Folder" if item_id == "folder" else "Movie",
-            }]
+            rows = (
+                []
+                if item_id == "missing"
+                else [
+                    {
+                        "Id": "item-a" if item_id == "wrong-id" else item_id,
+                        "Type": "Folder" if item_id == "folder" else "Movie",
+                    }
+                ]
+            )
             assert "SearchTerm" not in request.url.params
             return httpx.Response(200, json={"Items": rows, "TotalRecordCount": len(rows)})
         searches.append(str(request.url))
-        return httpx.Response(200, json={"Items": [
-            {"Id": "item-a", "Name": "ABC-123", "Type": "Movie"},
-            {"Id": "wrong", "Name": "ABC-1234", "Type": "Movie"},
-        ], "TotalRecordCount": 2})
+        return httpx.Response(
+            200,
+            json={
+                "Items": [
+                    {"Id": "item-a", "Name": "ABC-123", "Type": "Movie"},
+                    {"Id": "wrong", "Name": "ABC-1234", "Type": "Movie"},
+                ],
+                "TotalRecordCount": 2,
+            },
+        )
 
     with TestClient(app) as client:
         runtime = app.state.runtime
-        runtime.media_server_store.save(MediaServerSettings(
-            enabled=True, base_url="https://example.com", api_key="REPLACE_SERVER_TOKEN",
-            media_client_token="REPLACE_MOBILE_TOKEN",
-        ))
+        runtime.media_server_store.save(
+            MediaServerSettings(
+                enabled=True,
+                base_url="https://example.com",
+                api_key="REPLACE_SERVER_TOKEN",
+                media_client_token="REPLACE_MOBILE_TOKEN",
+            )
+        )
+
         async def get(
-            url: str, *, headers: dict[str, str], params: dict[str, str] | None, timeout: int,
+            url: str,
+            *,
+            headers: dict[str, str],
+            params: dict[str, str] | None,
+            timeout: int,
         ) -> httpx.Response:
             request = httpx.Request("GET", url, headers=headers, params=params)
             response = emby(request)
@@ -155,22 +195,38 @@ def test_mobile_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 
         monkeypatch.setattr(runtime.http, "get", get)
         with runtime.database.session() as session:
-            session.add_all([Work(id="a", title="First", primary_code="ABC-123", actors=["An Actor"]),
-                             Work(id="b", title="Second", primary_code="ABC-124"),
-                             Work(id="c", title="No code")])
+            session.add_all(
+                [
+                    Work(id="a", title="First", primary_code="ABC-123", actors=["An Actor"]),
+                    Work(id="b", title="Second", primary_code="ABC-124"),
+                    Work(id="c", title="No code"),
+                ]
+            )
         assert client.get("/api/media/v1/works").status_code == 401
         client.headers["Authorization"] = "Bearer REPLACE_MOBILE_TOKEN"
         first = client.get("/api/media/v1/works", params={"limit": 1}).json()
-        second = client.get("/api/media/v1/works", params={
-            "limit": 1, "cursor": first["next_cursor"],
-        }).json()
+        second = client.get(
+            "/api/media/v1/works",
+            params={
+                "limit": 1,
+                "cursor": first["next_cursor"],
+            },
+        ).json()
         assert first["items"][0]["id"] != second["items"][0]["id"]
-        assert client.get("/api/media/v1/works", params={
-            "q": "changed", "cursor": first["next_cursor"],
-        }).status_code == 400
+        assert (
+            client.get(
+                "/api/media/v1/works",
+                params={
+                    "q": "changed",
+                    "cursor": first["next_cursor"],
+                },
+            ).status_code
+            == 400
+        )
         assert client.get("/api/media/v1/works", params={"q": "Actor"}).json()["items"][0]["id"] == "a"
         assert client.post("/api/media/v1/works/a/resolve").json() == {
-            "server_id": "server-a", "item_id": "item-a",
+            "server_id": "server-a",
+            "item_id": "item-a",
         }
         assert len(searches) == 1
         assert client.post("/api/media/v1/works/a/resolve").status_code == 200
@@ -188,7 +244,8 @@ def test_mobile_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_mobile_work_filters_and_authenticated_sidecar(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'mobile.db'}")
@@ -198,25 +255,33 @@ def test_mobile_work_filters_and_authenticated_sidecar(
     (root / "Movie.zh.srt").write_text("1\n00:00:00,000 --> 00:00:02,000\nHello\n")
     (root / "Movie.en.srt").symlink_to(tmp_path / "private")
     (tmp_path / "private").write_text("private")
-    source = PlaySource(kind="direct_video", label="Online", url="https://example.com/movie.mp4",
-                        playable_in_app=True)
+    source = PlaySource(
+        kind="direct_video", label="Online", url="https://example.com/movie.mp4", playable_in_app=True
+    )
     resolver = AsyncMock(return_value=PlayResolveResult(work_id="a", sources=[source]))
     monkeypatch.setattr("shadow_mdc.media_api.resolve_play", resolver)
     with TestClient(app) as client:
         runtime = app.state.runtime
         runtime.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_MOBILE_TOKEN"))
         with runtime.database.session() as session:
-            session.add_all([Work(id="a", title="Movie"), Work(id="b", title="Other"),
-                             Library(id="lib", name="Library", root_path=str(root)),
-                             Collection(id="label", name="Label", normalized_name="label", kind="label")])
+            session.add_all(
+                [
+                    Work(id="a", title="Movie"),
+                    Work(id="b", title="Other"),
+                    Library(id="lib", name="Library", root_path=str(root)),
+                    Collection(id="label", name="Label", normalized_name="label", kind="label"),
+                ]
+            )
             session.flush()
             session.add(WorkCollection(work_id="a", collection_id="label"))
-            session.add(MediaAsset(library_id="lib", work_id="a", path=str(root / "Movie.mkv"),
-                                   size=0, hints={}))
+            session.add(
+                MediaAsset(library_id="lib", work_id="a", path=str(root / "Movie.mkv"), size=0, hints={})
+            )
         headers = {"Authorization": "Bearer REPLACE_MOBILE_TOKEN"}
         prefix = "/api/media/v1/works"
         assert client.get("/api/media/v1/catalog/works/a/filters", headers=headers).json() == [
-            {"dimension": "label", "id": "label", "name": "Label"}]
+            {"dimension": "label", "id": "label", "name": "Label"}
+        ]
         plan = client.post(f"{prefix}/a/plan?online=true", headers=headers).json()
         assert resolver.call_args.kwargs["version_id"] is None
         assert client.post(f"{prefix}/a/plan?version_id=first-cut", headers=headers).status_code == 200
@@ -241,7 +306,8 @@ def test_mobile_work_filters_and_authenticated_sidecar(
 
 
 def test_public_search_matches_the_catalog_on_all_clients(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'search.db'}")
@@ -262,29 +328,64 @@ def test_public_search_matches_the_catalog_on_all_clients(
         runtime.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_MOBILE_TOKEN"))
         client.headers["Authorization"] = "Bearer REPLACE_MOBILE_TOKEN"
         with runtime.database.session() as session:
-            session.add_all([
-                Work(id="film", title="Display title", original_title='原版片名 "a_b%"',
-                     primary_code="ABC-0123", actors=["旧署名", "客串_甲%"]),
-                Work(id="second", title="Different", actors=["客串乙"]),
-                Actor(id="actor", name="旧署名", normalized_name="旧署名"),
-                Collection(id="company", name="Studio", normalized_name="studio", kind="studio",
-                           aliases=["制作旧称"]),
-                CatalogSeries(id="series", name="Series", normalized_name="series", aliases=["早期系列名"]),
-            ])
+            session.add_all(
+                [
+                    Work(
+                        id="film",
+                        title="Display title",
+                        original_title='原版片名 "a_b%"',
+                        primary_code="ABC-0123",
+                        actors=["旧署名", "客串_甲%"],
+                    ),
+                    Work(id="second", title="Different", actors=["客串乙"]),
+                    Actor(id="actor", name="旧署名", normalized_name="旧署名"),
+                    Collection(
+                        id="company",
+                        name="Studio",
+                        normalized_name="studio",
+                        kind="studio",
+                        aliases=["制作旧称"],
+                    ),
+                    CatalogSeries(
+                        id="series", name="Series", normalized_name="series", aliases=["早期系列名"]
+                    ),
+                ]
+            )
             session.flush()
-            session.add_all([
-                WorkActor(work_id="film", actor_id="actor"),
-                WorkCollection(work_id="film", collection_id="company"),
-                CatalogWorkSeries(work_id="film", series_id="series"),
-            ])
+            session.add_all(
+                [
+                    WorkActor(work_id="film", actor_id="actor"),
+                    WorkCollection(work_id="film", collection_id="company"),
+                    CatalogWorkSeries(work_id="film", series_id="series"),
+                ]
+            )
 
-        changed = client.put("/api/catalog/people/actor", json={
-            "name": "新艺名", "aliases": ["\uff21\uff2b\uff29"],  # Fullwidth AKI.
-            "notes": "私有标记", "match_names": ["目录提示"], "revision": 1,
-        })
+        changed = client.put(
+            "/api/catalog/people/actor",
+            json={
+                "name": "新艺名",
+                "aliases": ["\uff21\uff2b\uff29"],  # Fullwidth AKI.
+                "notes": "私有标记",
+                "match_names": ["目录提示"],
+                "revision": 1,
+            },
+        )
         assert changed.status_code == 200, changed.text
-        for query in ("display", "原版片", '"a_b%"', "新艺名", "旧署名", "aki", "客串_", "甲%", "制作旧称",
-                      "早期系列", "abc0123", "ABC 0123", "\uff21\uff22\uff23\uff3f\uff10\uff11\uff12\uff13"):
+        for query in (
+            "display",
+            "原版片",
+            '"a_b%"',
+            "新艺名",
+            "旧署名",
+            "aki",
+            "客串_",
+            "甲%",
+            "制作旧称",
+            "早期系列",
+            "abc0123",
+            "ABC 0123",
+            "\uff21\uff22\uff23\uff3f\uff10\uff11\uff12\uff13",
+        ):
             expect(client, query, ["film"])
         for query in ("目录提示", "私有标记", "客串%", "abc123", "abc0124", "aZb%"):
             expect(client, query, [])
@@ -297,9 +398,14 @@ def test_public_search_matches_the_catalog_on_all_clients(
         by_code = client.post("/api/catalog/facets", json={"q": "abc0123"}).json()
         assert by_code["organizations"] == facets["organizations"]
 
-        detach = client.put("/api/catalog/people/actor/works", json={
-            "work_id": "film", "included": False, "revision": changed.json()["revision"],
-        })
+        detach = client.put(
+            "/api/catalog/people/actor/works",
+            json={
+                "work_id": "film",
+                "included": False,
+                "revision": changed.json()["revision"],
+            },
+        )
         assert detach.status_code == 200, detach.text
         for query in ("新艺名", "旧署名", "aki"):
             expect(client, query, [])
@@ -312,9 +418,13 @@ def test_public_search_matches_the_catalog_on_all_clients(
     with TestClient(app) as client:
         client.headers["Authorization"] = "Bearer REPLACE_MOBILE_TOKEN"
         expect(client, "旧署名", [])
-        attach = client.put("/api/catalog/people/actor/works", json={
-            "work_id": "second", "revision": detach.json()["revision"],
-        })
+        attach = client.put(
+            "/api/catalog/people/actor/works",
+            json={
+                "work_id": "second",
+                "revision": detach.json()["revision"],
+            },
+        )
         assert attach.status_code == 200, attach.text
         expect(client, "新艺名", ["second"])
         expect(client, "旧署名", ["second"])

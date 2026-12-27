@@ -168,7 +168,8 @@ def test_cli_batch_executes_over_http_and_resumes_without_duplicate_calls(
 
 
 def test_batch_records_validation_rejection_and_stops_on_gateway_timeout(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     class Responses(Server):
         def do_POST(self) -> None:
@@ -183,11 +184,22 @@ def test_batch_records_validation_rejection_and_stops_on_gateway_timeout(
         path = config(tmp_path, f"http://127.0.0.1:{server.server_port}")
         manifest = tmp_path / "batch.json"
         receipt = tmp_path / "batch.jsonl"
-        manifest.write_text(json.dumps({
-            "calls": [{"arguments": {"code": code}} for code in ("invalid", "A-001", "B-002")],
-        }))
+        manifest.write_text(
+            json.dumps(
+                {
+                    "calls": [{"arguments": {"code": code}} for code in ("invalid", "A-001", "B-002")],
+                }
+            )
+        )
         args = [
-            "--config", str(path), "batch", str(manifest), "--receipt", str(receipt), "--pace-seconds", "0",
+            "--config",
+            str(path),
+            "batch",
+            str(manifest),
+            "--receipt",
+            str(receipt),
+            "--pace-seconds",
+            "0",
         ]
         assert main(args) == 1
         assert json.loads(capsys.readouterr().out)["counts"] == {"failed": 1, "unknown": 1, "pending": 1}

@@ -3,7 +3,11 @@ import { api } from "../api";
 
 type Props = {
   busy: string | null;
-  run: (key: string, action: () => Promise<void>, refresh?: "none" | "works" | "actors" | "inbox" | "tasks" | "core" | "all") => Promise<void>;
+  run: (
+    key: string,
+    action: () => Promise<void>,
+    refresh?: "none" | "works" | "actors" | "inbox" | "tasks" | "core" | "all",
+  ) => Promise<void>;
   report: (message: string) => void;
 };
 
@@ -12,14 +16,17 @@ export function FieldPrioritySettings({ busy, run, report }: Props) {
   const [draft, setDraft] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    void api.fieldPriority().then((payload) => {
-      setPriorities(payload.priorities);
-      const next: Record<string, string> = {};
-      for (const [field, sources] of Object.entries(payload.priorities)) {
-        next[field] = sources.join(", ");
-      }
-      setDraft(next);
-    }).catch((error) => report(error instanceof Error ? error.message : String(error)));
+    void api
+      .fieldPriority()
+      .then((payload) => {
+        setPriorities(payload.priorities);
+        const next: Record<string, string> = {};
+        for (const [field, sources] of Object.entries(payload.priorities)) {
+          next[field] = sources.join(", ");
+        }
+        setDraft(next);
+      })
+      .catch((error) => report(error instanceof Error ? error.message : String(error)));
   }, [report]);
 
   return (
@@ -39,18 +46,22 @@ export function FieldPrioritySettings({ busy, run, report }: Props) {
         type="button"
         disabled={busy === "field-priority"}
         onClick={() => {
-          void run("field-priority", async () => {
-            const next: Record<string, string[]> = {};
-            for (const [field, value] of Object.entries(draft)) {
-              next[field] = value
-                .split(",")
-                .map((item) => item.trim())
-                .filter(Boolean);
-            }
-            const saved = await api.saveFieldPriority(next);
-            setPriorities(saved.priorities);
-            report("字段优先级已保存");
-          }, "none");
+          void run(
+            "field-priority",
+            async () => {
+              const next: Record<string, string[]> = {};
+              for (const [field, value] of Object.entries(draft)) {
+                next[field] = value
+                  .split(",")
+                  .map((item) => item.trim())
+                  .filter(Boolean);
+              }
+              const saved = await api.saveFieldPriority(next);
+              setPriorities(saved.priorities);
+              report("字段优先级已保存");
+            },
+            "none",
+          );
         }}
       >
         保存优先级

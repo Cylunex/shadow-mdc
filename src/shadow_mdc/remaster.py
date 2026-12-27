@@ -84,9 +84,7 @@ def parse_remaster_identity(value: str) -> RemasterIdentity | None:
         # Drop zero-padding for the human base id (00156 → 156).
         if number.isdigit():
             number = str(int(number))
-        fold_hd = has_separator or not (
-            _looks_like_content_id(compacted) or _wide_numeric(compacted)
-        )
+        fold_hd = has_separator or not (_looks_like_content_id(compacted) or _wide_numeric(compacted))
         return _from_parts(
             series=match.group("series"),
             number=number,
@@ -99,9 +97,7 @@ def parse_remaster_identity(value: str) -> RemasterIdentity | None:
 
     match = _FUSED_REMASTER.fullmatch(compacted)
     if match is not None:
-        fold_hd = has_separator or not (
-            _looks_like_content_id(compacted) or _wide_numeric(compacted)
-        )
+        fold_hd = has_separator or not (_looks_like_content_id(compacted) or _wide_numeric(compacted))
         return _from_parts(
             series=match.group("series"),
             number=match.group("number"),

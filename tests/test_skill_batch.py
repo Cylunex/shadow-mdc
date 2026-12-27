@@ -147,11 +147,19 @@ def test_remote_connection_error_keeps_receipt_unknown_and_blocks_later_items(tm
     assert calls == ["A-001"]
 
 
-@pytest.mark.parametrize("ambiguous", [
-    None, [], {}, {"ok": "yes"}, {"ok": True, "capability": "other", "result": {}},
-    {"ok": False, "error": {"code": "http_error", "status": 503}},
-    {"ok": False, "status": 408}, {"ok": True, "status": 200},
-])
+@pytest.mark.parametrize(
+    "ambiguous",
+    [
+        None,
+        [],
+        {},
+        {"ok": "yes"},
+        {"ok": True, "capability": "other", "result": {}},
+        {"ok": False, "error": {"code": "http_error", "status": 503}},
+        {"ok": False, "status": 408},
+        {"ok": True, "status": 200},
+    ],
+)
 def test_uncertain_responses_never_advance_or_replay_batch(tmp_path: Path, ambiguous: JsonValue) -> None:
     manifest = tmp_path / "batch.json"
     receipt = tmp_path / "receipt.jsonl"
@@ -168,13 +176,20 @@ def test_uncertain_responses_never_advance_or_replay_batch(tmp_path: Path, ambig
     assert attempts == ["A-001"]
 
 
-@pytest.mark.parametrize(("operation", "lookup", "field", "value"), [
-    ("works.want", "works.detail", "want_list", False),
-    ("works.tags", "works.detail", "tags", ["test"]),
-    ("classifications.fill", "classifications.work", "languages", ["languages:ja"]),
-])
+@pytest.mark.parametrize(
+    ("operation", "lookup", "field", "value"),
+    [
+        ("works.want", "works.detail", "want_list", False),
+        ("works.tags", "works.detail", "tags", ["test"]),
+        ("classifications.fill", "classifications.work", "languages", ["languages:ja"]),
+    ],
+)
 def test_batch_check_reads_work_evidence_only(
-    tmp_path: Path, operation: str, lookup: str, field: str, value: JsonValue,
+    tmp_path: Path,
+    operation: str,
+    lookup: str,
+    field: str,
+    value: JsonValue,
 ) -> None:
     manifest = tmp_path / "batch.json"
     receipt = tmp_path / "receipt.jsonl"
@@ -200,7 +215,9 @@ def test_prepare_collapses_code_spellings_without_merging_editions(tmp_path: Pat
     output = tmp_path / "manifest.json"
     prepare_batch({}, {}, "intake.item", output, query, source_pages=1)
     assert [row["arguments"]["code"] for row in json.loads(output.read_text())["calls"]] == [
-        "ABC-001", "ABC-001A", "ABC-01",
+        "ABC-001",
+        "ABC-001A",
+        "ABC-01",
     ]
 
 
@@ -226,11 +243,13 @@ def test_batch_check_recovers_magnet_evidence_via_receipts(tmp_path: Path) -> No
     manifest = tmp_path / "batch.json"
     receipt = tmp_path / "receipt.jsonl"
     manifest.write_text(
-        json.dumps({
-            "calls": [
-                {"name": "intake.magnet.submit", "arguments": {"magnet": f"magnet:?xt=urn:btih:{digest}"}}
-            ]
-        })
+        json.dumps(
+            {
+                "calls": [
+                    {"name": "intake.magnet.submit", "arguments": {"magnet": f"magnet:?xt=urn:btih:{digest}"}}
+                ]
+            }
+        )
     )
     run_batch(manifest, receipt, lambda *_: {"status": 503, "ok": False}, pace_seconds=0)
 

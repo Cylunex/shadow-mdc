@@ -14,7 +14,8 @@ from ..enums import TaskStatus
 logger = logging.getLogger(__name__)
 
 JobBody = Callable[
-    [Repository, Callable[[dict[str, object]], None], Callable[[], bool]], Awaitable[dict[str, object]],
+    [Repository, Callable[[dict[str, object]], None], Callable[[], bool]],
+    Awaitable[dict[str, object]],
 ]
 
 

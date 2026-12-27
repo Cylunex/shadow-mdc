@@ -46,10 +46,17 @@ def zip_result(transfer: Transfer, size: int) -> str:
     if pos < 0 or len(data) - pos < 22:
         return "archive_unverified"
     disk, root, local_count, count, length, offset, comment = struct.unpack_from("<4H2IH", data, pos + 4)
-    if (disk or root or count != local_count or not 0 < count <= 4096 or length > 2 * 1024**2
-            or offset + length != start + pos or pos + 22 + comment != len(data)):
+    if (
+        disk
+        or root
+        or count != local_count
+        or not 0 < count <= 4096
+        or length > 2 * 1024**2
+        or offset + length != start + pos
+        or pos + 22 + comment != len(data)
+    ):
         return "archive_unverified"
-    central = data[offset - start:] if offset >= start else transfer.read(offset, size - offset)
+    central = data[offset - start :] if offset >= start else transfer.read(offset, size - offset)
     with ZipFile(BytesIO(central)) as archive:
         entries = archive.infolist()
         if len(entries) != count:
@@ -82,7 +89,9 @@ def content_title(name: str, digest: str) -> str | None:
     title = path.stem if path.suffix.lower() in ARCHIVES or is_video_name(name) else name
     title = title.strip()
     if (
-        not 2 <= len(title) <= 200 or name != path.name or not any(c.isalpha() for c in title)
+        not 2 <= len(title) <= 200
+        or name != path.name
+        or not any(c.isalpha() for c in title)
         or digest[:12].lower() in title.lower()
         or re.search(r"[\x00-\x1f\\]|(?:https?|magnet)[:\uff1a]|[0-9a-f]{16}|密码|加群|扫码", title, re.I)
     ):

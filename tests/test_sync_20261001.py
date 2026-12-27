@@ -14,6 +14,7 @@ import json
 from datetime import date
 from pathlib import Path
 from typing import Any
+from unittest.mock import create_autospec
 
 import httpx
 import pytest
@@ -30,6 +31,7 @@ from shadow_mdc.services.media_server import MediaServerConnector, MediaServerSe
 from shadow_mdc.services.openlist import OpenListClient, OpenListCredentials, OpenListCredentialStore
 from shadow_mdc.services.pan import Pan115Client, PanService, PanSettings, RemoteVideo
 from shadow_mdc.services.pan_common import BackoffGate, shared_gate
+from shadow_mdc.services.pan_offline_enqueue import enqueue_work_offline
 from shadow_mdc.services.pan_poller import PanOfflinePoller
 from shadow_mdc.services.strm_export import SIDECAR_NAME, export_work, migrate_strm_tree
 
@@ -373,8 +375,6 @@ def test_reconcile_runs_off_the_offline_poll_loop(tmp_path: Path, monkeypatch: p
 
 
 def test_offline_submit_happens_outside_db_transaction(tmp_path: Path) -> None:
-    from shadow_mdc.services.pan_offline_enqueue import enqueue_work_offline
-
     database = Database(f"sqlite:///{tmp_path / 'db.sqlite'}")
     database.initialize()
     with database.session() as session:
@@ -386,44 +386,28 @@ def test_offline_submit_happens_outside_db_transaction(tmp_path: Path) -> None:
         )
         work_id = work.id
 
-    class FakePan:
-        in_tx: bool | None = None
-
-        def backend(self) -> str:
-            return "115_open"
-
-        def status(self) -> dict[str, object]:
-            return {"connected": True}
-
-        def offline_target(self) -> str:
-            return "cid"
-
-        def offline_enqueue_lock(self, digest: str) -> asyncio.Lock:
-            return asyncio.Lock()
-
-        def offline_work_enqueue_lock(self, work_id: str) -> asyncio.Lock:
-            return asyncio.Lock()
-
-        async def submit_offline_url(self, url: str, **_kwargs: Any) -> dict[str, object]:
-            FakePan.in_tx = session_ref.in_transaction()
-            return {"info_hash": "A" * 40}
-
     async def scenario() -> None:
-        global session_ref
         with database.session() as session:
-            session_ref = session
             repo = Repository(session)
             repo.get_work(work_id)  # opens a read transaction
-            result = await enqueue_work_offline(
-                repo, FakePan(), work_id, url="magnet:?xt=urn:btih:" + "a" * 40  # type: ignore[arg-type]
-            )
+            assert session.in_transaction()
+
+            async def submit(url: str, **kwargs: object) -> dict[str, object]:
+                assert not session.in_transaction()
+                return {"info_hash": "A" * 40}
+
+            pan = create_autospec(PanService, instance=True, spec_set=True)
+            pan.backend.return_value = "115_open"
+            pan.status.return_value = {"connected": True}
+            pan.offline_target.return_value = "cid"
+            pan.offline_enqueue_lock.return_value = asyncio.Lock()
+            pan.offline_work_enqueue_lock.return_value = asyncio.Lock()
+            pan.submit_offline_url.side_effect = submit
+            result = await enqueue_work_offline(repo, pan, work_id, url="magnet:?xt=urn:btih:" + "a" * 40)
+            pan.submit_offline_url.assert_awaited_once()
             assert result.created
 
     asyncio.run(scenario())
-    assert FakePan.in_tx is False
-
-
-session_ref: Any = None
 
 
 # ----------------------------------------------------------- 5. actor images

@@ -6,6 +6,7 @@ import json
 import sqlite3
 from datetime import date
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -82,10 +83,16 @@ def test_stats_record_per_work() -> None:
 
 @pytest.mark.asyncio
 async def test_auto_offline_new_works_noop_without_ids() -> None:
-    assert await auto_offline_new_works(
-        settings=object(), database=None, discover=None,  # type: ignore[arg-type]
-        work_ids=["dry-run"],
-    ) is None
+    assert (
+        await auto_offline_new_works(
+            # No collaborator should be accessed on the dry-run path.
+            settings=Mock(spec_set=[]),
+            database=Mock(spec_set=[]),
+            discover=Mock(spec_set=[]),
+            work_ids=["dry-run"],
+        )
+        is None
+    )
 
 
 def test_sync_script_passes_proxy_and_bundle() -> None:

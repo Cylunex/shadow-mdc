@@ -97,8 +97,14 @@ def test_work_magnets_batch_reads_hashes_once_and_preserves_first_entry(tmp_path
             {"info_hash": "A" * 40, "uri": "original"},
             {"info_hash": "B" * 40, "uri": None},
             {"info_hash": None, "uri": "invalid"},
-            {"info_hash": " " + "b" * 40, "uri": " first ", "provider": "source",
-             "size_bytes": 4096, "files_count": 2, "hd": True},
+            {
+                "info_hash": " " + "b" * 40,
+                "uri": " first ",
+                "provider": "source",
+                "size_bytes": 4096,
+                "files_count": 2,
+                "hd": True,
+            },
             {"info_hash": "B" * 40, "uri": "duplicate"},
         ]
         assert repo.save_work_magnets(work, batch[:1], provider="initial") == (1, 0)

@@ -16,16 +16,20 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
-import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
 
 import httpx
+from pydantic import BaseModel, Field
 
+from ..media.atomicfile import write_text
 from .media_server import MediaServerSettings
 
 logger = logging.getLogger(__name__)
@@ -36,6 +40,15 @@ RETRY_MAX_SECONDS = 30 * 60.0
 MAX_QUEUED_PATHS = 5000
 _PRIORITY = {"Deleted": 2, "Created": 1, "Modified": 0}
 _VALID_TYPES = frozenset(_PRIORITY)
+_UNASSIGNED_TARGET = "unassigned-v1"  # Cannot match a server fingerprint or an empty configuration.
+
+
+def notify_target(settings: MediaServerSettings) -> str:
+    """Bind a path to the configured library endpoint, independent of access tokens."""
+    if not settings.base_url:
+        return ""
+    endpoint = f"{settings.kind}\n{settings.base_url.rstrip('/')}"
+    return hashlib.sha256(endpoint.encode()).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +101,33 @@ class PendingUpdate:
     last_error: str | None = None
 
 
+class NotificationChange(BaseModel):
+    path: str
+    operation: str
+    revision: int
+
+
+class NotificationGroup(BaseModel):
+    source: str
+    label: str
+    token: str
+    total: int
+    changes: list[NotificationChange]
+    conflicts: int
+
+
+class NotificationReview(BaseModel):
+    destination: str
+    ready: bool
+    groups: list[NotificationGroup]
+
+
+class NotificationConfirmation(BaseModel):
+    source: str = Field(max_length=64)
+    token: str = Field(min_length=64, max_length=64)
+    confirmed: Literal[True]
+
+
 class EmbyNotifier:
     """Persistent path queue flushed in one batch after a debounce window."""
 
@@ -113,7 +153,7 @@ class EmbyNotifier:
         self._retry_base = retry_base_seconds
         self._retry_max = retry_max_seconds
         self._wall = wall_clock
-        self._pending: dict[str, PendingUpdate] = {}
+        self._pending: dict[tuple[str, str], PendingUpdate] = {}
         self._revision = 0
         self._first_at: float | None = None
         self._last_at: float = 0.0
@@ -144,66 +184,175 @@ class EmbyNotifier:
             kind = item.get("update_type")
             if not isinstance(path, str) or not path or kind not in _VALID_TYPES:
                 continue
-            self._pending[path] = PendingUpdate(
+            target = item.get("target")
+            if not isinstance(target, str):
+                target = _UNASSIGNED_TARGET
+            self._pending[target, path] = PendingUpdate(
                 update_type=str(kind),
                 revision=int(item.get("revision") or 0),
                 attempts=int(item.get("attempts") or 0),
                 next_attempt=float(item.get("next_attempt") or 0.0),
                 last_error=str(item["last_error"]) if item.get("last_error") else None,
             )
-            self._revision = max(self._revision, self._pending[path].revision)
+            self._revision = max(self._revision, self._pending[target, path].revision)
         if self._pending:
             logger.info("emby notify: resumed %d pending path(s) from disk", len(self._pending))
+        if self.unassigned_notice:
+            logger.warning("%s", self.unassigned_notice)
 
     def _save(self) -> None:
         if self._state_path is None:
             return
         payload = {
-            "version": 1,
+            "version": 2,
             "revision": self._revision,
             "pending": [
                 {
                     "path": path,
+                    "target": target,
                     "update_type": item.update_type,
                     "revision": item.revision,
                     "attempts": item.attempts,
                     "next_attempt": item.next_attempt,
                     "last_error": item.last_error,
                 }
-                for path, item in self._pending.items()
+                for (target, path), item in self._pending.items()
             ],
         }
-        try:
-            self._state_path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = self._state_path.with_name(f".{self._state_path.name}.{os.getpid()}.tmp")
-            temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-            temporary.replace(self._state_path)
-        except OSError:
-            logger.warning("emby notify queue could not be saved", exc_info=True)
+        write_text(self._state_path, json.dumps(payload, ensure_ascii=False, indent=1) + "\n")
 
     # ------------------------------------------------------------------ queue
 
     @property
+    def unassigned_count(self) -> int:
+        return sum(target == _UNASSIGNED_TARGET for target, _ in self._pending)
+
+    @property
+    def unassigned_notice(self) -> str:
+        if not (count := self.unassigned_count):
+            return ""
+        return (
+            f"{count} 条旧版通知因缺少原服务器信息已保留并暂停发送。"
+            "请在媒体服务器设置中核对待办去向或在原媒体库中手动扫描变更目录。"
+        )
+
+    @property
     def pending(self) -> dict[str, str]:
-        return {path: item.update_type for path, item in self._pending.items()}
+        return {path: item.update_type for path, item in self.pending_details().items()}
 
     def pending_details(self) -> dict[str, PendingUpdate]:
-        return dict(self._pending)
+        target = notify_target(self._load_settings())
+        return {path: item for (key, path), item in self._pending.items() if key == target}
+
+    def review(self, settings: MediaServerSettings) -> NotificationReview:
+        """Review only suspended paths, without exposing API keys or URL credentials."""
+        target = notify_target(settings)
+        destination = ""
+        if settings.base_url:
+            try:
+                url = urlsplit(settings.base_url)
+                if url.scheme in {"http", "https"} and url.hostname:
+                    port = f":{url.port}" if url.port else ""
+                    destination = f"{settings.kind} · {url.scheme}://{url.hostname}{port}{url.path}"
+            except ValueError:
+                pass
+        by_source: dict[str, list[NotificationChange]] = {}
+        for (source, path), item in self._pending.items():
+            if source != target:
+                by_source.setdefault(source, []).append(
+                    NotificationChange(
+                        path=path,
+                        operation=item.update_type,
+                        revision=item.revision,
+                    )
+                )
+        groups: list[NotificationGroup] = []
+        for source, items in sorted(by_source.items()):
+            # Keep each confirmation bounded and show every path it will move.
+            items.sort(key=lambda item: ((target, item.path) in self._pending, item.revision, item.path))
+            batch = items[:MAX_UPDATES_PER_CALL]
+            conflicts = sum((target, item.path) in self._pending for item in batch)
+            revision = json.dumps([source, target, [item.model_dump() for item in batch], conflicts])
+            label = (
+                "旧版未绑定"
+                if source == _UNASSIGNED_TARGET
+                else (f"原服务器 {source[:10]}" if source else "未配置服务器")
+            )
+            groups.append(
+                NotificationGroup(
+                    source=source,
+                    label=label,
+                    token=hashlib.sha256(revision.encode()).hexdigest(),
+                    total=len(items),
+                    changes=batch,
+                    conflicts=conflicts,
+                )
+            )
+        return NotificationReview(
+            destination=destination,
+            ready=bool(destination and settings.enabled and settings.api_key),
+            groups=groups,
+        )
+
+    def review_targets(self) -> NotificationReview:
+        return self.review(self._load_settings())
+
+    async def confirm_target(self, payload: NotificationConfirmation) -> NotificationReview:
+        async with self._flush_lock:
+            settings = self._load_settings()
+            target = notify_target(settings)
+            preview = self.review(settings)
+            group = next((entry for entry in preview.groups if entry.source == payload.source), None)
+            if not preview.ready or group is None or group.token != payload.token:
+                raise ValueError("目标服务器或待办已变化。请重新核对")
+            if group.conflicts:
+                raise ValueError("当前服务器已有同路径通知。请先处理现有待办")
+            old = self._pending
+            replacements = old.copy()
+            for item in group.changes:
+                del replacements[group.source, item.path]
+                self._revision += 1
+                replacements[target, item.path] = PendingUpdate(
+                    update_type=item.operation,
+                    revision=self._revision,
+                )
+            if sum(key != _UNASSIGNED_TARGET for key, _ in replacements) > MAX_QUEUED_PATHS:
+                raise ValueError("当前通知队列已满。请待发送完成后重试")
+            self._pending = replacements
+            try:
+                self._save()
+            except OSError:
+                self._pending = old
+                raise
+            self._wake.set()
+            return self.review_targets()
 
     def _debounce(self) -> float:
         if self._debounce_override is not None:
             return self._debounce_override
         return float(getattr(self._load_settings(), "notify_debounce_seconds", 5.0))
 
-    def enqueue(self, paths: list[str] | tuple[str, ...], update_type: str = "Modified") -> None:
+    def enqueue(
+        self,
+        paths: list[str] | tuple[str, ...],
+        update_type: str = "Modified",
+        *,
+        target: str | None = None,
+    ) -> None:
         if update_type not in _VALID_TYPES:
             raise ValueError(f"unsupported update type: {update_type}")
+        if target is None:
+            target = notify_target(self._load_settings())
+        additions = {(target, path) for path in paths if path} - self._pending.keys()
+        if len(self._pending) - self.unassigned_count + len(additions) > MAX_QUEUED_PATHS:
+            raise OverflowError("media update queue is full")
+        snapshot = self._pending.copy()
         now = time.monotonic()
         changed = False
         for path in paths:
             if not path:
                 continue
-            previous = self._pending.get(path)
+            previous = self._pending.get((target, path))
             kind = update_type
             # Deleted/Created win over a generic Modified for the same path,
             # but a fresh Created after a Deleted (re-export) is a real change.
@@ -211,28 +360,30 @@ class EmbyNotifier:
                 kind = previous.update_type
             self._revision += 1
             # Upsert-by-path: a new revision resets the backoff for that path.
-            self._pending[path] = PendingUpdate(update_type=kind, revision=self._revision)
+            self._pending[target, path] = PendingUpdate(update_type=kind, revision=self._revision)
             changed = True
         if not changed:
             return
-        while len(self._pending) > MAX_QUEUED_PATHS:
-            oldest = min(self._pending, key=lambda key: self._pending[key].revision)
-            self._pending.pop(oldest, None)
-        self._save()
+        try:
+            self._save()
+        except OSError:
+            self._pending = snapshot
+            raise
         if self._first_at is None:
             self._first_at = now
         self._last_at = now
         self._wake.set()
 
     def retry_now(self) -> int:
-        """Clear backoff on every pending path (manual scan / settings saved)."""
+        """Resume only the active target after a settings change or manual retry."""
 
-        for item in self._pending.values():
+        active = self.pending_details()
+        for item in active.values():
             item.next_attempt = 0.0
-        if self._pending:
+        if active:
             self._save()
             self._wake.set()
-        return len(self._pending)
+        return len(active)
 
     def start(self) -> None:
         if self._task is None:
@@ -254,9 +405,14 @@ class EmbyNotifier:
                 await self.flush()
         self._save()
 
-    def _due_entries(self) -> list[tuple[str, PendingUpdate]]:
+    def _due_entries(self) -> list[tuple[tuple[str, str], PendingUpdate]]:
         wall = self._wall()
-        return [(path, item) for path, item in self._pending.items() if item.next_attempt <= wall]
+        target = notify_target(self._load_settings())
+        return [
+            (key, item)
+            for key, item in self._pending.items()
+            if key[0] == target and item.next_attempt <= wall
+        ]
 
     async def flush(self) -> NotifyBatchResult:
         async with self._flush_lock:
@@ -265,8 +421,10 @@ class EmbyNotifier:
             if not due:
                 return NotifyBatchResult(False, True, 0, "nothing due")
             sent_revisions = {path: item.revision for path, item in due}
-            batch = [(path, item.update_type) for path, item in due]
+            batch = [(path, item.update_type) for (_, path), item in due]
             settings = self._load_settings()
+            if notify_target(settings) != due[0][0][0]:
+                return NotifyBatchResult(False, False, 0, "server changed")
             scope = self._client() if callable(self._client) else contextlib.nullcontext(self._client)
             async with scope as client:
                 result = await post_media_updated(settings, client, batch)
@@ -296,7 +454,8 @@ class EmbyNotifier:
             return result
 
     def due_in(self, now: float | None = None) -> float | None:
-        if not self._pending:
+        active = self.pending_details()
+        if not active:
             return None
         current = time.monotonic() if now is None else now
         debounce_wait = 0.0
@@ -305,7 +464,7 @@ class EmbyNotifier:
             hard_deadline = self._first_at + self._max_wait
             debounce_wait = max(0.0, min(quiet_deadline, hard_deadline) - current)
         wall = self._wall()
-        earliest = min(item.next_attempt for item in self._pending.values())
+        earliest = min(item.next_attempt for item in active.values())
         return max(debounce_wait, earliest - wall, 0.0)
 
     async def _loop(self) -> None:

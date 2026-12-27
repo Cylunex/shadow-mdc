@@ -30,7 +30,8 @@ DEFAULT_BASE_URL = "https://sukebei.nyaa.si"
 _CATEGORIES: tuple[str, ...] = ("2_2", "0_0")
 _CODE_PARTS = re.compile(r"^([A-Za-z]+\d*?)[-_ ]?(\d+)([A-Za-z]?)$")
 _IMAGE_URL = re.compile(
-    r"https?://[^\s<>\"')\]]+?\.(?:jpe?g|png|webp|gif)(?:\?[^\s<>\"')\]]*)?", re.IGNORECASE,
+    r"https?://[^\s<>\"')\]]+?\.(?:jpe?g|png|webp|gif)(?:\?[^\s<>\"')\]]*)?",
+    re.IGNORECASE,
 )
 _SKIP_IMAGE = re.compile(r"avatar|logo|advert|/static/|default\.png", re.IGNORECASE)
 
@@ -209,7 +210,8 @@ class SukebeiClient(HttpProvider):
                     params={"f": "0", "c": category, "q": query, "s": "seeders", "o": "desc"},
                 )
                 rows = [
-                    row for row in parse_search_html(page, base_url=self._base_url)
+                    row
+                    for row in parse_search_html(page, base_url=self._base_url)
                     if pattern.search(row.title)
                 ]
                 if rows:

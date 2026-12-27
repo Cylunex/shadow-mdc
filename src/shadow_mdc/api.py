@@ -151,6 +151,7 @@ from .api_models import (
     WorkRefreshRequest,
     WorkRelatedOut,
     WorkSampleGenerateOut,
+    WorkSamplePreviewOut,
     WorkSearchOut,
     WorkTagFacetOut,
     WorkTagFacetsOut,
@@ -251,6 +252,7 @@ from .providers.javdb_api import build_javdb_app_api
 from .providers.r18_dump import build_r18_provider
 from .providers.sukebei import SukebeiClient
 from .queue_api import build_queue_router
+from .scene_api import build_scene_router
 from .services.actor_catalog import (
     ActorCatalogStore,
     ActorProfile,
@@ -283,6 +285,7 @@ from .services.directory_actor_rules import (
     DirectoryActorRuleStore,
 )
 from .services.discover import DiscoverItem, DiscoverList, DiscoverService
+from .services.emby_notify import NotificationConfirmation, NotificationReview
 from .services.field_priority import FieldPriorityConfig, FieldPriorityStore
 from .services.gfriends import GfriendsActorImageResolver
 from .services.gfriends_fill import fill_actor_images_from_gfriends, localize_cdn_actor_images
@@ -406,6 +409,8 @@ from .services.subscription_watch import (
 )
 from .services.subscriptions import ActorSubscription, initialize_subscription_cursor
 from .services.subtitle_backfill import BackfillStatus, SubtitleBackfillJob
+from .services.subtitle_search import DialoguePage, search_dialogue
+from .services.subtitle_search import track_revision as current_track_revision
 from .services.swipe.feed import SwipeHub
 from .services.swipe.queue import Group, PlaybackQueue, locations
 from .services.tag_dictionary import TagDictionaryStore
@@ -420,7 +425,13 @@ from .services.tvbox import TvBoxService, tvbox_proxy_routes
 from .services.tvbox_http import TvBoxError
 from .services.tvbox_publish import TvBoxFeedLogFilter, TvBoxPublishing
 from .services.tvbox_stream import HLS
-from .services.work_samples import enrich_work_samples, sample_urls_for_work
+from .services.work_samples import (
+    Sample,
+    content_revision,
+    enrich_work_samples,
+    sample_gallery,
+    sample_urls_for_work,
+)
 from .services.x_handle import (
     XHandleError,
     require_verified_x_handle,
@@ -651,9 +662,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         pan=pan_service,
         discover=discover_service,
         library_prefs_store=library_prefs_store,
-        state_store=SubscriptionWatchStateStore(
-            settings.data_dir / "subscription-watch-state.json"
-        ),
+        state_store=SubscriptionWatchStateStore(settings.data_dir / "subscription-watch-state.json"),
         task_events=task_events,
     )
     subscription_watch_poller = SubscriptionWatchPoller(subscription_watch_service)
@@ -722,7 +731,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app_runtime: Runtime = app.state.runtime
     with database.session() as session:
         recover = [
-            task.id for task in Repository(session).list_unfinished_task_runs()
+            task.id
+            for task in Repository(session).list_unfinished_task_runs()
             if library_checkpoint(session, task.id) is not None
         ]
     for task_id in recover:
@@ -731,7 +741,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     tvbox_schedule = asyncio.create_task(app_runtime.tvbox.schedule(), name="mdc-tvbox-schedule")
     relay_index_stop = asyncio.Event()
     relay_index_worker = asyncio.create_task(
-        app_runtime.strm_relay.maintain_index(relay_index_stop), name="mdc-strm-pick-index",
+        app_runtime.strm_relay.maintain_index(relay_index_stop),
+        name="mdc-strm-pick-index",
     )
     access_log = logging.getLogger("uvicorn.access")
     tvbox_log_filter = TvBoxFeedLogFilter()
@@ -817,14 +828,19 @@ def _migrate_cached_artwork(database: Database, settings: Settings) -> None:
             None,
             max_bytes=settings.artwork_max_bytes,
         )
-        candidates = select(Work).options(load_only(Work.id, Work.artwork, raiseload=True)).where(
-            func.instr(Work.artwork, '"local_path"') > 0,
+        candidates = (
+            select(Work)
+            .options(load_only(Work.id, Work.artwork, raiseload=True))
+            .where(
+                func.instr(Work.artwork, '"local_path"') > 0,
+            )
         )
         for work in session.scalars(candidates.execution_options(yield_per=256)):
             local_paths = store.adopt_cached(work)
             if local_paths and any(
                 isinstance(url := item.get("url"), str)
-                and url in local_paths and item.get("local_path") != local_paths[url]
+                and url in local_paths
+                and item.get("local_path") != local_paths[url]
                 for item in work.artwork
             ):
                 repo.update_artwork_local_paths(work, local_paths)
@@ -855,7 +871,8 @@ def repository(request: Request) -> Iterator[Repository]:
 
 @app.middleware("http")
 async def bind_tag_dictionary(
-    request: Request, call_next: Callable[[Request], Awaitable[Response]],
+    request: Request,
+    call_next: Callable[[Request], Awaitable[Response]],
 ) -> Response:
     with use_registry(runtime(request).tag_dictionary.registry()):
         return await call_next(request)
@@ -897,8 +914,6 @@ def update_filter_words(payload: FilterWordsPayload, request: Request) -> Filter
     except OSError as exc:
         raise HTTPException(status_code=409, detail=f"cannot save filter words: {exc}") from exc
     return FilterWordsPayload(words=saved.words)
-
-
 
 
 @app.post("/api/catalog/export", response_model=CatalogExportResultOut)
@@ -1023,9 +1038,22 @@ async def import_catalog_upload(
             raise HTTPException(status_code=409, detail=f"cannot import catalog: {exc}") from exc
     return CatalogImportResultOut.model_validate(result.model_dump())
 
+
+@app.get("/healthz", response_model=HealthOut)
 @app.get("/api/health", response_model=HealthOut)
 def health() -> HealthOut:
     return HealthOut(version=__version__)
+
+
+@app.get("/readyz", response_model=HealthOut, responses={503: {"description": "Catalog unavailable"}})
+def readiness(request: Request) -> HealthOut:
+    """Verify that the library can be queried, including when it has no works."""
+    try:
+        with runtime(request).database.engine.connect() as connection:
+            connection.execute(select(Work.id).limit(1)).first()
+    except SQLAlchemyError as exc:
+        raise HTTPException(503, "Catalog unavailable") from exc
+    return health()
 
 
 @app.get("/api/pan/status")
@@ -1039,9 +1067,7 @@ def get_pan_status(request: Request) -> dict[str, object]:
 
 
 @app.post("/api/pan/credentials")
-def pan_import_credentials(
-    payload: PanCredentialsImportRequest, request: Request
-) -> dict[str, object]:
+def pan_import_credentials(payload: PanCredentialsImportRequest, request: Request) -> dict[str, object]:
     try:
         return runtime(request).pan_service.import_tokens(
             payload.access_token,
@@ -1089,9 +1115,7 @@ async def pan_files(
     if not pan.status().get("connected"):
         raise HTTPException(status_code=400, detail="115 not connected")
     try:
-        return await pan.read_after_check(
-            lambda: pan.get_client().list_directory(directory_id, page=page)
-        )
+        return await pan.read_after_check(lambda: pan.get_client().list_directory(directory_id, page=page))
     except SourceChangedError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except PanNotConfiguredError as exc:
@@ -1199,6 +1223,8 @@ def pan_strm_status(request: Request) -> dict[str, object]:
         "config_errors": poller.config_problems(),
         "last_config_error": poller.maintenance.last_config_error,
         "emby_pending": len(notifier.pending),
+        "emby_unassigned": notifier.unassigned_count,
+        "emby_unassigned_notice": notifier.unassigned_notice,
         "rate_limit": {name: shared_gate(name).snapshot() for name in ("115", "openlist")},
         "emby_last": None
         if last is None
@@ -1213,7 +1239,9 @@ async def pan_strm_rewrite(request: Request) -> dict[str, object]:
     except StrmConfigError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {
-        "scanned": result.scanned, "rewritten": len(result.rewritten), "skipped": result.skipped,
+        "scanned": result.scanned,
+        "rewritten": len(result.rewritten),
+        "skipped": result.skipped,
         "skipped_paths": [str(path) for path in result.skipped_paths[:50]],
     }
 
@@ -1232,12 +1260,29 @@ async def pan_strm_migrate(payload: StrmMigrateRequest, request: Request) -> dic
     return {"started": True}
 
 
+@app.get("/api/pan/strm/notify/targets")
+async def notification_targets(request: Request) -> NotificationReview:
+    return runtime(request).pan_poller.notifier.review_targets()
+
+
+@app.post("/api/pan/strm/notify/targets")
+async def confirm_notification_target(
+    payload: NotificationConfirmation,
+    request: Request,
+) -> NotificationReview:
+    try:
+        return await runtime(request).pan_poller.notifier.confirm_target(payload)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(503, "通知队列写入失败。已保留原待办") from exc
+
+
 @app.post("/api/pan/strm/notify/retry")
 async def pan_strm_notify_retry(request: Request) -> dict[str, object]:
     """Retry pending Emby path notifications now (clears their backoff)."""
 
     return {"pending": runtime(request).pan_poller.notifier.retry_now()}
-
 
 
 @app.post("/api/pan/strm/rematerialize", status_code=202)
@@ -1299,8 +1344,12 @@ async def strm_play(
             },
         )
     issued = relay.streams.issue(
-        file_id, target.url, "", {"User-Agent": effective_ua},
-        allow_http=True, prefix=_STRM_PLAY_PREFIX,
+        file_id,
+        target.url,
+        "",
+        {"User-Agent": effective_ua},
+        allow_http=True,
+        prefix=_STRM_PLAY_PREFIX,
     )
     key, resource = issued.rsplit("/", 2)[-2:]
     try:
@@ -1321,14 +1370,22 @@ async def strm_play_resource(key: str, resource: str, request: Request) -> Respo
 
 
 async def _strm_stream_response(
-    request: Request, key: str, resource: str, *, manifest_prefix: str = "",
+    request: Request,
+    key: str,
+    resource: str,
+    *,
+    manifest_prefix: str = "",
 ) -> Response:
     streams = runtime(request).strm_relay.streams
     try:
         session = streams.lookup(key, _STRM_PLAY_PREFIX)
         return await streams.response(
-            session, resource, request.headers.get("range"), method=request.method,
-            manifest_prefix=manifest_prefix, timeout=20,
+            session,
+            resource,
+            request.headers.get("range"),
+            method=request.method,
+            manifest_prefix=manifest_prefix,
+            timeout=20,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="playback resource unavailable") from exc
@@ -1483,7 +1540,6 @@ def pan_pipeline_status(request: Request, repo: Repo) -> dict[str, object]:
     )
 
 
-
 def _pan_offline_out(task: object) -> PanOfflineTaskOut:
     projection = project_offline(task)  # type: ignore[arg-type]
     payload = PanOfflineTaskOut.model_validate(task).model_dump()
@@ -1497,6 +1553,7 @@ def _pan_offline_out(task: object) -> PanOfflineTaskOut:
         }
     )
     return PanOfflineTaskOut.model_validate(payload)
+
 
 @app.post("/api/pan/offline/intake", response_model=PanOfflineTaskOut, status_code=202)
 async def pan_offline_intake(
@@ -1605,16 +1662,13 @@ async def submit_work_offline(
 def list_work_offline(work_id: str, repo: Repo) -> list[PanOfflineTaskOut]:
     if repo.get_work(work_id) is None:
         raise HTTPException(status_code=404, detail="work not found")
-    return [
-        _pan_offline_out(item)
-        for item in repo.list_pan_offline_tasks(work_id=work_id, limit=100)
-    ]
+    return [_pan_offline_out(item) for item in repo.list_pan_offline_tasks(work_id=work_id, limit=100)]
 
 
 @app.get("/api/library-prefs", response_model=LibraryPrefsOut)
 def get_library_prefs(request: Request) -> LibraryPrefsOut:
     prefs = runtime(request).library_prefs_store.load()
-    return LibraryPrefsOut.model_validate(prefs.model_dump())
+    return LibraryPrefsOut.model_validate(prefs, from_attributes=True)
 
 
 @app.put("/api/library-prefs/want-list", response_model=LibraryPrefsOut)
@@ -1622,7 +1676,7 @@ def put_want_list(payload: WantListEdit, request: Request, repo: Repo) -> Librar
     if payload.wanted and repo._session.scalar(select(Work.id).where(Work.id == payload.work_id)) is None:
         raise HTTPException(404, "work not found")
     prefs = runtime(request).library_prefs_store.set_want(payload.work_id, payload.wanted)
-    return LibraryPrefsOut.model_validate(prefs.model_dump())
+    return LibraryPrefsOut.model_validate(prefs, from_attributes=True)
 
 
 @app.put("/api/library-prefs/actor-tags", response_model=LibraryPrefsOut)
@@ -1635,13 +1689,11 @@ def put_actor_tags(payload: ActorTagsEdit, request: Request) -> LibraryPrefsOut:
             blacklist=payload.blacklist,
         ),
     )
-    return LibraryPrefsOut.model_validate(prefs.model_dump())
+    return LibraryPrefsOut.model_validate(prefs, from_attributes=True)
 
 
 @app.put("/api/library-prefs/subscriptions", response_model=LibraryPrefsOut)
-def put_actor_subscription(
-    payload: ActorSubscriptionEdit, request: Request, repo: Repo
-) -> LibraryPrefsOut:
+def put_actor_subscription(payload: ActorSubscriptionEdit, request: Request, repo: Repo) -> LibraryPrefsOut:
     store = runtime(request).library_prefs_store
     subscription = ActorSubscription.model_validate(payload.model_dump())
     existing = next(
@@ -1656,19 +1708,21 @@ def put_actor_subscription(
         )
         subscription = initialize_subscription_cursor(subscription, release_dates)
     prefs = store.upsert_subscription(subscription)
-    return LibraryPrefsOut.model_validate(prefs.model_dump())
+    return LibraryPrefsOut.model_validate(prefs, from_attributes=True)
 
 
-@app.delete("/api/library-prefs/subscriptions/{actor_key}", response_model=LibraryPrefsOut)
+@app.delete("/api/library-prefs/subscriptions/{actor_key:path}", response_model=LibraryPrefsOut)
 def delete_actor_subscription(actor_key: str, request: Request) -> LibraryPrefsOut:
     prefs = runtime(request).library_prefs_store.remove_subscription(actor_key)
-    return LibraryPrefsOut.model_validate(prefs.model_dump())
+    return LibraryPrefsOut.model_validate(prefs, from_attributes=True)
 
 
 @app.patch("/api/library-prefs/queue/{item_id}", response_model=LibraryPrefsOut)
 def patch_queue_item(item_id: str, payload: QueueItemStatusEdit, request: Request) -> LibraryPrefsOut:
     prefs = runtime(request).library_prefs_store.update_queue_item(item_id, payload.status)
-    return LibraryPrefsOut.model_validate(prefs.model_dump())
+    if prefs is None:
+        raise HTTPException(404, "队列项已不存在。请刷新后重试")
+    return LibraryPrefsOut.model_validate(prefs, from_attributes=True)
 
 
 @app.post("/api/library-prefs/subscriptions/scan", response_model=SubscriptionScanOut)
@@ -1676,17 +1730,16 @@ def scan_actor_subscriptions(request: Request, repo: Repo) -> SubscriptionScanOu
     """Scan subscribed actors for catalog works after start_date within max_cast.
 
     Date/cast cursor still decides eligibility; a durable per-subscription
-    seen-key set (番号, title fallback) prevents re-queue after dismiss/prune
-    or release-date jitter on listing pages.
+    set of work IDs prevents re-queue after pruning or metadata changes.
     """
 
     before, after = scan_subscription_queue(runtime(request).library_prefs_store, repo)
     enabled = sum(item.enabled for item in before.subscriptions)
     return SubscriptionScanOut(
         scanned_subscriptions=enabled,
-        queued=len(after.queue) - len(before.queue),
+        queued=len({item.id for item in after.queue} - {item.id for item in before.queue}),
         skipped=len(before.subscriptions) - enabled,
-        notes=[f"queue grew from {len(before.queue)} to {len(after.queue)} (seen-key deduped)"],
+        notes=[f"queue size {len(before.queue)} -> {len(after.queue)}"],
     )
 
 
@@ -1709,7 +1762,6 @@ def work_emby_link(work_id: str, request: Request, repo: Repo) -> dict[str, str 
     return {"url": build_media_server_deep_link(settings, query)}
 
 
-
 _LOCAL_WEB_VIDEO = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm"}
 
 
@@ -1728,23 +1780,59 @@ def _local_play_sources(files: list[LocalMediaFile], work_id: str, code: str | N
     for asset in assets:
         url = f"/api/works/{work_id}/local/{asset.asset_id}"
         subtitle_url = f"{url}/subtitle.vtt"
-        sources.append(PlaySourceOut(
-            kind="local", label=asset.path.name, url=url, playable_in_app=True,
-            version_id=asset.asset_id, source_id=asset.asset_id,
-            mime_type=_LOCAL_WEB_VIDEO[asset.path.suffix.casefold()],
-            subtitle_url=subtitle_url if asset.subtitles else None,
-            subtitles=[track.public(f"{subtitle_url}?track={track.key}") for track in asset.subtitles],
-        ))
+        sources.append(
+            PlaySourceOut(
+                kind="local",
+                label=asset.path.name,
+                url=url,
+                playable_in_app=True,
+                version_id=asset.asset_id,
+                source_id=asset.asset_id,
+                mime_type=_LOCAL_WEB_VIDEO[asset.path.suffix.casefold()],
+                subtitle_url=subtitle_url if asset.subtitles else None,
+                subtitles=[track.public(f"{subtitle_url}?track={track.key}") for track in asset.subtitles],
+            )
+        )
     return sources
+
+
+@app.get("/api/works/{work_id}/subtitle-search")
+def work_subtitle_search(
+    work_id: str,
+    q: Annotated[str, Query(min_length=1, max_length=200)],
+    response: Response,
+    repo: Repo,
+) -> DialoguePage:
+    work = repo.get_work(work_id)
+    if work is None:
+        raise HTTPException(404, "work not found")
+    response.headers["Cache-Control"] = "private, no-store"
+    return search_dialogue(repo, work, q, _LOCAL_WEB_VIDEO)
 
 
 @app.get("/api/works/{work_id}/local/{asset_id}")
 @app.head("/api/works/{work_id}/local/{asset_id}")
-def work_local_video(work_id: str, asset_id: str, repo: Repo) -> FileResponse:
+def work_local_video(
+    work_id: str,
+    asset_id: str,
+    repo: Repo,
+    revision: str | None = None,
+    track: str | None = None,
+    track_revision: str | None = None,
+) -> FileResponse:
     asset = repo.get_asset(asset_id)
     path = _local_play_path(repo, asset) if asset is not None and asset.work_id == work_id else None
     if path is None:
         raise HTTPException(404, "local media is not available")
+    if revision is not None and (asset is None or content_revision(asset) != revision):
+        raise HTTPException(409, "本地文件已变化。请重新定位")
+    if track_revision is not None:
+        work = repo.get_work(work_id)
+        if not work or not any(
+            item.key == track and current_track_revision(item.path) == track_revision
+            for item in local_subtitles(asset_id, path, find_subtitles(path, work.primary_code))
+        ):
+            raise HTTPException(409, "字幕已变化。请重新检索")
     return FileResponse(
         path,
         media_type=_LOCAL_WEB_VIDEO[path.suffix.casefold()],
@@ -1754,27 +1842,41 @@ def work_local_video(work_id: str, asset_id: str, repo: Repo) -> FileResponse:
 
 @app.get("/api/works/{work_id}/local/{asset_id}/subtitle.vtt")
 def work_local_subtitle(
-    work_id: str, asset_id: str, repo: Repo, track: str | None = None,
+    work_id: str,
+    asset_id: str,
+    repo: Repo,
+    track: str | None = None,
+    revision: str | None = None,
+    track_revision: str | None = None,
 ) -> Response:
     asset = repo.get_asset(asset_id)
     work = repo.get_work(work_id)
     path = _local_play_path(repo, asset) if asset is not None and asset.work_id == work_id else None
     if path is None or work is None:
         raise HTTPException(404, "local media is not available")
+    if revision is not None and (asset is None or content_revision(asset) != revision):
+        raise HTTPException(409, "本地文件已变化。请重新定位")
     for item in local_subtitles(asset_id, path, find_subtitles(path, work.primary_code)):
         if track is not None and item.key != track:
             continue
+        if track_revision is not None and current_track_revision(item.path) != track_revision:
+            raise HTTPException(409, "字幕已变化。请重新检索")
         try:
             content = read_webvtt(item.path)
         except (OSError, ValueError):
             continue
+        if track_revision is not None and current_track_revision(item.path) != track_revision:
+            raise HTTPException(409, "字幕已变化。请重新检索")
         return Response(content, media_type="text/vtt", headers={"Cache-Control": "private, no-store"})
     raise HTTPException(404, "paired subtitle is not available")
 
 
 @app.get("/api/works/{work_id}/play", response_model=PlayResolveOut)
 async def work_play_resolve(
-    work_id: str, request: Request, repo: Repo, local_only: bool = False,
+    work_id: str,
+    request: Request,
+    repo: Repo,
+    local_only: bool = False,
 ) -> PlayResolveOut:
     """Resolve a work, optionally restricting playback to its own files for swipe preload."""
 
@@ -1785,7 +1887,9 @@ async def work_play_resolve(
     if local_only:
         sources = await asyncio.to_thread(_local_play_sources, files, work.id, work.primary_code)
         return PlayResolveOut(
-            work_id=work.id, code=work.primary_code, sources=sources,
+            work_id=work.id,
+            code=work.primary_code,
+            sources=sources,
             chosen=sources[0] if sources else None,
         )
     app_runtime = runtime(request)
@@ -1793,8 +1897,12 @@ async def work_play_resolve(
     sites = _playback_sites(app_runtime)
     result, local, available = await asyncio.gather(
         resolve_play(
-            work_id=work.id, code=work.primary_code, title=work.title,
-            media=media, sites=sites, client=app_runtime.http,
+            work_id=work.id,
+            code=work.primary_code,
+            title=work.title,
+            media=media,
+            sites=sites,
+            client=app_runtime.http,
         ),
         asyncio.to_thread(_local_play_sources, files, work.id, work.primary_code),
         asyncio.to_thread(locations, app_runtime, work.id),
@@ -1803,11 +1911,18 @@ async def work_play_resolve(
     cloud = [loc for loc in available if loc.kind != "local"]
     if cloud:
         card = app_runtime.queue.issue("/api/swipe/v1", Group(work.id, work.title, cloud))
-        local.extend(PlaySourceOut(
-            kind="cloud", label="网盘 · " + loc.name,
-            url=f"/api/swipe/v1/queue/file/{card.ticket}/{loc.key}",
-            playable_in_app=True, version_id=loc.key, source_id=loc.key, mime_type=loc.mime,
-        ) for loc in cloud)
+        local.extend(
+            PlaySourceOut(
+                kind="cloud",
+                label="网盘 · " + loc.name,
+                url=f"/api/swipe/v1/queue/file/{card.ticket}/{loc.key}",
+                playable_in_app=True,
+                version_id=loc.key,
+                source_id=loc.key,
+                mime_type=loc.mime,
+            )
+            for loc in cloud
+        )
     chosen = result.chosen or result.preferred
     return PlayResolveOut(
         work_id=result.work_id,
@@ -2063,7 +2178,9 @@ def get_organize_journal(task_id: str, repo: Repo) -> OrganizeJournalOut:
 
 @app.post("/api/organize/runs/{task_id}/undo", response_model=UndoReport)
 def undo_organize_run(
-    task_id: str, request: Request, payload: OrganizeUndoRequest | None = None,
+    task_id: str,
+    request: Request,
+    payload: OrganizeUndoRequest | None = None,
 ) -> UndoReport:
     """Preview or reverse an organize run, replaying the saved result on retry."""
 
@@ -2337,18 +2454,14 @@ def delete_work_magnet(work_id: str, magnet_id: str, repo: Repo) -> Response:
 @app.get("/api/providers/health", response_model=ProviderHealthOut)
 def provider_health(request: Request) -> ProviderHealthOut:
     rows = runtime(request).providers.health_snapshot()
-    return ProviderHealthOut(
-        providers=tuple(ProviderHealthItemOut.model_validate(row) for row in rows)
-    )
+    return ProviderHealthOut(providers=tuple(ProviderHealthItemOut.model_validate(row) for row in rows))
 
 
 @app.post("/api/providers/health/reset", response_model=ProviderHealthOut)
 def reset_provider_health(request: Request, provider: str | None = None) -> ProviderHealthOut:
     runtime(request).providers.clear_cooldown(provider)
     rows = runtime(request).providers.health_snapshot()
-    return ProviderHealthOut(
-        providers=tuple(ProviderHealthItemOut.model_validate(row) for row in rows)
-    )
+    return ProviderHealthOut(providers=tuple(ProviderHealthItemOut.model_validate(row) for row in rows))
 
 
 @app.patch("/api/actors/{actor_id}", response_model=ActorSummaryOut)
@@ -2442,9 +2555,7 @@ def get_field_priority(request: Request) -> FieldPriorityPayload:
 
 @app.put("/api/settings/field-priority", response_model=FieldPriorityPayload)
 def put_field_priority(payload: FieldPriorityPayload, request: Request) -> FieldPriorityPayload:
-    saved = runtime(request).field_priority_store.save(
-        FieldPriorityConfig(priorities=payload.priorities)
-    )
+    saved = runtime(request).field_priority_store.save(FieldPriorityConfig(priorities=payload.priorities))
     return FieldPriorityPayload(priorities=saved.priorities)
 
 
@@ -2460,10 +2571,12 @@ async def put_media_server(
 ) -> MediaServerSettingsPayload:
     app_runtime = runtime(request)
     saved = app_runtime.media_server_store.save(
-        MediaServerSettings.model_validate({
-            **payload.model_dump(),
-            "media_client_token": app_runtime.media_server_store.load().media_client_token,
-        })
+        MediaServerSettings.model_validate(
+            {
+                **payload.model_dump(),
+                "media_client_token": app_runtime.media_server_store.load().media_client_token,
+            }
+        )
     )
     # New URL / key: retry queued path notifications right away.
     app_runtime.pan_poller.notifier.retry_now()
@@ -2593,9 +2706,7 @@ def list_actor_catalog(request: Request, repo: Repo) -> Response:
         app_runtime.alias_store.load(),
         data_dir=app_runtime.settings.data_dir,
     )
-    enriched = _local_actor_images(
-        _attach_actor_javranking(profiles, app_runtime.settings.data_dir)
-    )
+    enriched = _local_actor_images(_attach_actor_javranking(profiles, app_runtime.settings.data_dir))
     payload = [item.model_dump(mode="json") for item in enriched]
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
     cache.set_raw(cache_key, raw, ttl_seconds=TTL_ACTORS, version=version)
@@ -2718,9 +2829,12 @@ def fill_gfriends_actor_images(payload: GfriendsFillRequest, request: Request, r
     if not payload.dry_run and stats.downloaded:
         for person in read_catalog_people(app_runtime, repo._session, private=True):
             url = person.image_url or ""
-            if (url.startswith("/api/actor-images/") and "/" not in url.removeprefix("/api/actor-images/")
-                    and before_images.get(person.id) != url
-                    and (settings.data_dir / "actor-images" / Path(url).name).is_file()):
+            if (
+                url.startswith("/api/actor-images/")
+                and "/" not in url.removeprefix("/api/actor-images/")
+                and before_images.get(person.id) != url
+                and (settings.data_dir / "actor-images" / Path(url).name).is_file()
+            ):
                 visible_profiles += 1
     return GfriendsFillOut(
         scanned=stats.scanned,
@@ -2852,7 +2966,8 @@ async def javranking_sections(
         try:
             curated = (
                 await cache.load_curated_list(slug, force_refresh=True)
-                if force_refresh else cache.read_curated_list(slug)
+                if force_refresh
+                else cache.read_curated_list(slug)
             )
         except Exception:
             curated = cache.read_curated_list(slug)
@@ -2883,9 +2998,7 @@ async def javranking_sections(
         sections=sections,
         index_revision=meta.revision if meta is not None else None,
     )
-    response_cache.set_json(
-        sections_key, output.model_dump(mode="json"), ttl_seconds=TTL_STATIC
-    )
+    response_cache.set_json(sections_key, output.model_dump(mode="json"), ttl_seconds=TTL_STATIC)
     return output
 
 
@@ -2903,9 +3016,7 @@ def _curated_video_items(entries: Sequence[CuratedVideoEntry]) -> list[JavRankin
     ]
 
 
-def _attach_ranking_library(
-    items: list[JavRankingListItemOut], repo: Repository, data_dir: Path
-) -> None:
+def _attach_ranking_library(items: list[JavRankingListItemOut], repo: Repository, data_dir: Path) -> None:
     """Resolve library status and cover fallbacks in batches for all video list sources."""
     works = repo.find_works_by_codes((item.code for item in items if item.code), lean=True)
     local_ids = repo.work_ids_with_local_media(work.id for work in works.values())
@@ -2929,6 +3040,7 @@ async def javranking_list(
     app_runtime = runtime(request)
     response_cache = app_runtime.response_cache
     list_key = javranking_list_key(slug)
+
     def with_library(payload: JavRankingListOut) -> JavRankingListOut:
         if payload.section.kind != "curated-actors":
             _attach_ranking_library(payload.items, repo, app_runtime.settings.data_dir)
@@ -2941,9 +3053,7 @@ async def javranking_list(
 
     def _store_javranking_list(payload: JavRankingListOut) -> JavRankingListOut:
         response_cache.invalidate(javranking_sections_key())
-        response_cache.set_json(
-            list_key, payload.model_dump(mode="json"), ttl_seconds=TTL_STATIC
-        )
+        response_cache.set_json(list_key, payload.model_dump(mode="json"), ttl_seconds=TTL_STATIC)
         return with_library(payload)
 
     cache = JavRankingIndexCache(
@@ -2953,7 +3063,8 @@ async def javranking_list(
     if slug in CURATED_LIST_SLUGS:
         curated = cache.read_curated_list(slug) if not force_refresh else None
         curated = (
-            cache.enrich_curated_list_covers(curated) if curated is not None
+            cache.enrich_curated_list_covers(curated)
+            if curated is not None
             else await cache.load_curated_list(slug, force_refresh=force_refresh)
         )
         section = JavRankingSectionOut(
@@ -3110,9 +3221,7 @@ async def javranking_list(
         item_count=len(items),
         revision=meta.revision if meta is not None else None,
     )
-    return _store_javranking_list(
-        JavRankingListOut(section=section, items=items, revision=section.revision)
-    )
+    return _store_javranking_list(JavRankingListOut(section=section, items=items, revision=section.revision))
 
 
 @app.post("/api/javranking/seed", response_model=JavRankingSeedOut)
@@ -3172,8 +3281,7 @@ def list_non_jav_actors(request: Request, repo: Repo) -> tuple[NonJavActorOut, .
         return ()
     works_index = _non_jav_works_index(repo, data_dir=app_runtime.settings.data_dir)
     actors = tuple(
-        _non_jav_actor_out(actor, works=_works_for_non_jav_actor(actor, works_index))
-        for actor in catalog
+        _non_jav_actor_out(actor, works=_works_for_non_jav_actor(actor, works_index)) for actor in catalog
     )
     return tuple(sorted(actors, key=lambda item: (-item.work_count, item.name.casefold())))
 
@@ -3385,7 +3493,11 @@ def assign_directory_actor(
 
 
 def _admit_library_task(
-    app_runtime: Runtime, state: LibraryJobState, *, background: bool, retried_from: str | None = None,
+    app_runtime: Runtime,
+    state: LibraryJobState,
+    *,
+    background: bool,
+    retried_from: str | None = None,
 ) -> tuple[TaskRunOut, bool]:
     with app_runtime.database.session() as session:
         repo = Repository(session)
@@ -3395,9 +3507,14 @@ def _admit_library_task(
         active = active_library_task(session, library.root_path)
         kind = "scan" if state.operation == "scan" else "identify:library"
         if active is not None:
-            if (background and active.kind == kind and active.summary.get("background")
-                    and active.status in {"queued", "running"} and not active.summary.get("cancel_requested")
-                    and active.summary.get("retried_from") == retried_from):
+            if (
+                background
+                and active.kind == kind
+                and active.summary.get("background")
+                and active.status in {"queued", "running"}
+                and not active.summary.get("cancel_requested")
+                and active.summary.get("retried_from") == retried_from
+            ):
                 checkpoint = library_checkpoint(session, active.id)
                 if checkpoint is not None:
                     current = LibraryJobState.model_validate(checkpoint.cursor)
@@ -3411,8 +3528,11 @@ def _admit_library_task(
             if state.operation == "scan":
                 task.summary["only_new"] = state.scan.only_new
             repo.save_checkpoint(
-                CHECKPOINT_PREFIX + task.id, kind=kind, status="queued",
-                cursor=state.model_dump(mode="json"), task_id=task.id,
+                CHECKPOINT_PREFIX + task.id,
+                kind=kind,
+                status="queued",
+                cursor=state.model_dump(mode="json"),
+                task_id=task.id,
             )
             if retried_from is not None and state.operation == "scan":
                 repo.inherit_library_scan_items(task.id, retried_from)
@@ -3426,18 +3546,27 @@ def _task_cancelled(app_runtime: Runtime, repo: Repository, task_id: str, *, bac
 
 
 def _execute_scan(
-    app_runtime: Runtime, repo: Repository, library: Library, options: ScanRequest,
-    task: TaskRun, *, background: bool,
+    app_runtime: Runtime,
+    repo: Repository,
+    library: Library,
+    options: ScanRequest,
+    task: TaskRun,
+    *,
+    background: bool,
 ) -> ScanOut:
     completed = repo.library_scan_items(task.id) if background else []
-    completed_paths = {item.path_key for item in completed}
+    completed_paths = {item.path_key: item for item in completed}
     obsolete_codes = {code for item in completed for code in item.obsolete_codes}
 
     def path_key(path: Path) -> str:
         return hashlib.sha256(str(path).encode(errors="surrogatepass")).hexdigest()
 
     def save_file(path: Path, obsolete: tuple[str, ...]) -> None:
-        repo.save_library_scan_item(task.id, path_key(path), obsolete)
+        key = path_key(path)
+        if previous := completed_paths.get(key):
+            previous.obsolete_codes = sorted(set(previous.obsolete_codes).union(obsolete))
+        else:
+            repo.save_library_scan_item(task.id, key, obsolete)
         obsolete_codes.update(obsolete)
 
     try:
@@ -3491,15 +3620,16 @@ def _execute_scan(
             progress=_scan_progress,
             cancelled=scan_cancelled,
             completed=(lambda path: path_key(path) in completed_paths) if completed_paths else None,
+            revalidate_completed=bool(completed_paths),
             checkpoint=save_file if background else None,
             release_writes=repo.commit,
         )
         obsolete_codes.update(scanner.last_obsolete_codes)
-        if obsolete_codes:
-            app_runtime.pan_poller.queue_obsolete_codes(tuple(sorted(obsolete_codes)))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     cancelled = _task_cancelled(app_runtime, repo, task.id, background=background)
+    if obsolete_codes and not cancelled and not result.errors:
+        app_runtime.pan_poller.queue_obsolete_codes(tuple(sorted(obsolete_codes)))
     repo.finish_task_run(
         task,
         status="cancelled" if cancelled else "partial" if result.errors else "succeeded",
@@ -3523,10 +3653,15 @@ def _execute_scan(
 
 
 async def _execute_identify(
-    app_runtime: Runtime, repo: Repository, library: Library, payload: BulkIdentifyRequest,
-    task: TaskRun, state: LibraryJobState | None,
+    app_runtime: Runtime,
+    repo: Repository,
+    library: Library,
+    payload: BulkIdentifyRequest,
+    task: TaskRun,
+    state: LibraryJobState | None,
 ) -> BulkIdentifyOut:
     groups: dict[str, PendingIdentityGroup] = {}
+    revisions: dict[str, str] = {}
     assets = sorted(
         repo.list_library_assets(library.id),
         key=lambda asset: (asset.updated_at, asset.path.casefold()),
@@ -3538,7 +3673,9 @@ async def _execute_identify(
     def save_identify_progress() -> None:
         if state is not None:
             repo.save_checkpoint(
-                CHECKPOINT_PREFIX + task.id, kind=task.kind, status="running",
+                CHECKPOINT_PREFIX + task.id,
+                kind=task.kind,
+                status="running",
                 cursor=state.model_dump(mode="json"),
             )
             repo.commit()
@@ -3580,8 +3717,11 @@ async def _execute_identify(
             scope_skipped += 1
             continue
         local_fallback = not hints.code
+        if hints.ambiguous_move:
+            local_fallback = False
         if hints.code:
-            existing = repo.find_work_by_code(hints.code)
+            held = hints.possible_volume_code or hints.ambiguous_move
+            existing = None if held else repo.find_work_by_code(hints.code)
             if existing is not None:
                 repo.attach_asset_to_work(asset, existing)
                 if state is None:
@@ -3608,11 +3748,19 @@ async def _execute_identify(
             )
             repo.update_asset_hints(asset, search_hints)
             normalized_title = normalize_title(local_record.title) or asset.id
-            evidence = search_hints.model_dump(mode="json", exclude={
-                "term", "title", "file_path", "media_locator", "alias_evidence",
-            })
+            evidence = search_hints.model_dump(
+                mode="json",
+                exclude={
+                    "term",
+                    "title",
+                    "file_path",
+                    "media_locator",
+                    "alias_evidence",
+                },
+            )
             evidence["actors"] = sorted({normalize_title(name) for name in search_hints.actors})
             key = "text:" + normalized_title + ":" + json.dumps(evidence, sort_keys=True)
+        revisions[asset.id] = asset.updated_at.replace(tzinfo=None).isoformat()
         if key in groups:
             groups[key].asset_ids.append(asset.id)
         else:
@@ -3622,7 +3770,7 @@ async def _execute_identify(
                 local_fallback=local_fallback,
             )
     queried = state.queried_groups if state is not None else 0
-    selected = list(groups.values())[:max(0, payload.limit - queried)]
+    selected = list(groups.values())[: max(0, payload.limit - queried)]
     total = queried + len(selected)
     save_identify_progress()
     service = IdentifyService(repo, app_runtime.providers)
@@ -3661,7 +3809,12 @@ async def _execute_identify(
             failures += sum(failure.reason != "cooldown" for failure in batch.failures)
             for asset_id in group.asset_ids:
                 attempted += 1
-                result = service.apply_batch(asset_id, batch)
+                try:
+                    result = service.apply_batch(asset_id, batch, expected_revision=revisions[asset_id])
+                except (ProviderIdentityConflict, LookupError):
+                    if state is not None:
+                        state.failed_asset_ids.add(asset_id)
+                    continue
                 if state is not None:
                     state.completed_asset_ids.add(asset_id)
                 if result.accepted_work_id is not None:
@@ -3705,11 +3858,7 @@ async def _execute_identify(
     cancelled = cancelled or _task_cancelled(app_runtime, repo, task.id, background=state is not None)
     repo.finish_task_run(
         task,
-        status=(
-            "cancelled"
-            if cancelled
-            else ("succeeded" if not unresolved else "partial")
-        ),
+        status=("cancelled" if cancelled else ("succeeded" if not unresolved else "partial")),
         summary={
             **task.summary,
             "queried_identities": queried,
@@ -3780,9 +3929,16 @@ async def _run_library_worker(app_runtime: Runtime, task_id: str) -> None:
             repo = Repository(session)
             task = repo.get_task_run(task_id)
             if task is not None:
-                repo.finish_task_run(task, status="failed", summary={
-                    **task.summary, "background": True, "phase": "failed",
-                }, error=str(exc.detail) if isinstance(exc, HTTPException) else str(exc))
+                repo.finish_task_run(
+                    task,
+                    status="failed",
+                    summary={
+                        **task.summary,
+                        "background": True,
+                        "phase": "failed",
+                    },
+                    error=str(exc.detail) if isinstance(exc, HTTPException) else str(exc),
+                )
                 repo.save_checkpoint(CHECKPOINT_PREFIX + task_id, kind=task.kind, status="failed")
     finally:
         app_runtime.task_events.notify()
@@ -3802,10 +3958,17 @@ def _run_background_scan(app_runtime: Runtime, task_id: str, state: LibraryJobSt
 
 
 async def _queue_library_task(
-    app_runtime: Runtime, state: LibraryJobState, *, retried_from: str | None = None,
+    app_runtime: Runtime,
+    state: LibraryJobState,
+    *,
+    retried_from: str | None = None,
 ) -> TaskRunOut:
     task, created = await asyncio.to_thread(
-        _admit_library_task, app_runtime, state, background=True, retried_from=retried_from,
+        _admit_library_task,
+        app_runtime,
+        state,
+        background=True,
+        retried_from=retried_from,
     )
     if created:
         _start_library_worker(app_runtime, task.id)
@@ -3828,11 +3991,16 @@ async def _retry_library_task(app_runtime: Runtime, task: TaskRun, *, resume: bo
                 elif old.only_asset_ids is not None:
                     retry_ids = old.only_asset_ids - old.completed_asset_ids | old.failed_asset_ids
             state = LibraryJobState(
-                library_id=old.library_id, operation=old.operation,
-                scan=old.scan, identify=old.identify.model_copy(update={"skip_identified": True}),
+                library_id=old.library_id,
+                operation=old.operation,
+                scan=old.scan,
+                identify=old.identify.model_copy(update={"skip_identified": True}),
                 only_asset_ids=retry_ids,
-                completed_asset_ids=(old.completed_asset_ids - old.failed_asset_ids
-                                     if old.operation == "identify" and (resume or unfinished) else set()),
+                completed_asset_ids=(
+                    old.completed_asset_ids - old.failed_asset_ids
+                    if old.operation == "identify" and (resume or unfinished)
+                    else set()
+                ),
             )
         else:
             library = next(
@@ -3841,8 +4009,10 @@ async def _retry_library_task(app_runtime: Runtime, task: TaskRun, *, resume: bo
             if library is None:
                 raise HTTPException(404, "library for this task no longer exists")
             state = LibraryJobState(
-                library_id=library.id, operation="scan" if task.kind == "scan" else "identify",
-                scan=ScanRequest(only_new=True), identify=BulkIdentifyRequest(continue_failed=True),
+                library_id=library.id,
+                operation="scan" if task.kind == "scan" else "identify",
+                scan=ScanRequest(only_new=True),
+                identify=BulkIdentifyRequest(continue_failed=True),
             )
     return await _queue_library_task(app_runtime, state, retried_from=task.id)
 
@@ -3857,9 +4027,14 @@ async def _poll_library_scans(app_runtime: Runtime) -> None:
             due = []
         for library_id in due:
             try:
-                await _queue_library_task(app_runtime, LibraryJobState(
-                    library_id=library_id, operation="scan", scan=ScanRequest(only_new=True),
-                ))
+                await _queue_library_task(
+                    app_runtime,
+                    LibraryJobState(
+                        library_id=library_id,
+                        operation="scan",
+                        scan=ScanRequest(only_new=True),
+                    ),
+                )
             except HTTPException as exc:
                 if exc.status_code not in {404, 409}:
                     logger.warning("could not schedule library scan: %s", exc.status_code)
@@ -3884,9 +4059,13 @@ def set_scan_schedule(library_id: str, request: Request, payload: ScanSchedule) 
             raise HTTPException(404, "library not found")
         row = session.get(LibraryScanSchedule, library_id)
         if payload.interval_hours:
-            session.merge(LibraryScanSchedule(
-                library_id=library_id, interval_hours=payload.interval_hours, enabled_at=utc_now(),
-            ))
+            session.merge(
+                LibraryScanSchedule(
+                    library_id=library_id,
+                    interval_hours=payload.interval_hours,
+                    enabled_at=utc_now(),
+                )
+            )
         elif row is not None:
             session.delete(row)
     return payload
@@ -3903,25 +4082,39 @@ async def queue_scan_library(library_id: str, request: Request, payload: ScanReq
 async def queue_identify_library(
     library_id: str, request: Request, payload: BulkIdentifyRequest
 ) -> TaskRunOut:
-    return await _queue_library_task(runtime(request), LibraryJobState(
-        library_id=library_id, operation="identify", identify=payload,
-    ))
+    return await _queue_library_task(
+        runtime(request),
+        LibraryJobState(
+            library_id=library_id,
+            operation="identify",
+            identify=payload,
+        ),
+    )
 
 
 @app.post("/api/libraries/{library_id}/scan", response_model=ScanOut)
 def scan_library(
-    library_id: str, request: Request, repo: Repo, payload: ScanRequest | None = None,
+    library_id: str,
+    request: Request,
+    repo: Repo,
+    payload: ScanRequest | None = None,
 ) -> ScanOut:
     app_runtime = runtime(request)
     options = payload or ScanRequest()
     task, _ = _admit_library_task(
-        app_runtime, LibraryJobState(library_id=library_id, operation="scan", scan=options), background=False,
+        app_runtime,
+        LibraryJobState(library_id=library_id, operation="scan", scan=options),
+        background=False,
     )
     return _execute_legacy_scan(app_runtime, repo, task.id, library_id, options)
 
 
 def _execute_legacy_scan(
-    app_runtime: Runtime, repo: Repository, task_id: str, library_id: str, options: ScanRequest,
+    app_runtime: Runtime,
+    repo: Repository,
+    task_id: str,
+    library_id: str,
+    options: ScanRequest,
 ) -> ScanOut:
     task = repo.get_task_run(task_id)
     library = repo.get_library(library_id)
@@ -3935,12 +4128,21 @@ def _execute_legacy_scan(
 
 @app.post("/api/libraries/{library_id}/identify", response_model=BulkIdentifyOut)
 async def identify_library(
-    library_id: str, payload: BulkIdentifyRequest, request: Request, repo: Repo,
+    library_id: str,
+    payload: BulkIdentifyRequest,
+    request: Request,
+    repo: Repo,
 ) -> BulkIdentifyOut:
     app_runtime = runtime(request)
-    admitted, _ = _admit_library_task(app_runtime, LibraryJobState(
-        library_id=library_id, operation="identify", identify=payload,
-    ), background=False)
+    admitted, _ = _admit_library_task(
+        app_runtime,
+        LibraryJobState(
+            library_id=library_id,
+            operation="identify",
+            identify=payload,
+        ),
+        background=False,
+    )
     task = repo.get_task_run(admitted.id)
     library = repo.get_library(library_id)
     assert task is not None and library is not None
@@ -4034,6 +4236,12 @@ async def batch_accept_inbox(
             skipped += 1
             continue
         candidate = repo.top_pending_candidate(asset_id)
+        if candidate and any(
+            item.get("kind") in {"ambiguous_move", "ambiguous_edition", "identity_conflict"}
+            for item in candidate.evidence
+        ):
+            skipped += 1
+            continue
         if candidate is None:
             local = repo.accept_local_candidate(asset_id)
             if local is None:
@@ -4179,10 +4387,12 @@ async def identify_asset(
     try:
         app_runtime = runtime(request)
         result = await IdentifyService(repo, app_runtime.providers).identify(asset_id)
+    except ProviderIdentityConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     current_hints = IdentityHints.model_validate(asset.hints)
-    if result.accepted_work_id is None and current_hints.code is None:
+    if result.accepted_work_id is None and current_hints.code is None and not current_hints.ambiguous_move:
         local_work = repo.accept_local_candidate(asset.id)
         if local_work is not None:
             result = result.model_copy(update={"accepted_work_id": local_work.id})
@@ -4218,12 +4428,15 @@ def create_manual_candidate(
     title = (payload.title or hints.title or hints.term).strip()
     if not title:
         raise HTTPException(status_code=422, detail="manual candidate requires a title")
-    identity_payload = payload.model_dump_json(exclude_none=True)
+    identity_payload = payload.model_dump_json(
+        exclude_none=True,
+        exclude=None if payload.independent else {"independent"},
+    )
     external_id = hashlib.sha256(f"{asset.id}:{identity_payload}".encode()).hexdigest()[:24]
     record = ProviderRecord(
         provider="local-manual",
         external_id=external_id,
-        code=hints.code,
+        code=None if payload.independent else hints.code,
         title=title,
         family=hints.family,
         category=hints.category,
@@ -4232,14 +4445,20 @@ def create_manual_candidate(
         plot=payload.plot,
         actors=payload.actors or hints.actors,
         tags=payload.tags,
-        fingerprints=hints.fingerprints,
+        fingerprints={} if payload.independent else hints.fingerprints,
         language="zh" if hints.family.value == "chinese" else None,
     )
     candidate = ScoredCandidate(
         record=record,
         score=1,
         decision=MatchDecision.REVIEW,
-        evidence=(MatchEvidence(kind="manual", contribution=1, detail="user-created local candidate"),),
+        evidence=(
+            MatchEvidence(
+                kind="manual_independent" if payload.independent else "manual",
+                contribution=1,
+                detail="user-created local candidate",
+            ),
+        ),
     )
     row = repo.save_candidates(asset, [candidate])[0]
     return _candidate_out(row)
@@ -4269,7 +4488,6 @@ async def accept_candidate(candidate_id: str, request: Request, repo: Repo) -> W
     await app_runtime.translator.translate_work(repo, work)
     await _ensure_artwork_cached(work, app_runtime, repo)
     return _work_out(repo, work)
-
 
 
 @app.get("/api/collections", response_model=list[CollectionOut])
@@ -4308,7 +4526,8 @@ def list_collections(
     cache.set_json(
         cache_key,
         [item.model_dump(mode="json") for item in output],
-        ttl_seconds=TTL_COLLECTIONS, version=version,
+        ttl_seconds=TTL_COLLECTIONS,
+        version=version,
     )
     return output
 
@@ -4370,9 +4589,7 @@ def list_works(
     """
 
     app_runtime = runtime(request)
-    selected_tags = tuple(
-        sorted({item.strip() for item in (tag or []) if item and item.strip()})
-    )
+    selected_tags = tuple(sorted({item.strip() for item in (tag or []) if item and item.strip()}))
     cache = app_runtime.response_cache
     version = library_version(repo._session, "works")
     cache_key = works_list_key(
@@ -4398,7 +4615,9 @@ def list_works(
         if not selected_tags or work_matches_tags(work.tags, selected_tags)
     ]
     results = _library_cards(
-        repo, works, app_runtime.settings.data_dir,
+        repo,
+        works,
+        app_runtime.settings.data_dir,
         all_works=not (collection_id or collection_kind or collection or selected_tags),
     )
     payload = [
@@ -4419,16 +4638,29 @@ def search_works(
     category: str | None = None,
     tag: Annotated[list[str] | None, Query()] = None,
 ) -> WorkSearchOut:
-    """Ranked local search over code / title / actor / studio / tags."""
+    """Rank local metadata, returning the strongest matching field for each visible card."""
 
     app_runtime = runtime(request)
     selected_tags = tuple(sorted({value.strip() for value in tag or () if value.strip()}))
-    ids, total = app_runtime.library_search.search(
-        repo._session, q, category=category, tags=selected_tags, offset=offset, limit=limit,
+    hits, total = app_runtime.library_search.search_ranked(
+        repo._session,
+        q,
+        category=category,
+        tags=selected_tags,
+        offset=offset,
+        limit=limit,
     )
+    ids = [hit.work_id for hit in hits]
     cards = _cards_by_id(repo, ids, app_runtime)
     items = [cards[key] for key in ids if key in cards]
-    return WorkSearchOut(items=items, total=total, offset=offset, limit=limit, query=q.strip())
+    return WorkSearchOut(
+        items=items,
+        total=total,
+        offset=offset,
+        limit=limit,
+        query=q.strip(),
+        match_reasons={hit.work_id: hit.reason for hit in hits if hit.work_id in cards},
+    )
 
 
 @app.get("/api/works/tags", response_model=WorkTagFacetsOut)
@@ -4447,8 +4679,11 @@ def list_work_tag_facets(
         return WorkTagFacetsOut.model_validate(cached)
     facets = facet_tags(repo.work_tags(), limit=limit)
     output = WorkTagFacetsOut(
-        tags=[WorkTagFacetOut(id=tag.id, name=tag.name, count=count, aliases=list(tag.aliases))
-              for name, count in facets if (tag := resolve_tag(name)) is not None]
+        tags=[
+            WorkTagFacetOut(id=tag.id, name=tag.name, count=count, aliases=list(tag.aliases))
+            for name, count in facets
+            if (tag := resolve_tag(name)) is not None
+        ]
     )
     cache.set_json(cache_key, output.model_dump(mode="json"), ttl_seconds=TTL_TAGS, version=version)
     return output
@@ -4589,7 +4824,8 @@ async def lookup_work_by_code(
     primary = accepted[0].record
     work = (
         repo.merge_provider_into_work(existing, primary, overwrite=True, ranked_cast=True)
-        if existing is not None else repo.upsert_provider_record(primary, overwrite=True, ranked_cast=True)
+        if existing is not None
+        else repo.upsert_provider_record(primary, overwrite=True, ranked_cast=True)
     )
     for candidate in accepted[1:]:
         record = candidate.record
@@ -4627,7 +4863,6 @@ def get_work(work_id: str, request: Request, repo: Repo) -> WorkDetailOut:
     if work is None:
         raise HTTPException(status_code=404, detail="work not found")
     return _work_detail_out(repo, work, runtime(request))
-
 
 
 @app.get("/api/works/{work_id}/related", response_model=WorkRelatedOut)
@@ -4723,7 +4958,9 @@ def prefer_work_poster(
     app_runtime = runtime(request)
     try:
         repo.prefer_work_poster(
-            work, artwork_index=payload.artwork_index, artwork_root=app_runtime.settings.data_dir / "artwork",
+            work,
+            artwork_index=payload.artwork_index,
+            artwork_root=app_runtime.settings.data_dir / "artwork",
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -4750,7 +4987,10 @@ def _fallback_rescrape_quota(settings: Settings) -> RescrapeQuota:
 
 @app.post("/api/works/{work_id}/refresh", response_model=IdentifyOut)
 async def refresh_work_metadata(
-    work_id: str, request: Request, repo: Repo, payload: WorkRefreshRequest | None = None,
+    work_id: str,
+    request: Request,
+    repo: Repo,
+    payload: WorkRefreshRequest | None = None,
 ) -> IdentifyOut:
     work = repo.get_work(work_id)
     if work is None:
@@ -4784,7 +5024,8 @@ async def refresh_work_metadata(
     repo.commit()
     batch = (
         await app_runtime.providers.search(hints, provider_ids=tuple(allowed + exempt))
-        if allowed or exempt else SearchBatch(records=(), failures=())
+        if allowed or exempt
+        else SearchBatch(records=(), failures=())
     )
     repo._session.expire_all()
     current = repo.get_work(work_id)
@@ -4793,8 +5034,11 @@ async def refresh_work_metadata(
     if current.primary_code != original_code:
         raise HTTPException(status_code=409, detail="work identity changed during lookup")
     winner = next(
-        (item.record for item in rank_candidates(hints, batch.records)
-         if item.decision is MatchDecision.ACCEPT and repo.can_merge_provider_record(current, item.record)),
+        (
+            item.record
+            for item in rank_candidates(hints, batch.records)
+            if item.decision is MatchDecision.ACCEPT and repo.can_merge_provider_record(current, item.record)
+        ),
         None,
     )
     if winner is None and exhausted and not allowed:
@@ -4874,9 +5118,14 @@ def work_nfo(work_id: str, repo: Repo) -> Response:
     work = repo.get_work(work_id)
     if work is None:
         raise HTTPException(status_code=404, detail="work not found")
-    return PlainTextResponse(build_nfo(
-        work, repo.identities_for_work(work.id), series_names=repo.series_names_for_work(work.id),
-    ), media_type="application/xml")
+    return PlainTextResponse(
+        build_nfo(
+            work,
+            repo.identities_for_work(work.id),
+            series_names=repo.series_names_for_work(work.id),
+        ),
+        media_type="application/xml",
+    )
 
 
 @app.get("/api/subtitles/subtitlecat", response_model=SubtitleLookupOut)
@@ -4909,8 +5158,13 @@ def work_artwork_file(work_id: str, kind: str, request: Request, repo: Repo) -> 
     if work is None:
         raise HTTPException(status_code=404, detail="work not found")
     root = (runtime(request).settings.data_dir / "artwork" / work_id).resolve()
-    path = package_portrait(work, root) if kind == "package-portrait" else next(
-        (item for item in sorted(root.glob(f"{kind}.*")) if item.is_file()), None,
+    path = (
+        package_portrait(work, root)
+        if kind == "package-portrait"
+        else next(
+            (item for item in sorted(root.glob(f"{kind}.*")) if item.is_file()),
+            None,
+        )
     )
     if path is None:
         raise HTTPException(status_code=404, detail="cached artwork not found")
@@ -4956,8 +5210,6 @@ async def download_work_artwork(work_id: str, request: Request, repo: Repo) -> A
         )
     _invalidate_library_caches(app_runtime.response_cache)
     return result
-
-
 
 
 def _work_has_uncached_remote_artwork(work: Work) -> bool:
@@ -5016,28 +5268,27 @@ async def backfill_recent_artwork(
     )
 
 
-
 @app.get("/api/works/{work_id}/samples/{index}", response_class=FileResponse)
-def work_sample_file(work_id: str, index: int, request: Request, repo: Repo) -> Response:
+def work_sample_file(
+    work_id: str,
+    index: int,
+    request: Request,
+    repo: Repo,
+    sample_id: str | None = None,
+) -> Response:
     if index < 0:
         raise HTTPException(status_code=404, detail="sample not found")
     work = repo.get_work(work_id)
     if work is None:
         raise HTTPException(status_code=404, detail="work not found")
-    samples = [
-        item
-        for item in work.artwork
-        if str(item.get("kind", "")).casefold() == "sample"
-        and isinstance(item.get("local_path"), str)
-        and Path(str(item["local_path"])).is_file()
-    ]
-    if index >= len(samples):
+    sample = next((s for s in sample_gallery(work, repo) if s.local_index == index), None)
+    if sample is None or sample.path is None or (sample_id is not None and sample_id != sample.sample_id):
         raise HTTPException(status_code=404, detail="sample not found")
-    path = Path(str(samples[index]["local_path"])).resolve()
+    path = sample.path.resolve()
     root = (runtime(request).settings.data_dir / "artwork" / work_id).resolve()
     if not path.is_relative_to(root):
         raise HTTPException(status_code=404, detail="sample not found")
-    return FileResponse(path)
+    return FileResponse(path, headers={"Cache-Control": "private, no-store"})
 
 
 @app.post("/api/works/{work_id}/samples", response_model=WorkSampleGenerateOut)
@@ -5046,6 +5297,7 @@ async def generate_work_samples(
     request: Request,
     repo: Repo,
     target_count: int = 5,
+    asset_id: str | None = None,
 ) -> WorkSampleGenerateOut:
     """Provider sample galleries first; local ffmpeg only fills the gap."""
 
@@ -5053,7 +5305,14 @@ async def generate_work_samples(
     if work is None:
         raise HTTPException(status_code=404, detail="work not found")
     app_runtime = runtime(request)
-    target = max(1, min(int(target_count), 12))
+    asset = None
+    if asset_id is not None:
+        asset = repo.get_asset(asset_id)
+        if asset is None or asset.work_id != work_id or _local_play_path(repo, asset) is None:
+            raise HTTPException(404, "本地文件不可用")
+        if work.artwork_locked:
+            raise HTTPException(409, "作品图片已锁定")
+    target = max(1, min(int(target_count), 5 if asset else 12))
     result = await enrich_work_samples(
         repo,
         work,
@@ -5061,6 +5320,8 @@ async def generate_work_samples(
         http_client=app_runtime.http,
         max_bytes=app_runtime.settings.artwork_max_bytes,
         target_count=target,
+        asset=asset,
+        local_only=asset is not None,
     )
     refreshed = repo.get_work(work_id) or work
     return WorkSampleGenerateOut(
@@ -5069,7 +5330,7 @@ async def generate_work_samples(
         web_cached=result.web_cached,
         local_generated=result.local_generated,
         sample_count=result.sample_count,
-        sample_urls=sample_urls_for_work(refreshed),
+        sample_urls=sample_urls_for_work(refreshed, repo),
         skipped_strm=result.skipped_strm,
         skipped_no_media=result.skipped_no_media,
         errors=result.errors,
@@ -5117,15 +5378,7 @@ async def generate_library_samples(
         if attempted >= payload.limit:
             continue
         # Skip when already have enough cached local/remote samples.
-        existing = sum(
-            1
-            for item in work.artwork
-            if str(item.get("kind", "")).casefold() == "sample"
-            and (
-                (isinstance(item.get("local_path"), str) and Path(str(item["local_path"])).is_file())
-                or isinstance(item.get("url"), str)
-            )
-        )
+        existing = len(sample_gallery(work, repo))
         if existing >= payload.target_count:
             skipped_cached += 1
             continue
@@ -5240,9 +5493,14 @@ async def generate_library_screenshots(
             )
             current = repo.begin_work_update(work_id)
             current_asset = repo.get_asset(asset_id)
-            if (current is None or current_asset is None or current_asset.work_id != work_id
-                    or current_asset.path != input_path or "artwork" in (current.field_locks or [])
-                    or _asset_generated_artwork_ready(current_asset, current)):
+            if (
+                current is None
+                or current_asset is None
+                or current_asset.work_id != work_id
+                or current_asset.path != input_path
+                or "artwork" in (current.field_locks or [])
+                or _asset_generated_artwork_ready(current_asset, current)
+            ):
                 repo.rollback()
                 skipped_cached += 1
                 for path in (capture.poster, capture.fanart):
@@ -5324,13 +5582,21 @@ def organize_apply(
             return
         task = repo.create_task_run(kind=f"organize:{payload.mode.value}", scope=asset.id)
         saved = repo.add_organize_journal(
-            task_id=task.id, library_id=library.id, mode=payload.mode.value, entries=journal.dump(),
+            task_id=task.id,
+            library_id=library.id,
+            mode=payload.mode.value,
+            entries=journal.dump(),
         )
         repo.finish_task_run(
-            task, status="partial" if error is not None else "succeeded", error=error,
+            task,
+            status="partial" if error is not None else "succeeded",
+            error=error,
             summary={
-                "undo_journal_id": saved.id, "undo_entries": len(journal.entries),
-                "attempted": 1, "succeeded": int(error is None), "failed": int(error is not None),
+                "undo_journal_id": saved.id,
+                "undo_entries": len(journal.entries),
+                "attempted": 1,
+                "succeeded": int(error is None),
+                "failed": int(error is not None),
             },
         )
         # The filesystem cannot roll back when a later step fails. Persist the
@@ -5561,7 +5827,6 @@ def _non_jav_actor_out(
     )
 
 
-
 def _works_for_non_jav_actor(
     actor: NonJavActorProfile,
     works_index: dict[str, tuple[NonJavActorWorkOut, ...]],
@@ -5638,7 +5903,6 @@ def _detect_image(content: bytes) -> tuple[str, str] | None:
     return None
 
 
-
 def _invalidate_library_caches(cache: ResponseCache) -> None:
     """Drop short-lived library list caches after catalog mutations."""
 
@@ -5655,8 +5919,12 @@ def _cards_by_id(repo: Repository, ids: list[str], app_runtime: Runtime) -> dict
 
 
 def _library_cards(
-    repo: Repository, works: list[Work], data_dir: Path, *,
-    all_works: bool = False, want: set[str] | None = None,
+    repo: Repository,
+    works: list[Work],
+    data_dir: Path,
+    *,
+    all_works: bool = False,
+    want: set[str] | None = None,
 ) -> Iterator[WorkOut]:
     if not works:
         return
@@ -5737,7 +6005,8 @@ def _work_list_out(
         tags=tags,
         artwork=[],
         image_url=(
-            image_urls.get(work.id) if image_urls is not None
+            image_urls.get(work.id)
+            if image_urls is not None
             else _work_display_artwork(work, "poster", data_dir=data_dir)
         ),
         fanart_url=None,
@@ -5792,9 +6061,7 @@ def _slim_work_card_dict(row: dict[str, object]) -> dict[str, object]:
             continue
         if key == "collections" and isinstance(value, list):
             out[key] = [
-                {ck: cv for ck, cv in item.items() if ck != "aliases"}
-                if isinstance(item, dict)
-                else item
+                {ck: cv for ck, cv in item.items() if ck != "aliases"} if isinstance(item, dict) else item
                 for item in value
             ]
             continue
@@ -5808,7 +6075,19 @@ def _work_out(
     *,
     want_list: bool | None = None,
     has_local_media: bool | None = None,
+    samples: list[Sample] | None = None,
 ) -> WorkOut:
+    if samples is None:
+        samples = sample_gallery(work, repo)
+    current_samples = {sample.sample_id for sample in samples if sample.sample_id}
+    # Keep the legacy artwork payload consistent with the revision-checked gallery.
+    artwork = [
+        item
+        for item in work.artwork
+        if item.get("source") != "local-sample"
+        or not item.get("content_revision")
+        or str(item.get("sample_id")) in current_samples
+    ]
     identities = [
         IdentityOut(
             provider=item.provider,
@@ -5855,10 +6134,10 @@ def _work_out(
         actor_entities=actor_entities,
         directors=work.directors,
         tags=work.tags,
-        artwork=work.artwork,
+        artwork=artwork,
         image_url=_work_display_artwork(work, "poster"),
         fanart_url=_work_display_artwork(work, "fanart"),
-        sample_urls=sample_urls_for_work(work),
+        sample_urls=[s.url for s in samples],
         rating_value=getattr(work, "rating_value", None),
         rating_max=getattr(work, "rating_max", None),
         rating_count=getattr(work, "rating_count", None),
@@ -5872,14 +6151,11 @@ def _work_out(
         collections=collections,
         want_list=bool(want_list) if want_list is not None else False,
         has_local_media=(
-            bool(has_local_media)
-            if has_local_media is not None
-            else bool(repo.list_assets_for_work(work.id))
+            bool(has_local_media) if has_local_media is not None else bool(repo.list_assets_for_work(work.id))
         ),
         created_at=work.created_at,
         updated_at=work.updated_at,
     )
-
 
 
 def _attach_actor_javranking(
@@ -5912,7 +6188,24 @@ def _work_detail_out(repo: Repository, work: Work, app_runtime: Runtime) -> Work
     data_dir = app_runtime.settings.data_dir
     wanted = work.id in app_runtime.library_prefs_store.load().want_list
     assets = [AssetOut.model_validate(item) for item in repo.list_assets_for_work(work.id)]
-    base = _work_out(repo, work, want_list=wanted, has_local_media=bool(assets))
+    samples = sample_gallery(work, repo)
+    base = _work_out(repo, work, want_list=wanted, has_local_media=bool(assets), samples=samples)
+    previews = []
+    playable: dict[str, bool] = {}
+    for sample in samples:
+        asset = sample.asset
+        if asset and asset.id not in playable:
+            playable[asset.id] = _local_play_path(repo, asset) is not None
+        previews.append(
+            WorkSamplePreviewOut(
+                url=sample.url,
+                sample_id=sample.sample_id,
+                asset_id=asset.id if asset else None,
+                content_revision=sample.revision,
+                version_id=asset.id if asset and playable[asset.id] else None,
+                timestamp_seconds=sample.timestamp_seconds,
+            )
+        )
     magnets = [WorkMagnetOut.model_validate(item) for item in repo.list_work_magnets(work.id)]
     javranking = None
     if data_dir is not None and work.primary_code:
@@ -5939,8 +6232,13 @@ def _work_detail_out(repo: Repository, work: Work, app_runtime: Runtime) -> Work
                 ],
                 compact_badge=info.compact_badge,
             )
-    return WorkDetailOut(**base.model_dump(), assets=assets, magnets=magnets, javranking=javranking)
-
+    return WorkDetailOut(
+        **base.model_dump(),
+        assets=assets,
+        sample_previews=previews,
+        magnets=magnets,
+        javranking=javranking,
+    )
 
 
 def _display_tags(work: Work) -> list[str]:
@@ -5954,7 +6252,6 @@ def _display_tags(work: Work) -> list[str]:
         series=work.series,
         tags=work.tags,
     )
-
 
 
 def _javranking_thumb_url(
@@ -5982,7 +6279,6 @@ def _work_display_artwork(work: Work, kind: str, *, data_dir: Path | None = None
     """Cover URL for API payloads — delegates to shared artwork resolver."""
 
     return resolve_work_display_image(work, kind, data_dir=data_dir)
-
 
 
 def _organize_entities(repo: Repository, asset_id: str) -> tuple[MediaAsset, Work, Library]:
@@ -6037,10 +6333,7 @@ def _library_plan_items(
         ):
             if not _strict_jav_organize_candidate(repo, asset, work):
                 continue
-        elif (
-            work.family != ContentFamily.JAV.value
-            and not _strict_non_jav_organize_candidate(asset, work)
-        ):
+        elif work.family != ContentFamily.JAV.value and not _strict_non_jav_organize_candidate(asset, work):
             continue
         plan = organizer.plan(
             asset=asset,
@@ -6169,8 +6462,7 @@ def _strict_jav_organize_candidate(
         return False
     if require_cached_artwork:
         return any(
-            isinstance((local_path := item.get("local_path")), str)
-            and Path(local_path).is_file()
+            isinstance((local_path := item.get("local_path")), str) and Path(local_path).is_file()
             for item in work.artwork
         )
     return any(isinstance(item.get("url"), str) for item in work.artwork)
@@ -6188,8 +6480,7 @@ def _strict_non_jav_organize_candidate(
         family = ContentFamily(work.family)
     except ValueError:
         return False
-    if (family is ContentFamily.JAV or work.category != category_for_family(family).value
-            or work.primary_code):
+    if family is ContentFamily.JAV or work.category != category_for_family(family).value or work.primary_code:
         return False
 
     hints = IdentityHints.model_validate(asset.hints)
@@ -6255,10 +6546,7 @@ def _asset_organize_plan(
     ):
         if not _strict_jav_organize_candidate(repo, asset, work):
             raise ValueError("JAV work is not remotely verified or has incomplete metadata/artwork")
-    elif (
-        work.family != ContentFamily.JAV.value
-        and not _strict_non_jav_organize_candidate(asset, work)
-    ):
+    elif work.family != ContentFamily.JAV.value and not _strict_non_jav_organize_candidate(asset, work):
         requirement = "confirmed directory actor and local screenshot"
         if Path(asset.path).suffix.casefold() == ".strm":
             requirement = "confirmed directory actor and a valid STRM locator"
@@ -6326,9 +6614,7 @@ async def _ensure_artwork_cached(work: Work, app_runtime: Runtime, repo: Reposit
             for item in work.artwork
         )
         # Still run acquire when local_path is set but file missing, or to adopt cache.
-        if needs or any(
-            isinstance(item, dict) and isinstance(item.get("url"), str) for item in work.artwork
-        ):
+        if needs or any(isinstance(item, dict) and isinstance(item.get("url"), str) for item in work.artwork):
             repo.commit()
             _, local_paths = await ArtworkStore(
                 app_runtime.settings.data_dir / "artwork",
@@ -6380,7 +6666,6 @@ def _batch_plan_out(plans: list[OperationPlan]) -> BatchPlanOut:
     )
 
 
-
 _SWIPE_ENTRY_HTML = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -6426,6 +6711,7 @@ from .intake_core import router as _intake_core_router  # noqa: E402 - needs rou
 from .swipe_proxy import create_swipe_proxy_router  # noqa: E402
 
 app.include_router(build_catalog_router(runtime))
+app.include_router(build_scene_router(runtime, _LOCAL_WEB_VIDEO))
 app.include_router(build_tag_dictionary_router(runtime))
 app.include_router(build_media_router(runtime))
 app.include_router(build_tvbox_router(runtime, management=True))

@@ -160,11 +160,7 @@ def _hierarchical_local_metadata(
     except ValueError:
         return None, ()
 
-    descendants = [
-        value
-        for raw in relative_to_actor.parts[:-1]
-        if (value := _clean_hierarchy_segment(raw))
-    ]
+    descendants = [value for raw in relative_to_actor.parts[:-1] if (value := _clean_hierarchy_segment(raw))]
     if not descendants:
         return None, ()
     raw_stem = _remove_site_prefix(path.stem)

@@ -53,13 +53,14 @@ from ..enums import (
     IdentityKind,
     MatchDecision,
     MediaCategory,
+    QueryMode,
     RecognitionScope,
     TaskStatus,
 )
 from ..filename_tags import filename_tags
 from ..identity import normalize_identity_value
 from ..matching import candidate_sort_key
-from ..normalize_code import catalog_code_key, is_format_equivalent, ranking_code_key
+from ..normalize_code import catalog_code_key, is_format_equivalent, normalize_query, ranking_code_key
 from ..tags import canonicalize_tag, tag_id, tag_matches, tag_tree_ids
 from .catalog_index import initialize_catalog_index
 from .classification_migration import migrate_classifications
@@ -93,6 +94,7 @@ from .models import (
     utc_now,
 )
 from .people_index_schema import init_people_index
+from .person_keys import resolve_person_ids
 from .tag_index import initialize_tag_index
 
 LOCKABLE_WORK_FIELDS = frozenset(
@@ -159,6 +161,7 @@ def _apply_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> Non
     """
 
     dbapi_connection.create_function("mdc_code_key", 1, catalog_code_key, deterministic=True)
+    dbapi_connection.create_function("mdc_query", 1, normalize_query, deterministic=True)
     dbapi_connection.create_function("mdc_ranking_key", 1, ranking_code_key, deterministic=True)
     dbapi_connection.create_function("mdc_shuffle_key", 2, _shuffle_key, deterministic=True)
     dbapi_connection.create_function("mdc_casefold", 1, str.casefold, deterministic=True)
@@ -218,15 +221,18 @@ class Database:
                 connection.exec_driver_sql(
                     "ALTER TABLE tvbox_bindings ADD COLUMN needs_rotation BOOLEAN NOT NULL DEFAULT 0"
                 )
-            columns = {row[1] for row in connection.exec_driver_sql(
-                "PRAGMA table_info(catalog_classification_terms)",
-            )}
+            columns = {
+                row[1]
+                for row in connection.exec_driver_sql(
+                    "PRAGMA table_info(catalog_classification_terms)",
+                )
+            }
             if "tag_id" not in columns:
                 connection.exec_driver_sql("ALTER TABLE catalog_classification_terms ADD COLUMN tag_id TEXT")
         with self.engine.begin() as connection:
-            merge_columns = {str(row[1]) for row in connection.exec_driver_sql(
-                "PRAGMA table_info(catalog_person_merges)"
-            )}
+            merge_columns = {
+                str(row[1]) for row in connection.exec_driver_sql("PRAGMA table_info(catalog_person_merges)")
+            }
             if "previous_revisions" not in merge_columns:
                 connection.exec_driver_sql(
                     "ALTER TABLE catalog_person_merges ADD COLUMN "
@@ -238,9 +244,14 @@ class Database:
         with self.engine.begin() as connection:
             init_people_index(connection)
             for prefix, tables in (
-                ("catalog_projection", (
-                    "catalog_people", "catalog_person_references", "catalog_person_credits",
-                )),
+                (
+                    "catalog_projection",
+                    (
+                        "catalog_people",
+                        "catalog_person_references",
+                        "catalog_person_credits",
+                    ),
+                ),
                 ("catalog_people", ("actors", "works", "work_actors")),
             ):
                 for table in tables:
@@ -299,18 +310,12 @@ class Database:
             if "rating_count" not in work_columns:
                 connection.exec_driver_sql("ALTER TABLE works ADD COLUMN rating_count INTEGER")
             if "rating_source" not in work_columns:
-                connection.exec_driver_sql(
-                    "ALTER TABLE works ADD COLUMN rating_source VARCHAR(100)"
-                )
+                connection.exec_driver_sql("ALTER TABLE works ADD COLUMN rating_source VARCHAR(100)")
             if "reviews" not in work_columns:
-                connection.exec_driver_sql(
-                    "ALTER TABLE works ADD COLUMN reviews JSON NOT NULL DEFAULT '[]'"
-                )
+                connection.exec_driver_sql("ALTER TABLE works ADD COLUMN reviews JSON NOT NULL DEFAULT '[]'")
             if "original_plot" not in work_columns:
                 connection.exec_driver_sql("ALTER TABLE works ADD COLUMN original_plot TEXT")
-            connection.exec_driver_sql(
-                "CREATE INDEX IF NOT EXISTS ix_works_created_at ON works (created_at)"
-            )
+            connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_works_created_at ON works (created_at)")
             asset_columns = {
                 str(row[1]) for row in connection.exec_driver_sql("PRAGMA table_info(media_assets)")
             }
@@ -322,17 +327,20 @@ class Database:
                 connection.exec_driver_sql(
                     "ALTER TABLE media_assets ADD COLUMN modified_ns INTEGER NOT NULL DEFAULT 0"
                 )
+            if "local_file_id" not in asset_columns:
+                connection.exec_driver_sql("ALTER TABLE media_assets ADD COLUMN local_file_id VARCHAR(64)")
+                connection.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_media_assets_local_file_id ON media_assets (local_file_id)"
+                )
+            if "scan_revision" not in asset_columns:
+                connection.exec_driver_sql("ALTER TABLE media_assets ADD COLUMN scan_revision VARCHAR(64)")
             if "media_info" not in asset_columns:
                 connection.exec_driver_sql(
                     "ALTER TABLE media_assets ADD COLUMN media_info JSON NOT NULL DEFAULT '{}'"
                 )
-            actor_columns = {
-                str(row[1]) for row in connection.exec_driver_sql("PRAGMA table_info(actors)")
-            }
+            actor_columns = {str(row[1]) for row in connection.exec_driver_sql("PRAGMA table_info(actors)")}
             if "x_handle" not in actor_columns:
-                connection.exec_driver_sql(
-                    "ALTER TABLE actors ADD COLUMN x_handle VARCHAR(100)"
-                )
+                connection.exec_driver_sql("ALTER TABLE actors ADD COLUMN x_handle VARCHAR(100)")
             offline_columns = {
                 str(row[1]) for row in connection.exec_driver_sql("PRAGMA table_info(pan_offline_tasks)")
             }
@@ -393,7 +401,6 @@ class Database:
             raise
         finally:
             session.close()
-
 
 
 _KANA_RE = re.compile(r"[\u3040-\u30ff]")
@@ -585,11 +592,14 @@ class Repository:
         self._session.add(LibraryScanItem(task_id=task_id, path_key=key, obsolete_codes=list(obsolete_codes)))
 
     def inherit_library_scan_items(self, task_id: str, previous_task_id: str) -> None:
-        self._session.execute(sqlite_insert(LibraryScanItem).from_select(
-            ["task_id", "path_key", "obsolete_codes"],
-            select(literal(task_id), LibraryScanItem.path_key, LibraryScanItem.obsolete_codes)
-            .where(LibraryScanItem.task_id == previous_task_id),
-        ))
+        self._session.execute(
+            sqlite_insert(LibraryScanItem).from_select(
+                ["task_id", "path_key", "obsolete_codes"],
+                select(literal(task_id), LibraryScanItem.path_key, LibraryScanItem.obsolete_codes).where(
+                    LibraryScanItem.task_id == previous_task_id
+                ),
+            )
+        )
 
     def clear_library_scan_items(self, task_id: str) -> None:
         self._session.execute(delete(LibraryScanItem).where(LibraryScanItem.task_id == task_id))
@@ -714,6 +724,21 @@ class Repository:
             existing.duration_seconds = duration_seconds
             existing.media_info = (media_info or MediaTechnicalInfo()).model_dump(mode="json")
             existing.oshash = oshash
+            decision = existing.hints.get("alias_evidence")
+            if existing.work_id and decision in (["manual-independent"], ["manual-choice"]):
+                # Later siblings may look like a volume stack. Preserve the
+                # resolved identity while refreshing technical and path hints.
+                code = existing.hints.get("code")
+                hints = hints.model_copy(
+                    update={
+                        "term": existing.hints["term"],
+                        "mode": QueryMode.CODE if code else QueryMode.TEXT,
+                        "code": code,
+                        "possible_volume_code": None,
+                        "ambiguous_move": False,
+                        "alias_evidence": tuple(decision),
+                    }
+                )
             existing.hints = hints.model_dump(mode="json")
             if existing.state == AssetState.IGNORED.value:
                 existing.state = AssetState.NEW.value
@@ -739,8 +764,8 @@ class Repository:
         self._session.flush()
         return asset, True
 
-    def get_asset(self, asset_id: str) -> MediaAsset | None:
-        return self._session.get(MediaAsset, asset_id)
+    def get_asset(self, asset_id: str, *, refresh: bool = False) -> MediaAsset | None:
+        return self._session.get(MediaAsset, asset_id, populate_existing=refresh)
 
     def get_asset_by_path(self, path: str) -> MediaAsset | None:
         absolute = str(Path(path).resolve())
@@ -750,13 +775,49 @@ class Repository:
         """Read one discovered batch. The scanner already resolved the root and skipped links."""
         if not paths:
             return {}
-        statement = select(MediaAsset).where(MediaAsset.path.in_([str(path) for path in paths])).options(
-            load_only(
-                MediaAsset.path, MediaAsset.size, MediaAsset.modified_ns, MediaAsset.state,
-                MediaAsset.work_id, MediaAsset.sidecar_state, MediaAsset.error,
+        statement = (
+            select(MediaAsset)
+            .where(MediaAsset.path.in_([str(path) for path in paths]))
+            .options(
+                load_only(
+                    MediaAsset.path,
+                    MediaAsset.size,
+                    MediaAsset.modified_ns,
+                    MediaAsset.state,
+                    MediaAsset.work_id,
+                    MediaAsset.sidecar_state,
+                    MediaAsset.error,
+                    MediaAsset.scan_revision,
+                )
             )
         )
         return {Path(asset.path): asset for asset in self._session.scalars(statement)}
+
+    def library_has_assets(self, library_id: str) -> bool:
+        return (
+            self._session.scalar(
+                select(MediaAsset.id)
+                .where(
+                    MediaAsset.library_id == library_id,
+                    MediaAsset.visible,
+                )
+                .limit(1)
+            )
+            is not None
+        )
+
+    def scan_move_candidates(self, library_id: str, local_file_id: str) -> list[MediaAsset]:
+        """Consult the previous scan within this library only. Two hits already veto a move."""
+        return list(
+            self._session.scalars(
+                select(MediaAsset)
+                .where(
+                    MediaAsset.library_id == library_id,
+                    MediaAsset.local_file_id == local_file_id,
+                )
+                .limit(2)
+            )
+        )
 
     def list_assets(self, *, state: str | None = None) -> list[MediaAsset]:
         statement = select(MediaAsset)
@@ -892,6 +953,26 @@ class Repository:
         self._upsert_snapshot(work, record)
         self.attach_asset_to_work(asset, work)
         candidate.state = CandidateState.ACCEPTED.value
+        if any(item.get("kind") == "manual_independent" for item in candidate.evidence):
+            asset.hints = {
+                **asset.hints,
+                "term": record.title,
+                "mode": "text",
+                "code": None,
+                "possible_volume_code": None,
+                "ambiguous_move": False,
+                "alias_evidence": ["manual-independent"],
+            }
+        elif asset.hints.get("possible_volume_code") or asset.hints.get("ambiguous_move"):
+            asset.hints = {
+                **asset.hints,
+                "term": record.code or record.title,
+                "code": record.code,
+                "mode": "code" if record.code else "text",
+                "possible_volume_code": None,
+                "ambiguous_move": False,
+                "alias_evidence": ["manual-choice"],
+            }
         for other in self.list_candidates(asset.id):
             if other.id != candidate.id and other.state == CandidateState.PENDING.value:
                 other.state = CandidateState.REJECTED.value
@@ -1003,7 +1084,11 @@ class Repository:
         return ProviderRecord.model_validate(candidate.record) if candidate is not None else None
 
     def upsert_provider_record(
-        self, record: ProviderRecord, *, overwrite: bool, ranked_cast: bool = False,
+        self,
+        record: ProviderRecord,
+        *,
+        overwrite: bool,
+        ranked_cast: bool = False,
     ) -> Work:
         work = self._resolve_existing_work(record)
         if work is None:
@@ -1015,6 +1100,19 @@ class Repository:
         self.sync_work_collections(work)
         self._session.flush()
         return work
+
+    def append_work_reviews(self, work: Work, reviews: tuple[ReviewHighlight, ...]) -> bool:
+        """Merge a review-only response without replacing the provider's full snapshot."""
+        current = work.reviews or []
+        if _field_locked(work, "reviews") or len(current) >= 20:
+            return False
+        merged = _merge_reviews(current, reviews, replace=False)
+        if merged == current:
+            return False
+        work.reviews = merged
+        work.field_sources = {"reviews": str(merged[len(current)]["provider"]), **(work.field_sources or {})}
+        self._session.flush()
+        return True
 
     def merge_provider_into_work(
         self,
@@ -1044,8 +1142,11 @@ class Repository:
         code_owner = self.find_work_by_code(record.code) if record.code else None
         if provider_owner is not None and (
             (code_owner is not None and provider_owner.id != code_owner.id)
-            or (provider_owner.primary_code and record.code
-                and not is_format_equivalent(provider_owner.primary_code, record.code))
+            or (
+                provider_owner.primary_code
+                and record.code
+                and not is_format_equivalent(provider_owner.primary_code, record.code)
+            )
         ):
             raise ProviderIdentityConflict("provider identity conflicts with the catalog code")
         return provider_owner or code_owner
@@ -1067,9 +1168,7 @@ class Repository:
         work = self.get_work(work_id)
         if work is None:
             return False
-        self._session.execute(
-            update(MediaAsset).where(MediaAsset.work_id == work_id).values(work_id=None)
-        )
+        self._session.execute(update(MediaAsset).where(MediaAsset.work_id == work_id).values(work_id=None))
         for model in (
             ExternalIdentity,
             WorkActor,
@@ -1117,7 +1216,8 @@ class Repository:
                 Work.family != ContentFamily.JAV.value,
                 or_(
                     Work.category != MediaCategory.JAPAN.value,
-                    Work.primary_code.is_(None), Work.primary_code == "",
+                    Work.primary_code.is_(None),
+                    Work.primary_code == "",
                 ),
             )
         if lean:
@@ -1159,9 +1259,11 @@ class Repository:
                     if isinstance(collection_kind, CollectionKind)
                     else str(collection_kind)
                 )
-                statement = statement.where(Collection.kind.in_(
-                    ("studio", "organization") if kind == "studio" else (kind,),
-                ))
+                statement = statement.where(
+                    Collection.kind.in_(
+                        ("studio", "organization") if kind == "studio" else (kind,),
+                    )
+                )
             if collection_name:
                 statement = statement.where(
                     Collection.normalized_name == normalize_collection_name(collection_name)
@@ -1262,25 +1364,42 @@ class Repository:
         return [(actor, work) for actor, work in self._session.execute(statement)]
 
     def subscription_credits(
-        self, names: Mapping[str, str], *, details: bool = False,
+        self,
+        names: Mapping[str, str],
+        *,
+        details: bool = False,
     ) -> dict[str, list[SubscriptionCredit]]:
         """Resolve stable actor IDs first, with a name fallback for legacy subscriptions."""
         if not names:
             return {}
+        profiles = resolve_person_ids(self._session, names)
+        result = self._profile_subscription_credits(profiles, details=details) if profiles else {}
+        names = {key: name for key, name in names.items() if key not in profiles}
+        if not names:
+            return result
         # A single JSON parameter keeps large selections below SQLite's bind limit.
-        requested = func.json_each(json.dumps({
-            key: _normalize_actor_name(name) for key, name in names.items()
-        })).table_valued("key", "value")
+        requested = func.json_each(
+            json.dumps({key: _normalize_actor_name(name) for key, name in names.items()})
+        ).table_valued("key", "value")
         by_id = select(Actor.id).where(Actor.id == requested.c.key).correlate(requested)
         by_name = select(Actor.id).where(Actor.normalized_name == requested.c.value).correlate(requested)
-        resolved = select(
-            requested.c.key.label("actor_key"),
-            func.coalesce(by_id.scalar_subquery(), by_name.scalar_subquery()).label("actor_id"),
-        ).select_from(requested).cte().prefix_with("MATERIALIZED")
+        resolved = (
+            select(
+                requested.c.key.label("actor_key"),
+                func.coalesce(by_id.scalar_subquery(), by_name.scalar_subquery()).label("actor_id"),
+            )
+            .select_from(requested)
+            .cte()
+            .prefix_with("MATERIALIZED")
+        )
         statement = (
             select(
-                resolved.c.actor_key, Work.id, Work.release_date, func.json_array_length(Work.actors),
-                Work.title if details else literal(""), Work.primary_code if details else literal(None),
+                resolved.c.actor_key,
+                Work.id,
+                Work.release_date,
+                func.json_array_length(Work.actors),
+                Work.title if details else literal(""),
+                Work.primary_code if details else literal(None),
             )
             .select_from(resolved)
             .join(WorkActor, WorkActor.actor_id == resolved.c.actor_id)
@@ -1289,9 +1408,71 @@ class Repository:
         )
         if details:
             statement = statement.order_by(WorkActor.position, Work.release_date, Work.title, Work.id)
-        result: dict[str, list[SubscriptionCredit]] = {key: [] for key in names}
+        for key in names:
+            result[key] = []
         for key, work_id, released, count, title, code in self._session.execute(statement):
             result[key].append(SubscriptionCredit(work_id, released, count or 0, title, code))
+        return result
+
+    def _profile_subscription_credits(
+        self,
+        profiles: Mapping[str, str],
+        *,
+        details: bool,
+    ) -> dict[str, list[SubscriptionCredit]]:
+        """Use the profile's full family and manual exclusions, even before the card index refreshes."""
+        links = self._session.execute(
+            text("""
+            WITH RECURSIVE family(actor_key, person_id) AS (
+                SELECT key, value FROM json_each(:profiles)
+                UNION
+                SELECT f.actor_key, p.id FROM family f JOIN catalog_people p ON p.merged_into=f.person_id
+            ), credits(actor_key, work_id) AS (
+                SELECT f.actor_key, c.work_id FROM family f
+                JOIN catalog_person_credits c ON c.person_id=f.person_id AND c.role='actor'
+                UNION
+                SELECT f.actor_key, a.work_id FROM family f
+                JOIN work_actors a ON a.actor_id=f.person_id
+                UNION
+                SELECT f.actor_key, w.value FROM family f JOIN catalog_people p ON p.id=f.person_id
+                JOIN json_each(coalesce(json_extract(p.edits,'$.work_ids'),
+                                        json_extract(p.document,'$.work_ids'))) w
+                UNION
+                SELECT f.actor_key, x.work_id FROM family f
+                JOIN catalog_filmography_sources s ON s.person_id=f.person_id
+                JOIN json_each(s.entries) e
+                JOIN external_identities x ON x.provider=s.provider AND x.kind='provider_id'
+                    AND x.value=json_extract(e.value,'$.native_work_id')
+                WHERE json_extract(e.value,'$.monitor')=1
+                    AND EXISTS (SELECT 1 FROM json_each(e.value,'$.roles') r WHERE r.value='actor')
+            )
+            SELECT actor_key, work_id FROM credits
+            EXCEPT
+            SELECT f.actor_key, w.value FROM family f JOIN catalog_people p ON p.id=f.person_id
+            JOIN json_each(coalesce(json_extract(p.edits,'$.excluded_work_ids'),
+                                    json_extract(p.document,'$.excluded_work_ids'))) w
+        """),
+            {"profiles": json.dumps(dict(profiles))},
+        )
+        owners: dict[str, list[str]] = {}
+        for key, work_id in links:
+            owners.setdefault(work_id, []).append(key)
+        result: dict[str, list[SubscriptionCredit]] = {key: [] for key in profiles}
+        if not owners:
+            return result
+        ids = func.json_each(json.dumps(list(owners))).table_valued("value")
+        statement = select(
+            Work.id,
+            Work.release_date,
+            func.json_array_length(Work.actors),
+            Work.title if details else literal(""),
+            Work.primary_code if details else literal(None),
+        ).where(Work.id.in_(select(ids.c.value)))
+        if details:
+            statement = statement.order_by(Work.release_date, Work.title, Work.id)
+        for work_id, released, count, title, code in self._session.execute(statement):
+            for key in owners[work_id]:
+                result[key].append(SubscriptionCredit(work_id, released, count or 0, title, code))
         return result
 
     def release_dates_for_actor(self, *, name: str, actor_id: str | None = None) -> list[date | None]:
@@ -1331,11 +1512,15 @@ class Repository:
         )
         return list(self._session.scalars(statement))
 
-
     def work_ids_with_local_media(self, work_ids: Iterable[str] | None = None) -> set[str]:
-        statement = select(MediaAsset.work_id).where(
-            MediaAsset.visible, MediaAsset.work_id.is_not(None),
-        ).distinct()
+        statement = (
+            select(MediaAsset.work_id)
+            .where(
+                MediaAsset.visible,
+                MediaAsset.work_id.is_not(None),
+            )
+            .distinct()
+        )
         if work_ids is not None:
             ids = set(work_ids)
             if not ids:
@@ -1348,7 +1533,8 @@ class Repository:
         rows = self._session.execute(
             select(MediaAsset.id, MediaAsset.path, Library.root_path)
             .join(Library, Library.id == MediaAsset.library_id)
-            .where(MediaAsset.work_id == work_id, MediaAsset.visible).order_by(MediaAsset.path)
+            .where(MediaAsset.work_id == work_id, MediaAsset.visible)
+            .order_by(MediaAsset.path)
         )
         return [LocalMediaFile(identity, path, root) for identity, path, root in rows]
 
@@ -1499,8 +1685,10 @@ class Repository:
 
     def first_asset_for_work(self, work_id: str) -> MediaAsset | None:
         return self._session.scalar(
-            select(MediaAsset).where(MediaAsset.work_id == work_id, MediaAsset.visible)
-            .order_by(MediaAsset.created_at).limit(1)
+            select(MediaAsset)
+            .where(MediaAsset.work_id == work_id, MediaAsset.visible)
+            .order_by(MediaAsset.created_at)
+            .limit(1)
         )
 
     def get_work(self, work_id: str) -> Work | None:
@@ -1521,7 +1709,11 @@ class Repository:
         )
 
     def find_work_by_provider_identity(
-        self, provider: str, value: str, *, exact: bool = False,
+        self,
+        provider: str,
+        value: str,
+        *,
+        exact: bool = False,
     ) -> Work | None:
         normalized = normalize_identity_value(value)
         identity = self._session.scalar(
@@ -1553,7 +1745,8 @@ class Repository:
             select(ExternalIdentity.normalized_value, Work)
             .join(Work, Work.id == ExternalIdentity.work_id)
             .where(
-                ExternalIdentity.provider == "global", ExternalIdentity.kind == IdentityKind.CODE.value,
+                ExternalIdentity.provider == "global",
+                ExternalIdentity.kind == IdentityKind.CODE.value,
                 ExternalIdentity.normalized_value.in_(set(normalized.values())),
             )
         )
@@ -1572,13 +1765,10 @@ class Repository:
                     found.setdefault(work.primary_code, work)
         return found
 
-
     def list_work_magnets(self, work_id: str) -> list[WorkMagnet]:
         return list(
             self._session.scalars(
-                select(WorkMagnet)
-                .where(WorkMagnet.work_id == work_id)
-                .order_by(WorkMagnet.created_at.desc())
+                select(WorkMagnet).where(WorkMagnet.work_id == work_id).order_by(WorkMagnet.created_at.desc())
             )
         )
 
@@ -1601,9 +1791,9 @@ class Repository:
             digest = info_hash.strip().upper()
             if seen is None:
                 # Read the work's covering index once, before any inserts can autoflush.
-                seen = set(self._session.scalars(
-                    select(WorkMagnet.info_hash).where(WorkMagnet.work_id == work.id)
-                ))
+                seen = set(
+                    self._session.scalars(select(WorkMagnet.info_hash).where(WorkMagnet.work_id == work.id))
+                )
             if digest in seen:
                 continue
             seen.add(digest)
@@ -1701,9 +1891,7 @@ class Repository:
         if backend == "openlist":
             stmt = stmt.where(PanOfflineTask.backend == "openlist")
         elif backend is not None:
-            stmt = stmt.where(
-                or_(PanOfflineTask.backend.is_(None), PanOfflineTask.backend != "openlist")
-            )
+            stmt = stmt.where(or_(PanOfflineTask.backend.is_(None), PanOfflineTask.backend != "openlist"))
         return list(self._session.scalars(stmt))
 
     def find_pan_offline_by_hash(self, work_id: str, info_hash: str) -> PanOfflineTask | None:
@@ -1732,12 +1920,16 @@ class Repository:
 
         parts = path.strip("/").split("/")
         parents = ["/" + "/".join(parts[:end]) for end in range(1, len(parts) + 1)]
-        stmt = select(PanOfflineTask.strm_path).where(
-            PanOfflineTask.backend == "openlist",
-            PanOfflineTask.status.in_(("done", "completed")),
-            PanOfflineTask.remote_path.in_(parents),
-            PanOfflineTask.strm_path.is_not(None),
-        ).distinct()
+        stmt = (
+            select(PanOfflineTask.strm_path)
+            .where(
+                PanOfflineTask.backend == "openlist",
+                PanOfflineTask.status.in_(("done", "completed")),
+                PanOfflineTask.remote_path.in_(parents),
+                PanOfflineTask.strm_path.is_not(None),
+            )
+            .distinct()
+        )
         return [value for value in self._session.scalars(stmt) if value]
 
     def find_pan_offline_task_by_info_hash(self, info_hash: str) -> PanOfflineTask | None:
@@ -1889,10 +2081,7 @@ class Repository:
         retained = [
             dict(item)
             for item in work.artwork
-            if not (
-                item.get("source") == "local-screenshot"
-                and item.get("asset_id") == asset_id
-            )
+            if not (item.get("source") == "local-screenshot" and item.get("asset_id") == asset_id)
         ]
         generated = [
             {
@@ -1930,13 +2119,9 @@ class Repository:
             return
 
         retained = [dict(item) for item in work.artwork]
-        existing_urls = {
-            str(item.get("url")) for item in retained if isinstance(item.get("url"), str)
-        }
+        existing_urls = {str(item.get("url")) for item in retained if isinstance(item.get("url"), str)}
         existing_paths = {
-            str(item.get("local_path"))
-            for item in retained
-            if isinstance(item.get("local_path"), str)
+            str(item.get("local_path")) for item in retained if isinstance(item.get("local_path"), str)
         }
         merged = list(retained)
         for sample in samples:
@@ -2180,10 +2365,7 @@ class Repository:
         if can_write("title", overwrite or not work.title):
             work.title = record.title
             sources["title"] = record.provider
-        if (
-            record.original_title
-            and can_write("original_title", overwrite or not work.original_title)
-        ):
+        if record.original_title and can_write("original_title", overwrite or not work.original_title):
             work.original_title = record.original_title
             sources["original_title"] = record.provider
         if not only_missing and record.code and (overwrite or not work.primary_code):
@@ -2196,21 +2378,16 @@ class Repository:
         if category is MediaCategory.OTHER:
             category = category_for_family(record.family)
         if (
-            not only_missing and category is not MediaCategory.OTHER
+            not only_missing
+            and category is not MediaCategory.OTHER
             and (overwrite or work.category == MediaCategory.OTHER.value)
         ):
             work.category = category.value
             sources["category"] = record.provider
-        if (
-            record.release_date
-            and can_write("release_date", overwrite or work.release_date is None)
-        ):
+        if record.release_date and can_write("release_date", overwrite or work.release_date is None):
             work.release_date = record.release_date
             sources["release_date"] = record.provider
-        if (
-            record.runtime_seconds
-            and can_write("runtime_seconds", overwrite or work.runtime_seconds is None)
-        ):
+        if record.runtime_seconds and can_write("runtime_seconds", overwrite or work.runtime_seconds is None):
             work.runtime_seconds = record.runtime_seconds
             sources["runtime_seconds"] = record.provider
         if record.studio and can_write("studio", overwrite or not work.studio):
@@ -2228,7 +2405,8 @@ class Repository:
                 work.plot = synopsis
                 sources["plot"] = record.provider
             if (
-                synopsis and "original_plot" in missing
+                synopsis
+                and "original_plot" in missing
                 and (record.language == "ja" or _looks_japanese(synopsis))
             ):
                 work.original_plot = synopsis
@@ -2287,7 +2465,9 @@ class Repository:
                 samples = tuple(item for item in record.artwork if item.kind == "sample")
                 if samples:
                     work.artwork = _merge_artwork(
-                        work.artwork, record.model_copy(update={"artwork": samples}), replace=False,
+                        work.artwork,
+                        record.model_copy(update={"artwork": samples}),
+                        replace=False,
                     )
         if not only_missing and record.rating is not None and (overwrite or work.rating_value is None):
             work.rating_value = float(record.rating)
@@ -2378,8 +2558,13 @@ class Repository:
             # multi-row statement with seven placeholders per identity.
             self._session.add_all(
                 ExternalIdentity(
-                    id=new_id(), work_id=work.id, provider=provider, kind=kind, normalized_value=normalized,
-                    value=value, source_url=url,
+                    id=new_id(),
+                    work_id=work.id,
+                    provider=provider,
+                    kind=kind,
+                    normalized_value=normalized,
+                    value=value,
+                    source_url=url,
                 )
                 for (provider, kind, normalized), (value, url) in pending.items()
             )
@@ -2393,7 +2578,8 @@ class Repository:
             )
         )
         payload = record.model_dump(
-            mode="json", exclude={"nfo_details"} if record.nfo_details is None else None,
+            mode="json",
+            exclude={"nfo_details"} if record.nfo_details is None else None,
         )
         if snapshot is None:
             self._session.add(
@@ -2418,9 +2604,6 @@ class Repository:
     def series_names_for_work(self, work_id: str) -> tuple[str, ...]:
         return work_series_names(self._session, work_id)
 
-
-
-
     def list_collections(
         self,
         *,
@@ -2430,9 +2613,11 @@ class Repository:
         statement = select(Collection)
         if kind is not None:
             kind_value = kind.value if isinstance(kind, CollectionKind) else str(kind)
-            statement = statement.where(Collection.kind.in_(
-                ("studio", "organization") if kind_value == "studio" else (kind_value,),
-            ))
+            statement = statement.where(
+                Collection.kind.in_(
+                    ("studio", "organization") if kind_value == "studio" else (kind_value,),
+                )
+            )
         if q:
             needle = f"%{normalize_collection_name(q)}%"
             statement = statement.where(Collection.normalized_name.like(needle))
@@ -2530,16 +2715,30 @@ class Repository:
         return existing
 
     def _named_collection(self, name: str, *, kinds: tuple[str, ...]) -> Collection | None:
-        matches = list(self._session.scalars(select(Collection).where(
-            Collection.kind.in_(kinds), Collection.normalized_name == normalize_collection_name(name),
-        )))
+        matches = list(
+            self._session.scalars(
+                select(Collection).where(
+                    Collection.kind.in_(kinds),
+                    Collection.normalized_name == normalize_collection_name(name),
+                )
+            )
+        )
         if not matches:
             aliases = func.json_each(Collection.aliases).table_valued("value")
-            matches = list(self._session.scalars(select(Collection).where(
-                Collection.kind.in_(kinds), exists(select(1).select_from(aliases).where(
-                    aliases.c.value == name.strip(),
-                )),
-            )))
+            matches = list(
+                self._session.scalars(
+                    select(Collection).where(
+                        Collection.kind.in_(kinds),
+                        exists(
+                            select(1)
+                            .select_from(aliases)
+                            .where(
+                                aliases.c.value == name.strip(),
+                            )
+                        ),
+                    )
+                )
+            )
         return matches[0] if len(matches) == 1 else None
 
     def link_work_collection(self, work: Work, collection: Collection) -> None:
@@ -2553,7 +2752,6 @@ class Repository:
             self._session.add(WorkCollection(work_id=work.id, collection_id=collection.id))
             self._session.flush()
 
-    
     def merge_actors(self, *, keep_actor_id: str, drop_actor_id: str) -> Actor:
         """Merge drop_actor into keep_actor and reassign WorkActor links."""
 
@@ -2565,13 +2763,9 @@ class Repository:
             raise LookupError("actor not found")
         keep_links = {
             row.work_id: row
-            for row in self._session.scalars(
-                select(WorkActor).where(WorkActor.actor_id == keep.id)
-            )
+            for row in self._session.scalars(select(WorkActor).where(WorkActor.actor_id == keep.id))
         }
-        drop_links = list(
-            self._session.scalars(select(WorkActor).where(WorkActor.actor_id == drop.id))
-        )
+        drop_links = list(self._session.scalars(select(WorkActor).where(WorkActor.actor_id == drop.id)))
         affected_work_ids = {row.work_id for row in drop_links}
         for row in drop_links:
             if row.work_id in keep_links:
@@ -2580,9 +2774,7 @@ class Repository:
             row.actor_id = keep.id
         if affected_work_ids:
             drop_names = {
-                name.casefold()
-                for name in [drop.name, *(drop.aliases or [])]
-                if name and name.strip()
+                name.casefold() for name in [drop.name, *(drop.aliases or [])] if name and name.strip()
             }
             for work in self._session.scalars(select(Work).where(Work.id.in_(affected_work_ids))):
                 rewritten: list[str] = []
@@ -2619,13 +2811,24 @@ class Repository:
             # The historical field means maker/production credit, not proof that
             # the business is a studio, subsidiary or publishing platform.
             known = self._named_collection(work.studio, kinds=("organization", "studio"))
-            collection = known if known is not None else self.upsert_collection(
-                name=work.studio, kind=CollectionKind.ORGANIZATION,
+            collection = (
+                known
+                if known is not None
+                else self.upsert_collection(
+                    name=work.studio,
+                    kind=CollectionKind.ORGANIZATION,
+                )
             )
             self.link_work_collection(work, collection)
-            self._session.execute(sqlite_insert(CatalogWorkOrganization).values(
-                organization_id=collection.id, work_id=work.id, role="studio",
-            ).on_conflict_do_nothing())
+            self._session.execute(
+                sqlite_insert(CatalogWorkOrganization)
+                .values(
+                    organization_id=collection.id,
+                    work_id=work.id,
+                    role="studio",
+                )
+                .on_conflict_do_nothing()
+            )
             linked.append(collection)
         series = sync_field_series(self._session, work)
         if series is not None:
@@ -2659,8 +2862,6 @@ class Repository:
             "links_added": max(0, links_after - links_before),
             **{f"kind_{key}": value for key, value in by_kind.items()},
         }
-
-
 
 
 def _named_actor_list(actors: list[str] | tuple[str, ...] | None) -> list[str]:
@@ -2749,10 +2950,7 @@ def _merge_reviews(
     replace: bool,
 ) -> list[dict[str, object]]:
     values: list[dict[str, object]] = [] if replace else [dict(item) for item in current]
-    seen = {
-        (str(item.get("provider", "")), str(item.get("text", "")).strip())
-        for item in values
-    }
+    seen = {(str(item.get("provider", "")), str(item.get("text", "")).strip()) for item in values}
     for item in incoming:
         payload = item.model_dump(mode="json") if isinstance(item, ReviewHighlight) else item
         text = str(payload.get("text", "")).strip()

@@ -112,9 +112,7 @@ class RecoveryCheckpoint:
         if not isinstance(raw, dict):
             return cls()
         attempts_raw = raw.get("attempts") or []
-        attempts = [
-            RecoveryAttempt.from_dict(item) for item in attempts_raw if isinstance(item, dict)
-        ]
+        attempts = [RecoveryAttempt.from_dict(item) for item in attempts_raw if isinstance(item, dict)]
         action_raw = str(raw.get("action") or "")
         action = cast(Action, action_raw) if action_raw in {"", "cancel", "switch", "submit"} else ""
         return cls(
@@ -209,7 +207,8 @@ def load_recovery(task: PanOfflineTask) -> RecoveryCheckpoint:
             # Legacy failed rows can keep an unstarted automatic switch indefinitely.
             # Leave their history intact and allow an explicit retry with fresh candidates.
             if (
-                task.status == "failed" and state.action == "switch"
+                task.status == "failed"
+                and state.action == "switch"
                 and not (state.manual or state.removal_started or state.switch_queued_at)
             ):
                 state.action = ""

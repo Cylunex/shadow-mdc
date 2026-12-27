@@ -19,7 +19,8 @@ def test_operator_catalog_targets_and_inputs_match_the_http_schema() -> None:
     schema = app.openapi()
     operations = {
         (re.sub(r"\{[^}]+\}", "{}", path), method): operation
-        for path, methods in schema["paths"].items() for method, operation in methods.items()
+        for path, methods in schema["paths"].items()
+        for method, operation in methods.items()
     }
     assert len({item.name for item in CAPABILITIES}) == len(CAPABILITIES)
     for capability in CAPABILITIES:

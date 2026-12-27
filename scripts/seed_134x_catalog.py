@@ -14,14 +14,13 @@ import sys
 from datetime import date
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from shadow_mdc.config import Settings
-from shadow_mdc.http_clients import ExternalAsyncClient  # noqa: E402
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.enums import MediaCategory
+from shadow_mdc.http_clients import ExternalAsyncClient
 from shadow_mdc.media.artwork import ArtworkStore
 from shadow_mdc.providers.base import ProviderRegistry
 from shadow_mdc.providers.fanza import FanzaProvider
@@ -33,13 +32,13 @@ from shadow_mdc.services.non_jav_actor_catalog import (
     NonJavActorCatalogStore,
     NonJavActorProfile,
 )
+from shadow_mdc.services.post_ingest import run_script_with_post_ingest
 from shadow_mdc.services.x134_catalog import (
     BROWSER_UA,
     DEFAULT_BASE_URL,
     LIST_PATHS,
     build_catalog_snapshot,
 )
-from shadow_mdc.services.post_ingest import run_script_with_post_ingest  # noqa: E402
 
 _TAG = "134x-catalog"
 
@@ -138,9 +137,7 @@ async def _run(arguments: argparse.Namespace) -> int:
                     work = repo.get_work(seed.work_id)
                     if work is None:
                         raise LookupError(f"seeded work missing: {seed.work_id}")
-                    repo.update_work_fields(
-                        work, tags=merge_tags(work.tags or [], _TAG), lock_edited=False
-                    )
+                    repo.update_work_fields(work, tags=merge_tags(work.tags or [], _TAG), lock_edited=False)
                     art = 0
                     if not arguments.no_posters and work.artwork:
                         art_result, local_paths = await ArtworkStore(

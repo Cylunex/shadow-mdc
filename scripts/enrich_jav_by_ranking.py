@@ -12,9 +12,9 @@ Prefer website sample images (jav321/FANZA); does not invent metadata.
 
 Example::
 
-    PYTHONPATH=src .venv/bin/python scripts/enrich_jav_by_ranking.py --dry-run --limit 30
-    PYTHONPATH=src .venv/bin/python scripts/enrich_jav_by_ranking.py --phases shenzuo,yearly --years 2025,2024 --limit 50
-    PYTHONPATH=src .venv/bin/python scripts/enrich_jav_by_ranking.py --proxy http://192.168.0.110:7893 --sync-nas
+    uv run python scripts/enrich_jav_by_ranking.py --dry-run --limit 30
+    uv run python scripts/enrich_jav_by_ranking.py --phases shenzuo,yearly --years 2025,2024 --limit 50
+    uv run python scripts/enrich_jav_by_ranking.py --proxy REPLACE_WITH_PROXY_URL --sync-nas
 """
 
 from __future__ import annotations
@@ -23,45 +23,33 @@ import argparse
 import asyncio
 import json
 import os
-import subprocess
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
-import httpx
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from shadow_mdc.config import Settings  # noqa: E402
-from shadow_mdc.http_clients import ExternalAsyncClient  # noqa: E402
-from shadow_mdc.db.models import Work  # noqa: E402
-from shadow_mdc.db.repository import Database, Repository  # noqa: E402
-from shadow_mdc.domain import IdentityHints  # noqa: E402
-from shadow_mdc.enums import ContentFamily, MatchDecision, MediaCategory, QueryMode  # noqa: E402
-from shadow_mdc.identity import extract_code  # noqa: E402
-from shadow_mdc.matching import rank_candidates  # noqa: E402
-from shadow_mdc.media.artwork import ArtworkStore  # noqa: E402
-from shadow_mdc.normalize_code import normalize_code, to_comparison_key  # noqa: E402
-from shadow_mdc.providers.airav import AirAvProvider  # noqa: E402
-from shadow_mdc.providers.base import ProviderRegistry  # noqa: E402
-from shadow_mdc.providers.fanza import FanzaProvider  # noqa: E402
-from shadow_mdc.providers.jav321 import Jav321Provider  # noqa: E402
-from shadow_mdc.providers.javbus import JavBusProvider  # noqa: E402
-from shadow_mdc.providers.javdb import JavDBProvider  # noqa: E402
-from shadow_mdc.providers.javlibrary import JavLibraryProvider  # noqa: E402
-from shadow_mdc.providers.r18dev import R18DevProvider  # noqa: E402
-from shadow_mdc.services.daily_chart_seed import merge_tags  # noqa: E402
-from shadow_mdc.services.discover import DiscoverService  # noqa: E402
-from shadow_mdc.services.javranking_client import BROWSER_UA  # noqa: E402
-from shadow_mdc.services.translation import (  # noqa: E402
+from scripts._catalog_jobs import ranking_clients, refresh_work_metadata, sync_nas
+from shadow_mdc.config import Settings
+from shadow_mdc.db.models import Work
+from shadow_mdc.db.repository import Database, Repository
+from shadow_mdc.enums import ContentFamily
+from shadow_mdc.media.artwork import ArtworkStore
+from shadow_mdc.normalize_code import normalize_code, to_comparison_key
+from shadow_mdc.services.daily_chart_seed import merge_tags
+from shadow_mdc.services.discover import DiscoverService
+from shadow_mdc.services.translation import (
     GoogleTitleTranslator,
     TranslationCache,
     build_translation_backends,
 )
-from shadow_mdc.services.work_samples import count_samples, enrich_work_samples  # noqa: E402
+from shadow_mdc.services.work_samples import count_samples, enrich_work_samples
 
 TRACK_FIELDS = (
     "title",
@@ -86,19 +74,6 @@ class RankEntry:
     code: str
     title: str
     source: str
-
-
-def _http_client(settings: Settings, *, max_connections: int, proxy: str | None) -> httpx.AsyncClient:
-    return ExternalAsyncClient(
-        timeout=settings.request_timeout_seconds,
-        follow_redirects=True,
-        headers={
-            "User-Agent": BROWSER_UA,
-            "Accept-Language": "ja,zh-CN;q=0.9,en-US;q=0.8,en;q=0.7",
-        },
-        proxy=proxy if proxy is not None else settings.proxy_url,
-        limits=httpx.Limits(max_connections=max_connections, max_keepalive_connections=0),
-    )
 
 
 def field_present(work: Work, name: str) -> bool:
@@ -257,35 +232,6 @@ def build_priority_queue(
     return queue
 
 
-async def refresh_work_metadata(
-    *,
-    providers: ProviderRegistry,
-    repo: Repository,
-    work: Work,
-) -> Work:
-    code_raw = work.primary_code or ""
-    code, family = extract_code(
-        code_raw, MediaCategory(work.category) if work.category else MediaCategory.JAPAN
-    )
-    if code is None:
-        return work
-    hints = IdentityHints(
-        term=code,
-        mode=QueryMode.CODE,
-        family=family,
-        category=MediaCategory(work.category) if work.category else MediaCategory.JAPAN,
-        code=code,
-    )
-    batch = await providers.search(hints)
-    ranked = rank_candidates(hints, list(batch.records))
-    updated = work
-    for candidate in ranked:
-        if candidate.decision is not MatchDecision.ACCEPT:
-            continue
-        updated = repo.upsert_provider_record(candidate.record, overwrite=True)
-    return updated
-
-
 async def ensure_seeded(
     *,
     discover: DiscoverService,
@@ -314,24 +260,10 @@ async def ensure_seeded(
             if work is None:
                 raise LookupError(f"seeded work missing: {result.work_id}")
             return work, f"seeded:{provider}"
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             last_error = exc
             continue
     raise RuntimeError(f"seed failed for {entry.code}: {last_error}")
-
-
-def _maybe_sync_nas(*, data_dir: Path, dry_run: bool) -> int:
-    script = ROOT / "scripts" / "sync_catalog_to_nas.sh"
-    if not script.is_file():
-        print(f"sync script missing: {script}", file=sys.stderr)
-        return 2
-    env = os.environ.copy()
-    env["SOURCE_DATA_DIR"] = str(data_dir)
-    cmd = [str(script)]
-    if dry_run:
-        cmd.append("--dry-run")
-    print(f"==> post-enrich NAS sync: {' '.join(cmd)}")
-    return int(subprocess.run(cmd, cwd=str(ROOT), env=env, check=False).returncode)
 
 
 def gap_list(work: Work) -> list[str]:
@@ -370,77 +302,46 @@ async def _run(arguments: argparse.Namespace) -> int:
     if arguments.limit is not None:
         queue = queue[: max(1, arguments.limit)]
 
-    proxy = arguments.proxy if arguments.proxy else settings.proxy_url
-    client = _http_client(settings, max_connections=settings.provider_concurrency + 4, proxy=proxy)
-    provider_clients = tuple(
-        _http_client(settings, max_connections=settings.identify_concurrency + 2, proxy=proxy)
-        for _ in range(12)
-    )
-    source = iter(provider_clients)
-    provider_list = [
-        R18DevProvider(next(source), settings.r18dev_base_url, settings.request_retries),
-        FanzaProvider(next(source), settings.fanza_base_url, settings.request_retries),
-        JavBusProvider(next(source), settings.javbus_base_url, settings.request_retries),
-        Jav321Provider(next(source), settings.jav321_base_url, settings.request_retries),
-    ]
-    if proxy:
-        provider_list.extend(
-            [
-                JavDBProvider(next(source), settings.javdb_base_url, settings.request_retries),
-                JavLibraryProvider(next(source), settings.javlibrary_base_url, settings.request_retries),
-                AirAvProvider(next(source), settings.airav_base_url, settings.request_retries),
-            ]
+    async with ranking_clients(settings) as (client, providers, discover):
+        backends = build_translation_backends(
+            client,
+            google_endpoint=settings.translation_endpoint,
+            deepl_api_url=settings.translation_deepl_api_url,
+            deepl_api_key=settings.translation_deepl_api_key or settings.translation_api_key,
+            deeplx_endpoint=settings.translation_deeplx_endpoint,
+            custom_endpoint=settings.translation_custom_endpoint,
+            prefer=settings.translation_backend,
         )
-    providers = ProviderRegistry(
-        provider_list,
-        max_concurrent_calls=min(8, settings.provider_concurrency),
-    )
-    javdb = next((p for p in providers._providers.values() if isinstance(p, JavDBProvider)), None)
-    fanza = next((p for p in providers._providers.values() if isinstance(p, FanzaProvider)), None)
-    discover = DiscoverService(
-        providers, javdb, fanza, r18_settings=settings
-    )
+        translator = GoogleTitleTranslator(
+            client,
+            TranslationCache(settings.data_dir / "translations.db"),
+            enabled=settings.translation_enabled and not arguments.no_translate,
+            endpoint=settings.translation_endpoint,
+            target_language=settings.translation_target_language,
+            extra_backends=[b for b in backends if b.name != "google"],
+            translate_plot=settings.translation_plot,
+        )
 
-    backends = build_translation_backends(
-        client,
-        google_endpoint=settings.translation_endpoint,
-        deepl_api_url=settings.translation_deepl_api_url,
-        deepl_api_key=settings.translation_deepl_api_key or settings.translation_api_key,
-        deeplx_endpoint=settings.translation_deeplx_endpoint,
-        custom_endpoint=settings.translation_custom_endpoint,
-        prefer=settings.translation_backend,
-    )
-    translator = GoogleTitleTranslator(
-        client,
-        TranslationCache(settings.data_dir / "translations.db"),
-        enabled=settings.translation_enabled and not arguments.no_translate,
-        endpoint=settings.translation_endpoint,
-        target_language=settings.translation_target_language,
-        extra_backends=[b for b in backends if b.name != "google"],
-        translate_plot=settings.translation_plot,
-    )
+        summary: dict[str, Any] = {
+            "phases": phases,
+            "years": years,
+            "proxy_enabled": bool(settings.proxy_url),
+            "dry_run": arguments.dry_run,
+            "queued": len(queue),
+            "actions": {
+                "seeded": 0,
+                "refreshed": 0,
+                "translated": 0,
+                "artwork": 0,
+                "samples": 0,
+                "skipped_complete": 0,
+                "failed": 0,
+            },
+            "filled": {name: 0 for name in TRACK_FIELDS},
+            "failures": [],
+            "by_phase": {},
+        }
 
-    summary: dict[str, Any] = {
-        "phases": phases,
-        "years": years,
-        "proxy": proxy,
-        "dry_run": arguments.dry_run,
-        "queued": len(queue),
-        "actions": {
-            "seeded": 0,
-            "refreshed": 0,
-            "translated": 0,
-            "artwork": 0,
-            "samples": 0,
-            "skipped_complete": 0,
-            "failed": 0,
-        },
-        "filled": {name: 0 for name in TRACK_FIELDS},
-        "failures": [],
-        "by_phase": {},
-    }
-
-    try:
         for entry in queue:
             phase_stats = summary["by_phase"].setdefault(
                 entry.phase, {"seen": 0, "refreshed": 0, "seeded": 0, "failed": 0}
@@ -454,7 +355,7 @@ async def _run(arguments: argparse.Namespace) -> int:
                         repo=repo,
                         entry=entry,
                         dry_run=arguments.dry_run,
-                        use_javdb=bool(proxy),
+                        use_javdb=bool(settings.proxy_url),
                         seed_timeout=float(arguments.seed_timeout),
                     )
                     if seed_status.startswith("seeded"):
@@ -483,12 +384,10 @@ async def _run(arguments: argparse.Namespace) -> int:
 
                     if arguments.dry_run:
                         summary["actions"]["refreshed"] += 1
-                        print(
-                            f"[dry {entry.phase} #{entry.position}] {entry.code} gaps={before_gaps}"
-                        )
+                        print(f"[dry {entry.phase} #{entry.position}] {entry.code} gaps={before_gaps}")
                         continue
 
-                    rank_tags = (entry.phase, "ranking-enrich")
+                    rank_tags: tuple[str, ...] = (entry.phase, "ranking-enrich")
                     if entry.phase == "shenzuo":
                         rank_tags = ("javranking", "most-awarded-videos", "shenzuo")
                     repo.update_work_fields(
@@ -541,7 +440,9 @@ async def _run(arguments: argparse.Namespace) -> int:
                             max_bytes=settings.artwork_max_bytes,
                             target_count=5,
                         )
-                        summary["actions"]["samples"] += sample_result.web_downloaded + sample_result.local_generated
+                        summary["actions"]["samples"] += (
+                            sample_result.web_downloaded + sample_result.local_generated
+                        )
                         work = repo.get_work(work.id) or work
 
                     after_gaps = gap_list(work)
@@ -554,7 +455,7 @@ async def _run(arguments: argparse.Namespace) -> int:
                         flush=True,
                     )
                     await asyncio.sleep(float(arguments.delay))
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 summary["actions"]["failed"] += 1
                 phase_stats["failed"] += 1
                 summary["failures"].append(
@@ -570,12 +471,6 @@ async def _run(arguments: argparse.Namespace) -> int:
                     file=sys.stderr,
                     flush=True,
                 )
-    finally:
-        await discover.aclose()
-        await client.aclose()
-        for item in provider_clients:
-            await item.aclose()
-
     print(json.dumps(summary, ensure_ascii=False, indent=2))
 
     sync_rc = 0
@@ -585,10 +480,14 @@ async def _run(arguments: argparse.Namespace) -> int:
         "yes",
     }
     if want_sync and not arguments.dry_run:
-        sync_rc = _maybe_sync_nas(data_dir=settings.data_dir, dry_run=False)
+        sync_rc = sync_nas(data_dir=settings.data_dir, dry_run=False)
     elif want_sync and arguments.dry_run:
         print("skipping --sync-nas because this was a dry-run")
-    return sync_rc if sync_rc else (1 if summary["actions"]["failed"] and summary["actions"]["refreshed"] == 0 else 0)
+    return (
+        sync_rc
+        if sync_rc
+        else (1 if summary["actions"]["failed"] and summary["actions"]["refreshed"] == 0 else 0)
+    )
 
 
 def main() -> None:

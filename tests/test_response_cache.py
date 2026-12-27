@@ -167,6 +167,7 @@ def test_redis_when_available() -> None:
     assert cache.get_json(key) == {"hello": "world"}
     cache.invalidate(key)
 
+
 def test_stale_response_cannot_replace_a_newer_version() -> None:
     cache = ResponseCache()
     cache.set_json("page", ["current"], version="new")

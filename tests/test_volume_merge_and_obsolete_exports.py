@@ -178,10 +178,13 @@ def test_remove_export_dirs_for_code_prunes_empty_studio_parent(tmp_path: Path) 
     folder = studio / "GONE-1"
     folder.mkdir(parents=True)
     (folder / "GONE-1.strm").write_text("http://x\n", encoding="utf-8")
-    write_sidecar(folder, "GONE-1", [], work_id=None, managed={
-        name: hashlib.sha256((folder / name).read_bytes()).hexdigest()
-        for name in ('GONE-1.strm',)
-    })
+    write_sidecar(
+        folder,
+        "GONE-1",
+        [],
+        work_id=None,
+        managed={name: hashlib.sha256((folder / name).read_bytes()).hexdigest() for name in ("GONE-1.strm",)},
+    )
     removed = remove_export_dirs_for_code(root, "GONE-1")
     assert folder in removed or any(path == folder for path in removed)
     assert not folder.exists()
@@ -232,10 +235,16 @@ def test_remove_export_dirs_keeps_custom_sidecars(tmp_path: Path) -> None:
     (folder / "bonus.strm").write_text("keep\n", encoding="utf-8")
     (folder / "custom.nfo").write_text("keep\n", encoding="utf-8")
     (folder / "notes.txt").write_text("keep\n", encoding="utf-8")
-    write_sidecar(folder, "SSIS-001", [], work_id=None, managed={
-        name: hashlib.sha256((folder / name).read_bytes()).hexdigest()
-        for name in ('SSIS-001.strm', 'SSIS-001-cd2.strm', 'movie.nfo', 'poster.jpg', 'fanart.jpg')
-    })
+    write_sidecar(
+        folder,
+        "SSIS-001",
+        [],
+        work_id=None,
+        managed={
+            name: hashlib.sha256((folder / name).read_bytes()).hexdigest()
+            for name in ("SSIS-001.strm", "SSIS-001-cd2.strm", "movie.nfo", "poster.jpg", "fanart.jpg")
+        },
+    )
     remove_export_dirs_for_code(root, "SSIS-001")
     assert folder.is_dir()
     left = sorted(path.name for path in folder.iterdir())

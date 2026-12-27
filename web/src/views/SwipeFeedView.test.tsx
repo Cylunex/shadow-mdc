@@ -10,14 +10,32 @@ import { SwipeFeedView } from "./SwipeFeedView";
 
 vi.mock("../api", () => ({
   appUrl: (path: string) => path,
-  api: { swipeFeed: vi.fn(), swipeResolve: vi.fn(), swipeSites: vi.fn(), swipeCategories: vi.fn(), workPlayResolve: vi.fn() },
+  api: {
+    swipeFeed: vi.fn(),
+    swipeResolve: vi.fn(),
+    swipeSites: vi.fn(),
+    swipeCategories: vi.fn(),
+    workPlayResolve: vi.fn(),
+  },
 }));
 vi.mock("../components/CoverImage", () => ({ CoverImage: () => null }));
 vi.mock("../components/InAppPlayer", () => ({
-  InAppPlayer: ({ sources, playbackKey, onEnded, onPlaybackStarted }: {
-    sources: PlayerSource[]; playbackKey?: string; onEnded?: () => void; onPlaybackStarted?: () => void;
+  InAppPlayer: ({
+    sources,
+    playbackKey,
+    onEnded,
+    onPlaybackStarted,
+  }: {
+    sources: PlayerSource[];
+    playbackKey?: string;
+    onEnded?: () => void;
+    onPlaybackStarted?: () => void;
   }) => (
-    <div data-player-source={sources[0]?.url} data-progress={playbackKey} data-version={sources[0]?.version_id}>
+    <div
+      data-player-source={sources[0]?.url}
+      data-progress={playbackKey}
+      data-version={sources[0]?.version_id}
+    >
       <button onClick={onPlaybackStarted}>模拟起播</button>
       <button onClick={onEnded}>模拟播完</button>
     </div>
@@ -26,20 +44,33 @@ vi.mock("../components/InAppPlayer", () => ({
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
   return { promise, resolve };
 }
 
 const chosen = { id: "episode-1", title: "第一集" };
 const play = (id = "a") => ({
-  episodes: [chosen], chosen, expiresAt: null,
-  qualities: [{ url: `https://example.com/${id}.mp4`, source_id: "line", label: "默认", mime_type: "video/mp4" }],
+  episodes: [chosen],
+  chosen,
+  expiresAt: null,
+  qualities: [
+    { url: `https://example.com/${id}.mp4`, source_id: "line", label: "默认", mime_type: "video/mp4" },
+  ],
 });
 const items = ["a", "b", "c", "d"].map((id) => ({ site: "fixture", id, ticket: id, title: id }));
-const works = ["first", "second"].map((id) => workSchema.parse({
-  id, title: id, family: "fixture", category: "Other", has_local_media: true,
-  created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
-}));
+const works = ["first", "second"].map((id) =>
+  workSchema.parse({
+    id,
+    title: id,
+    family: "fixture",
+    category: "Other",
+    has_local_media: true,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  }),
+);
 
 class CardObserver {
   static instances: CardObserver[] = [];
@@ -47,13 +78,18 @@ class CardObserver {
   constructor(private callback: IntersectionObserverCallback) {
     CardObserver.instances.push(this);
   }
-  observe(target: Element) { this.targets.add(target); }
-  disconnect() { this.targets.clear(); }
+  observe(target: Element) {
+    this.targets.add(target);
+  }
+  disconnect() {
+    this.targets.clear();
+  }
   show(target: Element) {
     if (!this.targets.has(target)) return;
-    this.callback([
-      { target, isIntersecting: true, intersectionRatio: 1 } as IntersectionObserverEntry,
-    ], this as unknown as IntersectionObserver);
+    this.callback(
+      [{ target, isIntersecting: true, intersectionRatio: 1 } as IntersectionObserverEntry],
+      this as unknown as IntersectionObserver,
+    );
   }
 }
 
@@ -83,9 +119,9 @@ describe("SwipeFeedView request lifecycle", () => {
   });
 
   async function render() {
-    await act(async () => root.render(
-      <SwipeFeedView works={works} loading={false} onOpenDetail={vi.fn()} report={report} />,
-    ));
+    await act(async () =>
+      root.render(<SwipeFeedView works={works} loading={false} onOpenDetail={vi.fn()} report={report} />),
+    );
   }
 
   async function show(key: string) {
@@ -106,21 +142,61 @@ describe("SwipeFeedView request lifecycle", () => {
     return container.querySelector("[data-player-source]")?.getAttribute("data-player-source");
   }
 
+  it("restarts an expired library cursor with the same filter and seed", async () => {
+    const read = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          items: [{ id: "old", title: "old", actors: [], tags: [] }],
+          next_cursor: "expired",
+          total: 2,
+        }),
+      )
+      .mockResolvedValueOnce(Response.json({ detail: "invalid catalog cursor" }, { status: 400 }))
+      .mockResolvedValueOnce(
+        Response.json({
+          items: [{ id: "fresh", title: "fresh", actors: [], tags: [] }],
+          next_cursor: null,
+          total: 1,
+        }),
+      );
+    vi.stubGlobal("fetch", read);
+    await act(async () => root.render(<SwipeFeedView pagedLibrary onOpenDetail={vi.fn()} report={report} />));
+    await click("本库");
+    await show("old");
+    await click("分页已失效，重新加载");
+    const requests = read.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(requests.map((request) => request.cursor)).toEqual([null, "expired", null]);
+    expect(requests[2]).toEqual(requests[0]);
+    expect(container.querySelector('[data-swipe-key="fresh"]')).not.toBeNull();
+    expect(container.querySelector('[data-swipe-key="old"]')).toBeNull();
+  });
+
   it("uses one queue cursor and resolves work versions via the queue", async () => {
     await act(async () => root.render(<SwipeFeedView pagedLibrary onOpenDetail={vi.fn()} report={report} />));
     const work = { ...items[0]!, site: "queue", siteName: "本库 · 网盘" };
-    vi.mocked(api.swipeFeed).mockResolvedValueOnce({ items: [work, ...items], nextCursor: "mixed", hasMore: true })
+    vi.mocked(api.swipeFeed)
+      .mockResolvedValueOnce({ items: [work, ...items], nextCursor: "mixed", hasMore: true })
       .mockResolvedValueOnce({ items: [work, { ...items[0]!, id: "extra" }], nextCursor: null });
     await click("混刷");
-    expect(api.swipeFeed).toHaveBeenLastCalledWith(expect.objectContaining({ mode: "mixed", seed: expect.any(Number) }), expect.anything());
+    expect(api.swipeFeed).toHaveBeenLastCalledWith(
+      expect.objectContaining({ mode: "mixed", seed: expect.any(Number) }),
+      expect.anything(),
+    );
     await show("queue::a");
-    expect(api.swipeResolve).toHaveBeenCalledWith(expect.objectContaining({ site: "queue", ticket: "a" }), expect.anything());
+    expect(api.swipeResolve).toHaveBeenCalledWith(
+      expect.objectContaining({ site: "queue", ticket: "a" }),
+      expect.anything(),
+    );
     expect(api.workPlayResolve).not.toHaveBeenCalled();
     expect(container.textContent).toContain("全部来源");
     expect(container.querySelector("[data-progress]")?.getAttribute("data-progress")).toBe("work:a");
     expect(container.querySelector("[data-version]")?.getAttribute("data-version")).toBe(chosen.id);
     await show("fixture::d");
-    expect(api.swipeFeed).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: "mixed" }), expect.anything());
+    expect(api.swipeFeed).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: "mixed" }),
+      expect.anything(),
+    );
     expect(container.querySelectorAll('[data-swipe-key="queue::a"]')).toHaveLength(1);
     expect(container.querySelector('[data-swipe-key="fixture::extra"]')).toBeTruthy();
   });
@@ -128,7 +204,9 @@ describe("SwipeFeedView request lifecycle", () => {
   it("keeps the library usable when the online directory fails", async () => {
     await act(async () => root.render(<SwipeFeedView pagedLibrary onOpenDetail={vi.fn()} report={report} />));
     vi.mocked(api.swipeFeed).mockResolvedValueOnce({
-      items: [{ ...items[0]!, site: "queue" }], failures: ["在线站点"], hasMore: false,
+      items: [{ ...items[0]!, site: "queue" }],
+      failures: ["在线站点"],
+      hasMore: false,
     });
     await click("混刷");
     expect(container.querySelector('[data-swipe-key="queue::a"]')).toBeTruthy();
@@ -139,11 +217,15 @@ describe("SwipeFeedView request lifecycle", () => {
     HTMLDialogElement.prototype.showModal = vi.fn();
     HTMLDialogElement.prototype.close = vi.fn();
     const sources = Array.from({ length: 51 }, (_, id) => ({
-      id: `tube:${id}`, name: `站点${id}`, version: "tube", kind: "tube" as const,
+      id: `tube:${id}`,
+      name: `站点${id}`,
+      version: "tube",
+      kind: "tube" as const,
       capabilities: ["feed", "search", "catalog"],
     }));
     vi.mocked(api.swipeSites).mockResolvedValue({
-      sites: [...sources, { ...sources[0]!, id: "hpp:0", name: "测试插件", kind: "hpp" }], unavailable: 0,
+      sites: [...sources, { ...sources[0]!, id: "hpp:0", name: "测试插件", kind: "hpp" }],
+      unavailable: 0,
     });
     vi.mocked(api.swipeCategories).mockResolvedValue([{ id: "key", label: "今日" }]);
     await render();
@@ -166,6 +248,38 @@ describe("SwipeFeedView request lifecycle", () => {
     expect(localStorage.getItem("shadow-mdc:swipe:sources")).toEqual('["tube:50","hpp:0"]');
   });
 
+  it("uses the actual TVBox version and keeps it if an explicit switch fails", async () => {
+    const backup = { id: "b", title: "第一集", line: "备用" };
+    const card = { ...items[0]!, site: "tvbox:a" };
+    vi.mocked(api.swipeFeed).mockResolvedValueOnce({ items: [card], hasMore: false });
+    vi.mocked(api.swipeResolve)
+      .mockResolvedValueOnce({
+        ...play(),
+        chosen: backup,
+        episodes: [chosen, backup],
+        actual_source_id: "b",
+        fallback_reason: "probe_failed",
+      })
+      .mockRejectedValueOnce(Error("不可用"));
+    await render();
+    await show("tvbox:a::a");
+    expect(container.textContent).toContain("已自动切换到 备用");
+    expect(container.querySelector("[data-version]")?.getAttribute("data-version")).toBe("b");
+    const select = container.querySelector<HTMLSelectElement>('[aria-label="线路与分集"]')!;
+    await act(async () => {
+      select.selectedIndex = 0;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(api.swipeResolve).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        policy: "locked",
+        selection: { id: chosen.id, playlistId: null },
+      }),
+      expect.anything(),
+    );
+    expect(container.querySelector("[data-version]")?.getAttribute("data-version")).toBe("b");
+  });
+
   it("starts a new episode without crossing cards, and advances only when continuous play is enabled", async () => {
     const scroll = vi.fn();
     const second = { id: "episode-2", playlistId: "p", title: "第二集" };
@@ -180,9 +294,15 @@ describe("SwipeFeedView request lifecycle", () => {
       select.selectedIndex = 1;
       select.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    expect(api.swipeResolve).toHaveBeenLastCalledWith({
-      site: "fixture", ticket: "a", reason: "play", selection: { id: second.id, playlistId: "p" },
-    }, expect.any(AbortSignal));
+    expect(api.swipeResolve).toHaveBeenLastCalledWith(
+      {
+        site: "fixture",
+        ticket: "a",
+        reason: "play",
+        selection: { id: second.id, playlistId: "p" },
+      },
+      expect.any(AbortSignal),
+    );
     expect(playerUrl()).toContain("second.mp4");
     expect(container.querySelector("[data-progress]")?.getAttribute("data-progress")).toBe("fixture:a");
     expect(container.querySelector("[data-version]")?.getAttribute("data-version")).toBe('["p","episode-2"]');
@@ -202,13 +322,20 @@ describe("SwipeFeedView request lifecycle", () => {
       const ready = deferred<Awaited<ReturnType<typeof api.swipeResolve>>>();
       const pending = deferred<Awaited<ReturnType<typeof api.swipeResolve>>>();
       const resolve = vi.mocked(api.swipeResolve);
-      resolve.mockResolvedValueOnce(play()).mockReturnValueOnce(ready.promise).mockReturnValueOnce(pending.promise);
+      resolve
+        .mockResolvedValueOnce(play())
+        .mockReturnValueOnce(ready.promise)
+        .mockReturnValueOnce(pending.promise);
       await render();
       await show("fixture::a");
-      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
       expect(resolve).toHaveBeenCalledTimes(1);
       await click("模拟起播");
-      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
       expect(resolve.mock.calls[1]?.[0]).toMatchObject({ ticket: "b", reason: "preload" });
       await show("fixture::b");
       expect(resolve).toHaveBeenCalledTimes(2);
@@ -216,7 +343,9 @@ describe("SwipeFeedView request lifecycle", () => {
       await act(async () => ready.resolve(play("b")));
       expect(playerUrl()).toContain("b.mp4");
       await click("模拟起播");
-      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
       expect(resolve.mock.calls[2]?.[0]).toMatchObject({ ticket: "c", reason: "preload" });
       await click("连播");
       expect(resolve.mock.calls[2]?.[1]?.aborted).toBe(true);
@@ -244,7 +373,9 @@ describe("SwipeFeedView request lifecycle", () => {
     await render();
     await show("fixture::b");
     const signal = vi.mocked(api.swipeResolve).mock.calls[0]?.[1];
-    await act(async () => page.resolve({ items: [{ site: "fixture", ticket: "e", id: "e" }], hasMore: false }));
+    await act(async () =>
+      page.resolve({ items: [{ site: "fixture", ticket: "e", id: "e" }], hasMore: false }),
+    );
     expect(api.swipeResolve).toHaveBeenCalledTimes(1);
     expect(signal?.aborted).toBe(false);
     await act(async () => resolve.resolve(play("b")));
@@ -268,9 +399,7 @@ describe("SwipeFeedView request lifecycle", () => {
 
   it("aborts old requests and clears the resolving indicator on a cache hit", async () => {
     const pending = deferred<Awaited<ReturnType<typeof api.swipeResolve>>>();
-    vi.mocked(api.swipeResolve)
-      .mockResolvedValueOnce(play())
-      .mockReturnValueOnce(pending.promise);
+    vi.mocked(api.swipeResolve).mockResolvedValueOnce(play()).mockReturnValueOnce(pending.promise);
     await render();
     await show("fixture::a");
     await show("fixture::b");
@@ -331,26 +460,34 @@ describe("SwipeFeedView request lifecycle", () => {
 
   it("normalizes identifiers and removes duplicate cards within a page", async () => {
     vi.mocked(api.swipeFeed).mockResolvedValue({
-      items: [{ site: "fixture", id: 1, ticket: "x" }, { site: "fixture", id: "1", ticket: "y" }], hasMore: false,
+      items: [
+        { site: "fixture", id: 1, ticket: "x" },
+        { site: "fixture", id: "1", ticket: "y" },
+      ],
+      hasMore: false,
     });
     await render();
     expect(container.querySelectorAll("[data-swipe-key]")).toHaveLength(1);
     await show("fixture::1");
     expect(api.swipeResolve).toHaveBeenCalledWith(
-      { site: "fixture", ticket: "x", selection: undefined, reason: "play" }, expect.any(AbortSignal),
+      { site: "fixture", ticket: "x", selection: undefined, reason: "play" },
+      expect.any(AbortSignal),
     );
   });
 
   it("keeps the latest library selection when responses arrive out of order", async () => {
     const first = deferred<Awaited<ReturnType<typeof api.workPlayResolve>>>();
     const second = deferred<Awaited<ReturnType<typeof api.workPlayResolve>>>();
-    vi.mocked(api.workPlayResolve).mockImplementation((id) => id === "first" ? first.promise : second.promise);
+    vi.mocked(api.workPlayResolve).mockImplementation((id) =>
+      id === "first" ? first.promise : second.promise,
+    );
     await render();
     await click("本库");
     await click("在线播放", container.querySelector('[data-swipe-key="first"]')!);
     await click("在线播放", container.querySelector('[data-swipe-key="second"]')!);
     const source = (id: string) => ({
-      work_id: id, emby_in_library: false,
+      work_id: id,
+      emby_in_library: false,
       sources: [{ kind: "vod", label: id, url: `https://example.com/${id}.mp4`, playable_in_app: true }],
     });
     await act(async () => second.resolve(source("second")));

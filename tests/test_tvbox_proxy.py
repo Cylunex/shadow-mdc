@@ -30,8 +30,12 @@ async def test_https_proxy_forwards_query_body_once(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(httpcore.AsyncHTTPConnection, "handle_async_request", send)
     proxy = httpx.URL("http://proxy.example.com:8080")
     async with tvbox_http.open_remote(
-        "https://example.com/query", allow_http=False, method="POST", content=b"q=one",
-        allowed_hosts=frozenset({"example.com"}), proxy=proxy,
+        "https://example.com/query",
+        allow_http=False,
+        method="POST",
+        content=b"q=one",
+        allowed_hosts=frozenset({"example.com"}),
+        proxy=proxy,
     ) as (url, response):
         assert url.path == "/result" and await response.aread() == b"done"
     assert traffic == [(b"POST", b"q=one"), (b"GET", b"")]
@@ -49,8 +53,7 @@ async def test_proxy_connects_to_pinned_ip_and_preserves_origin_headers(
             await writer.drain()
             traffic.append(await reader.readuntil(b"\r\n\r\n"))
             writer.write(
-                b"HTTP/1.1 206 Partial Content\r\n"
-                b"Content-Range: bytes 0-2/12\r\nContent-Length: 3\r\n\r\nabc"
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-2/12\r\nContent-Length: 3\r\n\r\nabc"
             )
             await writer.drain()
         finally:
@@ -78,7 +81,9 @@ async def test_proxy_connects_to_pinned_ip_and_preserves_origin_headers(
         assert b"range: bytes=0-2\r\n" in traffic[1].lower()
         with pytest.raises(TvBoxError, match="上游连接失败或超时"):
             await tvbox_http.download(
-                "http://other.example.com/segment", allow_http=True, proxy=transport,
+                "http://other.example.com/segment",
+                allow_http=True,
+                proxy=transport,
             )
         assert len(traffic) == 2
 

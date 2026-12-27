@@ -145,9 +145,10 @@ class StrmRelay:
             ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS picks_directory ON picks(directory);
         """)
-        if path is not None and database.execute(
-            "SELECT 1 FROM metadata WHERE key='scanned'"
-        ).fetchone() is None:
+        if (
+            path is not None
+            and database.execute("SELECT 1 FROM metadata WHERE key='scanned'").fetchone() is None
+        ):
             self._restore_previous_index(database, path.with_suffix(".json"))
         return database
 
@@ -162,8 +163,10 @@ class StrmRelay:
             rows = [
                 (file_id, directory, pick, json.dumps(revision))
                 for file_id, (pick, directory, revision) in payload["picks"].items()
-                if isinstance(pick, str) and isinstance(directory, str)
-                and isinstance(revision, list) and len(revision) == 5
+                if isinstance(pick, str)
+                and isinstance(directory, str)
+                and isinstance(revision, list)
+                and len(revision) == 5
             ]
             stamp = previous.stat().st_mtime
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -181,16 +184,27 @@ class StrmRelay:
         if self._manifest_stat(root, relative) != revision:
             return []
         value = json.dumps(revision)
-        return [(entry.file_id, relative, entry.pick_code, value)
-                for entry in entries if entry.pick_code and not entry.is_openlist]
+        return [
+            (entry.file_id, relative, entry.pick_code, value)
+            for entry in entries
+            if entry.pick_code and not entry.is_openlist
+        ]
 
     def _build_sidecar_index(self, root: str, scope: str) -> list[_PickRow]:
         directory = Path(root)
-        return [row for sidecar in iter_export_dirs(directory)
-                for row in self._directory_picks(directory, sidecar.relative_to(directory).as_posix(), scope)]
+        return [
+            row
+            for sidecar in iter_export_dirs(directory)
+            for row in self._directory_picks(directory, sidecar.relative_to(directory).as_posix(), scope)
+        ]
 
     def _update_sidecar_index(
-        self, root: str, scope: str, file_id: str | None, *, audit: bool = False,
+        self,
+        root: str,
+        scope: str,
+        file_id: str | None,
+        *,
+        audit: bool = False,
     ) -> str | None:
         if self._sidecar_source != (root, scope) or self._sidecar_database is None:
             if self._sidecar_database is not None:
@@ -204,8 +218,9 @@ class StrmRelay:
         current, changes = export_changes_since(self._sidecar_revision)
         now = time.time()
         full_scan = (
-            self._sidecar_built_at is None or changes is None or
-            (audit and now - self._sidecar_built_at >= SIDECAR_INDEX_RECHECK)
+            self._sidecar_built_at is None
+            or changes is None
+            or (audit and now - self._sidecar_built_at >= SIDECAR_INDEX_RECHECK)
         )
         if (full_scan or changes) and not Path(root).is_dir():
             self._sidecar_built_at = None
@@ -227,8 +242,10 @@ class StrmRelay:
                     except (OSError, ValueError):
                         continue
                     database.execute("DELETE FROM picks WHERE directory = ?", [relative])
-                    database.executemany("INSERT OR REPLACE INTO picks VALUES (?, ?, ?, ?)",
-                                         self._directory_picks(export_root, relative, scope))
+                    database.executemany(
+                        "INSERT OR REPLACE INTO picks VALUES (?, ?, ?, ?)",
+                        self._directory_picks(export_root, relative, scope),
+                    )
         if full_scan:
             self._sidecar_built_at = now
         self._sidecar_revision = current
@@ -236,7 +253,8 @@ class StrmRelay:
             return None
         picks: set[str] = set()
         for relative, pick, revision in database.execute(
-            "SELECT directory, pick, revision FROM picks WHERE file_id = ? ORDER BY directory", [file_id],
+            "SELECT directory, pick, revision FROM picks WHERE file_id = ? ORDER BY directory",
+            [file_id],
         ):
             if (observed := self._manifest_stat(Path(root), relative)) and json.dumps(observed) == revision:
                 picks.add(pick)
@@ -261,8 +279,11 @@ class StrmRelay:
                 async with self._sidecar_lock:
                     try:
                         await asyncio.to_thread(
-                            self._update_sidecar_index, str(Path(root).resolve()),
-                            export_source_scope(source), None, audit=True,
+                            self._update_sidecar_index,
+                            str(Path(root).resolve()),
+                            export_source_scope(source),
+                            None,
+                            audit=True,
                         )
                     except (OSError, sqlite3.Error):
                         logger.debug("STRM pick index is temporarily unavailable")
@@ -368,9 +389,7 @@ class StrmRelay:
         client = self._pan.get_client()
         target: RelayTarget | None = None
         try:
-            url = await self._pan.read_after_check(
-                lambda: client.download_url(pick, user_agent=ua)
-            )
+            url = await self._pan.read_after_check(lambda: client.download_url(pick, user_agent=ua))
             if url:
                 target = RelayTarget(url=url, source="download")
         except SourceChangedError:
@@ -379,9 +398,7 @@ class StrmRelay:
             logger.info("115 downurl failed (%s); trying play URL", type(exc).__name__)
         if target is None:
             try:
-                url = await self._pan.read_after_check(
-                    lambda: client.video_play_url(pick, user_agent=ua)
-                )
+                url = await self._pan.read_after_check(lambda: client.video_play_url(pick, user_agent=ua))
                 if url:
                     target = RelayTarget(url=url, source="play")
             except SourceChangedError:

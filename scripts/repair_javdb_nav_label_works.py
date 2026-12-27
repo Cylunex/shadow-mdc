@@ -6,7 +6,7 @@ works seeded via ``/v/<id>`` got the navbar dropdown labels as data:
 
 - actors ``有碼 / 無碼 / 歐美`` (+ male actors), tags ``無碼 / 歐美 / FC2 / 動漫``
 - studio ``無碼``, title equal to the 番号, ``primary_code`` NULL
-- plot = the generic site description ``番號搜磁鏈，管理你的成人影片並分享你的想法``
+- plot = the generic site description ``番號搜磁鏈, 管理你的成人影片並分享你的想法``
 
 For every affected work this script gets a clean JavDB record (re-fetch the detail page,
 or with ``--from-snapshot`` reuse the stored javdb snapshot when it is already clean —
@@ -47,12 +47,10 @@ from pathlib import Path
 import httpx
 from sqlalchemy import delete, select
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from shadow_mdc.config import Settings
-from shadow_mdc.http_clients import ExternalAsyncClient  # noqa: E402
 from shadow_mdc.db.models import (
     Actor,
     ExternalIdentity,
@@ -65,6 +63,7 @@ from shadow_mdc.db.models import (
 )
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.domain import ProviderRecord
+from shadow_mdc.http_clients import ExternalAsyncClient
 from shadow_mdc.media.artwork import ArtworkStore
 from shadow_mdc.providers.javdb import JavDBProvider, parse_javdb_detail
 
@@ -115,9 +114,7 @@ def record_is_clean(record: ProviderRecord) -> bool:
 
 def _work_row(work: Work) -> dict[str, object]:
     return {
-        column.name: (
-            value.isoformat() if hasattr(value, "isoformat") else value
-        )
+        column.name: (value.isoformat() if hasattr(value, "isoformat") else value)
         for column in Work.__table__.columns
         for value in [getattr(work, column.key)]
     }
@@ -132,7 +129,7 @@ async def _clean_record(
     from_snapshot: bool,
     cache_dir: Path | None = None,
 ) -> ProviderRecord | None:
-    session = repo._session  # noqa: SLF001 - maintenance script
+    session = repo._session
     snapshot = session.scalar(
         select(SourceSnapshot).where(SourceSnapshot.work_id == work.id, SourceSnapshot.provider == "javdb")
     )
@@ -194,7 +191,7 @@ def _find_survivor(repo: Repository, bad: Work, record: ProviderRecord) -> Work 
     key = code_key(record.code)
     if key is None:
         return None
-    session = repo._session  # noqa: SLF001
+    session = repo._session
     for candidate in session.scalars(select(Work).where(Work.id != bad.id, Work.primary_code.is_not(None))):
         if code_key(candidate.primary_code) == key and not is_bad(candidate):
             return candidate
@@ -202,7 +199,7 @@ def _find_survivor(repo: Repository, bad: Work, record: ProviderRecord) -> Work 
 
 
 def _has_runtime_rows(repo: Repository, work_id: str) -> bool:
-    session = repo._session  # noqa: SLF001
+    session = repo._session
     return bool(
         session.scalar(select(MediaAsset.id).where(MediaAsset.work_id == work_id).limit(1))
         or session.scalar(select(WorkMagnet.id).where(WorkMagnet.work_id == work_id).limit(1))
@@ -234,7 +231,7 @@ def _rewrite(repo: Repository, work: Work, record: ProviderRecord) -> None:
 
 def _merge_into_survivor(repo: Repository, bad: Work, survivor: Work, record: ProviderRecord) -> None:
     carried = [tag for tag in (bad.tags or []) if tag not in NAV_LABELS and tag not in (survivor.tags or [])]
-    session = repo._session  # noqa: SLF001
+    session = repo._session
     # SQLite FK enforcement is off for the app engine, so ORM delete does not cascade:
     # drop dependents explicitly or the old javdb identity would block re-attaching it.
     for model in (WorkActor, ExternalIdentity, SourceSnapshot, WorkCollection):
@@ -250,7 +247,7 @@ def _merge_into_survivor(repo: Repository, bad: Work, survivor: Work, record: Pr
 
 
 def _prune_orphan_actors(repo: Repository, names: set[str]) -> list[str]:
-    session = repo._session  # noqa: SLF001
+    session = repo._session
     removed: list[str] = []
     for name in sorted(names):
         actor = session.scalar(select(Actor).where(Actor.name == name))
@@ -295,6 +292,7 @@ async def _run(arguments: argparse.Namespace) -> int:
             repo = Repository(session)
             bad_works = [work for work in session.scalars(select(Work)) if is_bad(work)]
             stale_actor_names: set[str] = set()
+            retained_actor_names: set[str] = set()
             for work in bad_works:
                 entry: dict[str, object] = {"work_id": work.id, "before_title": work.title}
                 try:
@@ -306,7 +304,7 @@ async def _run(arguments: argparse.Namespace) -> int:
                         from_snapshot=arguments.from_snapshot,
                         cache_dir=arguments.html_cache,
                     )
-                except Exception as exc:  # noqa: BLE001 - report per work
+                except Exception as exc:
                     entry.update(ok=False, error=f"{type(exc).__name__}: {exc}")
                     report.append(entry)
                     continue
@@ -318,7 +316,11 @@ async def _run(arguments: argparse.Namespace) -> int:
                     {
                         "work": _work_row(work),
                         "snapshots": [
-                            {"provider": snap.provider, "external_id": snap.external_id, "payload": snap.payload}
+                            {
+                                "provider": snap.provider,
+                                "external_id": snap.external_id,
+                                "payload": snap.payload,
+                            }
                             for snap in session.scalars(
                                 select(SourceSnapshot).where(SourceSnapshot.work_id == work.id)
                             )
@@ -326,6 +328,7 @@ async def _run(arguments: argparse.Namespace) -> int:
                     }
                 )
                 stale_actor_names |= set(work.actors or [])
+                retained_actor_names.update(record.actors)
                 survivor = _find_survivor(repo, work, record)
                 if survivor is not None and _has_runtime_rows(repo, work.id):
                     survivor = None  # never drop magnets/media; rewrite in place instead
@@ -350,7 +353,8 @@ async def _run(arguments: argparse.Namespace) -> int:
                         target = work
                     if client is not None and not arguments.no_posters and target.artwork:
                         has_local = any(
-                            isinstance(item.get("local_path"), str) and Path(item["local_path"]).is_file()
+                            isinstance(local_path := item.get("local_path"), str)
+                            and Path(local_path).is_file()
                             for item in target.artwork
                         )
                         if not has_local:
@@ -363,8 +367,7 @@ async def _run(arguments: argparse.Namespace) -> int:
                 report.append(entry)
             if arguments.apply:
                 session.flush()
-                keep = {name for row in report if row.get("ok") for name in row.get("actors", [])}
-                removed = _prune_orphan_actors(repo, stale_actor_names - keep)
+                removed = _prune_orphan_actors(repo, stale_actor_names - retained_actor_names)
                 report.append({"orphan_actors_removed": removed})
                 stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
                 backup_path = arguments.backup or (
@@ -386,11 +389,15 @@ async def _run(arguments: argparse.Namespace) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--apply", action="store_true")
-    parser.add_argument("--from-snapshot", action="store_true", help="offline: only use clean stored javdb snapshots")
+    parser.add_argument(
+        "--from-snapshot", action="store_true", help="offline: only use clean stored javdb snapshots"
+    )
     parser.add_argument("--no-posters", action="store_true")
     parser.add_argument("--html-cache", type=Path, default=None, help="reuse/save fetched detail pages here")
     parser.add_argument("--backup", type=Path, default=None)

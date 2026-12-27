@@ -27,7 +27,9 @@ type Props = {
 
 /** Whole-image cover: one network fetch; blurred backdrop uses CSS background (HTTP cache). */
 export function CoverImage({ src, className, frontCrop, loading = "lazy" }: Props) {
-  return <CoverImageContent key={src} src={src} className={className} frontCrop={frontCrop} loading={loading} />;
+  return (
+    <CoverImageContent key={src} src={src} className={className} frontCrop={frontCrop} loading={loading} />
+  );
 }
 
 function CoverImageContent({ src, className, frontCrop, loading = "lazy" }: Props) {
@@ -45,21 +47,26 @@ function CoverImageContent({ src, className, frontCrop, loading = "lazy" }: Prop
       data-shape={shape ?? "pending"}
       data-crop={crop ? "front" : undefined}
     >
-      {!src || broken ? <div className="poster-fallback" aria-hidden /> : <>
-      <div
-        className="cover-bg"
-        aria-hidden
-        style={showBg ? { backgroundImage: `url("${src}")` } : undefined}
-      />
-      <img
-        className="cover-main"
-        src={src}
-        alt=""
-        loading={loading}
-        decoding="async"
-        onLoad={onLoad}
-        onError={() => setBroken(true)}
-      /></>}
+      {!src || broken ? (
+        <div className="poster-fallback" aria-hidden />
+      ) : (
+        <>
+          <div
+            className="cover-bg"
+            aria-hidden
+            style={showBg ? { backgroundImage: `url("${src}")` } : undefined}
+          />
+          <img
+            className="cover-main"
+            src={src}
+            alt=""
+            loading={loading}
+            decoding="async"
+            onLoad={onLoad}
+            onError={() => setBroken(true)}
+          />
+        </>
+      )}
     </div>
   );
 }

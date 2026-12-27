@@ -15,12 +15,13 @@ from shadow_mdc.domain import ProviderRecord
 from shadow_mdc.enums import ContentFamily, MediaCategory
 from shadow_mdc.services import pan_poller as poller_module
 from shadow_mdc.services.media_server import MediaServerStore
-from shadow_mdc.services.pan import PanApiError, PanService, ScanPacer
+from shadow_mdc.services.pan import Pan115Client, PanApiError, PanService, ScanPacer
 from shadow_mdc.services.pan_poller import PanOfflinePoller
 
 
-class _FakeClient:
+class _FakeClient(Pan115Client):
     def __init__(self) -> None:
+        super().__init__(client_id="test")
         self.gone: set[str] = set()
 
     async def get_task_list(self, page: int = 1) -> dict[str, Any]:
@@ -48,22 +49,18 @@ class _FakeClient:
             }
         return {"file_name": f"{file_id}.mp4", "file_category": "1", "pick_code": f"p{file_id}"}
 
-    async def list_directory(self, directory_id: str, *, page: int = 1, limit: int = 100) -> dict[str, Any]:
+    async def list_directory(
+        self,
+        directory_id: str = "0",
+        *,
+        page: int = 1,
+        limit: int = 100,
+    ) -> dict[str, Any]:
         items = [
             {"id": "v1", "name": "ABC-123-CD1.mp4", "is_directory": False, "size": 100, "pick_code": "pv1"},
             {"id": "v2", "name": "ABC-123-CD2.mp4", "is_directory": False, "size": 100, "pick_code": "pv2"},
         ]
         return {"items": items, "total": 2}
-
-    async def walk_videos(self, root_id: str, *, pacer: Any = None) -> list[Any]:
-        from shadow_mdc.services.pan import Pan115Client
-
-        async def no_sleep(_s: float) -> None:
-            return None
-
-        from shadow_mdc.services.pan import ScanPacer
-
-        return await Pan115Client.walk_videos(self, root_id, pacer=ScanPacer(sleep=no_sleep))  # type: ignore[arg-type]
 
 
 def test_poll_completion_exports_relay_and_reconcile_deletes(tmp_path: Path) -> None:
@@ -101,7 +98,7 @@ def test_poll_completion_exports_relay_and_reconcile_deletes(tmp_path: Path) -> 
     )
     fake = _FakeClient()
     pan.status = lambda: {"connected": True}  # type: ignore[method-assign]
-    pan.get_client = lambda: fake  # type: ignore[method-assign,assignment,return-value]
+    pan.get_client = lambda: fake  # type: ignore[method-assign]
 
     async def scenario() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(204))) as http:
@@ -112,7 +109,13 @@ def test_poll_completion_exports_relay_and_reconcile_deletes(tmp_path: Path) -> 
                 http=http,
                 data_dir=data_dir,
             )
-            assert await poller.poll_once() is True
+
+            class _NoWait(ScanPacer):
+                async def wait(self) -> None:
+                    return None
+
+            with patch.object(poller_module, "ScanPacer", _NoWait):
+                assert await poller.poll_once() is True
             folder = export_root / "Unknown Studio" / "ABC-123"
             assert (
                 folder / "ABC-123-cd1.strm"
@@ -135,10 +138,6 @@ def test_poll_completion_exports_relay_and_reconcile_deletes(tmp_path: Path) -> 
 
             # Source gone on 115 → folder removed + Deleted notify.
             fake.gone = {"v1", "v2"}
-
-            class _NoWait(ScanPacer):
-                async def wait(self) -> None:
-                    return None
 
             with patch.object(poller_module, "ScanPacer", _NoWait):
                 result = await poller.reconcile()

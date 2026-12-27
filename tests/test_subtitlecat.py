@@ -122,9 +122,19 @@ def test_subtitle_cut_uses_original_strm_filename_and_separate_miss_cache(tmp_pa
 
     fetcher = _fetcher(tmp_path, handler)
     assert fetcher.fetch("SSIS-001", tmp_path, "SSIS-001").status == "miss"
-    (tmp_path / SIDECAR_NAME).write_text(json.dumps({"entries": [{
-        "name": "SSIS-001.strm", "file_id": "test", "remote_path": "/remote/SSIS-001-UC.mp4",
-    }]}))
+    (tmp_path / SIDECAR_NAME).write_text(
+        json.dumps(
+            {
+                "entries": [
+                    {
+                        "name": "SSIS-001.strm",
+                        "file_id": "test",
+                        "remote_path": "/remote/SSIS-001-UC.mp4",
+                    }
+                ]
+            }
+        )
+    )
     (tmp_path / "SSIS-001.strm").touch()
     result = fetcher.fetch("SSIS-001", tmp_path, "SSIS-001")
     assert result.status == "written"
@@ -136,10 +146,13 @@ def test_remaster_code_searches_base_but_only_selects_remaster_subtitle(tmp_path
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/index.php":
             assert request.url.params["search"] == "SSIS-001"
-            return httpx.Response(200, text=(
-                '<tr><td><a href="/standard">SSIS-001.srt</a></td></tr>'
-                '<tr><td><a href="/remaster">SSIS-001HD.srt</a></td></tr>'
-            ))
+            return httpx.Response(
+                200,
+                text=(
+                    '<tr><td><a href="/standard">SSIS-001.srt</a></td></tr>'
+                    '<tr><td><a href="/remaster">SSIS-001HD.srt</a></td></tr>'
+                ),
+            )
         assert request.url.path == "/remaster"
         return httpx.Response(200, text=_detail())
 

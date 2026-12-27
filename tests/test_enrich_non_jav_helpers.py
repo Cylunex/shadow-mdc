@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import sys
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,15 +10,8 @@ import httpx
 import pytest
 from PIL import Image
 
-from shadow_mdc.config import Settings
-from shadow_mdc.db.models import Work
-from shadow_mdc.db.repository import Database
-from shadow_mdc.services.translation import TranslationCache
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-
-import enrich_non_jav_incomplete as enrich
-from enrich_non_jav_incomplete import (
+from scripts import enrich_non_jav_incomplete as enrich
+from scripts.enrich_non_jav_incomplete import (
     build_search_queries,
     extract_creator_handle,
     extract_scene_codes,
@@ -27,6 +19,10 @@ from enrich_non_jav_incomplete import (
     plot_is_meaningful,
     resolve_tpdb_sites,
 )
+from shadow_mdc.config import Settings
+from shadow_mdc.db.models import Work
+from shadow_mdc.db.repository import Database
+from shadow_mdc.services.translation import TranslationCache
 
 
 def test_extract_scene_codes_from_brackets_and_inline() -> None:
@@ -96,6 +92,7 @@ def test_resolve_tpdb_sites_from_madou_code_prefix() -> None:
     )
     assert "modelmediaasia" in resolve_tpdb_sites(work2)  # type: ignore[arg-type]
 
+
 def test_resolve_tpdb_sites_hongkongdoll_and_peach() -> None:
     work = SimpleNamespace(studio="HongKongDoll", title="Scene", primary_code=None, actors=[])
     sites = resolve_tpdb_sites(work)  # type: ignore[arg-type]
@@ -122,15 +119,18 @@ def test_madou_code_prefix_routes_to_modelmediaasia() -> None:
 
 @pytest.mark.asyncio
 async def test_enrichment_persists_cached_translations_and_poster(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     settings = Settings.model_construct(
-        data_dir=tmp_path, database_url=f"sqlite:///{tmp_path / 'works.db'}",
-        translation_enabled=True, translation_plot=True,
+        data_dir=tmp_path,
+        database_url=f"sqlite:///{tmp_path / 'works.db'}",
+        translation_enabled=True,
+        translation_plot=True,
     )
     monkeypatch.setattr(enrich, "Settings", lambda: settings)
     monkeypatch.delenv("SHADOW_MDC_SYNC_NAS", raising=False)
-    monkeypatch.setattr(enrich, "_maybe_sync_nas", lambda **kwargs: pytest.fail("unexpected sync"))
+    monkeypatch.setattr(enrich, "sync_nas", lambda **kwargs: pytest.fail("unexpected sync"))
     database = Database(settings.database_url)
     database.initialize()
     title = "A coastal walk"
@@ -154,9 +154,18 @@ async def test_enrichment_persists_cached_translations_and_poster(
     client = httpx.AsyncClient(transport=httpx.MockTransport(serve_poster), trust_env=False)
     monkeypatch.setattr(enrich, "ExternalAsyncClient", lambda **kwargs: client)
     args = argparse.Namespace(
-        data_dir=tmp_path, database_url=settings.database_url, proxy=None, token="REPLACE_TEST",
-        limit=1, family=None, studio_contains=None, dry_run=False, no_posters=False,
-        no_translate=False, delay=0, sync_nas=False,
+        data_dir=tmp_path,
+        database_url=settings.database_url,
+        proxy=None,
+        token="REPLACE_TEST",
+        limit=1,
+        family=None,
+        studio_contains=None,
+        dry_run=False,
+        no_posters=False,
+        no_translate=False,
+        delay=0,
+        sync_nas=False,
     )
     assert await enrich._run(args) == 0
 
@@ -172,4 +181,3 @@ async def test_enrichment_persists_cached_translations_and_poster(
         assert (saved.title, saved.original_title) == ("海边漫步", title)
         assert (saved.plot, saved.original_plot) == ("旅人沿着海岸小径走向灯塔。", plot)
         assert saved.field_sources["title"] == saved.field_sources["plot"] == "translation:google"
-

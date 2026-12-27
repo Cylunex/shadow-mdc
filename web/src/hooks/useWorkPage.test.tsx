@@ -8,17 +8,31 @@ import { api } from "../api";
 import { libraryPrefsSchema, workDetailSchema } from "../model";
 import { useWorkPage } from "./useWorkPage";
 
-vi.mock("../api", () => ({ api: {
-  workDetail: vi.fn(), workRelated: vi.fn(), workOfflineTasks: vi.fn(), libraryPrefs: vi.fn(),
-} }));
+vi.mock("../api", () => ({
+  api: {
+    workDetail: vi.fn(),
+    workRelated: vi.fn(),
+    workOfflineTasks: vi.fn(),
+    libraryPrefs: vi.fn(),
+  },
+}));
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
   return { promise, resolve };
 }
 function detail(id: string) {
-  return workDetailSchema.parse({ id, title: id, family: "jav", category: "Japan", created_at: "", updated_at: "" });
+  return workDetailSchema.parse({
+    id,
+    title: id,
+    family: "jav",
+    category: "Japan",
+    created_at: "",
+    updated_at: "",
+  });
 }
 
 describe("progressive detail loading", () => {
@@ -27,7 +41,7 @@ describe("progressive detail loading", () => {
   let page: ReturnType<typeof useWorkPage>;
   function Harness({ id = "first" }) {
     page = useWorkPage(id);
-    return <output>{page.loading ? "loading" : page.detail?.title ?? page.loadError}</output>;
+    return <output>{page.loading ? "loading" : (page.detail?.title ?? page.loadError)}</output>;
   }
   beforeEach(() => {
     queryClient.clear();
@@ -84,7 +98,9 @@ describe("progressive detail loading", () => {
 
   it("updates the want badge from shared preferences without another detail download", async () => {
     await act(async () => root.render(<Harness />));
-    await act(async () => { queryClient.setQueryData(queryKeys.prefs, libraryPrefsSchema.parse({ want_list: ["first"] })); });
+    await act(async () => {
+      queryClient.setQueryData(queryKeys.prefs, libraryPrefsSchema.parse({ want_list: ["first"] }));
+    });
     expect(page.detail?.want_list).toBe(true);
     expect(api.workDetail).toHaveBeenCalledTimes(1);
   });

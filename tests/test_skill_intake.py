@@ -44,17 +44,29 @@ def record() -> ProviderRecord:
 
 
 def _conflicting_records() -> tuple[ProviderRecord, ProviderRecord, ProviderRecord]:
-    noisy = record().model_copy(update={
-        "provider": "freejavbt", "external_id": "weak", "release_date": date(2025, 12, 11),
-        "actors": ("Actor from fixture", "Unverified credit"),
-    })
-    javdb = record().model_copy(update={
-        "release_date": date(2019, 3, 14), "actors": ("JavDB actor",), "plot": "Supplemental synopsis",
-    })
-    dump = record().model_copy(update={
-        "provider": "r18dump", "external_id": "local-dump", "release_date": date(2019, 3, 13),
-        "actors": ("Actor from fixture",),
-    })
+    noisy = record().model_copy(
+        update={
+            "provider": "freejavbt",
+            "external_id": "weak",
+            "release_date": date(2025, 12, 11),
+            "actors": ("Actor from fixture", "Unverified credit"),
+        }
+    )
+    javdb = record().model_copy(
+        update={
+            "release_date": date(2019, 3, 14),
+            "actors": ("JavDB actor",),
+            "plot": "Supplemental synopsis",
+        }
+    )
+    dump = record().model_copy(
+        update={
+            "provider": "r18dump",
+            "external_id": "local-dump",
+            "release_date": date(2019, 3, 13),
+            "actors": ("Actor from fixture",),
+        }
+    )
     return noisy, javdb, dump
 
 
@@ -179,7 +191,8 @@ def test_preview_and_submit_use_release_month_and_reuse_job_directory(client: Te
 
 
 def test_number_intake_is_deduplicated_and_completion_is_reported_separately(
-    client: TestClient, tmp_path: Path,
+    client: TestClient,
+    tmp_path: Path,
 ) -> None:
     first = call(client, "intake.code.submit", {"code": "SSIS-123"})
     assert first["action"] == "submitted" and first["dry_run"] is False
@@ -227,13 +240,20 @@ def test_forwarded_cover_requires_a_unique_unlocked_non_jav_intake(client: TestC
     item = call(client, "intake.magnet.submit", {"magnet": magnet})
     assert item["directory_id"] == "/REPLACE_OFFLINE"
     args = {
-        "work_id": item["work_id"], "task_id": item["job_id"], "info_hash": "C" * 40, "image_base64": encoded,
+        "work_id": item["work_id"],
+        "task_id": item["job_id"],
+        "info_hash": "C" * 40,
+        "image_base64": encoded,
     }
 
     def needs_cover() -> bool:
-        response = client.post("/api/skill/v1/call", json={
-            "name": "intake.receipts", "arguments": {"info_hashes": ["C" * 40]},
-        })
+        response = client.post(
+            "/api/skill/v1/call",
+            json={
+                "name": "intake.receipts",
+                "arguments": {"info_hashes": ["C" * 40]},
+            },
+        )
         return bool(response.json()["result"][0]["needs_cover"])
 
     assert needs_cover()
@@ -261,9 +281,19 @@ def test_forwarded_cover_requires_a_unique_unlocked_non_jav_intake(client: TestC
         assert poster.format == "JPEG" and poster.size == (130, 200)
     jav = call(client, "intake.magnet.submit", {"magnet": MAGNET})
     assert jav["directory_id"] == "/REPLACE_OFFLINE/jav/未知/SSIS-123"
-    assert call(client, "works.fill_cover", {
-        **args, "task_id": jav["job_id"], "work_id": jav["work_id"], "info_hash": HASH,
-    })["outcome"] == "skipped"
+    assert (
+        call(
+            client,
+            "works.fill_cover",
+            {
+                **args,
+                "task_id": jav["job_id"],
+                "work_id": jav["work_id"],
+                "info_hash": HASH,
+            },
+        )["outcome"]
+        == "skipped"
+    )
 
 
 def test_skill_directory_override_works_without_default_and_reports_conflicts(
@@ -277,9 +307,13 @@ def test_skill_directory_override_works_without_default_and_reports_conflicts(
     job = call(client, "intake.job", {"job_id": first["job_id"]})
     assert job["directory_id"] == "/Grid/Archive" and job["backend"] == "openlist"
     assert pan.submit_offline_url.await_args.kwargs["directory_id"] == "/Grid/Archive"
-    conflict = client.post("/api/skill/v1/call", json={
-        "name": "intake.magnet.submit", "arguments": {"magnet": MAGNET, "directory_id": "/Grid/Other"},
-    })
+    conflict = client.post(
+        "/api/skill/v1/call",
+        json={
+            "name": "intake.magnet.submit",
+            "arguments": {"magnet": MAGNET, "directory_id": "/Grid/Other"},
+        },
+    )
     assert conflict.json()["status"] == 409
     assert "/Grid/Archive" in conflict.text
     pan.submit_offline_url.assert_awaited_once()
@@ -290,9 +324,13 @@ def test_custom_directory_without_magnet_does_not_queue_default_watch(
 ) -> None:
     runtime = app.state.runtime
     monkeypatch.setattr(runtime.discover, "list_magnets", AsyncMock(return_value=()))
-    response = client.post("/api/skill/v1/call", json={
-        "name": "intake.code.submit", "arguments": {"code": "SSIS-123", "directory_id": "/Grid/Archive"},
-    }).json()
+    response = client.post(
+        "/api/skill/v1/call",
+        json={
+            "name": "intake.code.submit",
+            "arguments": {"code": "SSIS-123", "directory_id": "/Grid/Archive"},
+        },
+    ).json()
     assert response["ok"] is False
     result = response["result"]
     assert result["action"] == "error" and result["job_id"] is None
@@ -301,7 +339,8 @@ def test_custom_directory_without_magnet_does_not_queue_default_watch(
 
 
 def test_receipt_reuses_only_a_unique_export_and_distinguishes_photos(
-    client: TestClient, tmp_path: Path,
+    client: TestClient,
+    tmp_path: Path,
 ) -> None:
     item = call(client, "intake.magnet.submit", {"magnet": MAGNET})
     digest = "E" * 40
@@ -312,23 +351,35 @@ def test_receipt_reuses_only_a_unique_export_and_distinguishes_photos(
         row = repo.get_pan_offline_task(str(item["job_id"]))
         work = repo.get_work(str(item["work_id"]))
         assert row and work
-        repo.save_work_magnets(work, [{"uri": f"magnet:?xt=urn:btih:{digest}", "info_hash": digest}],
-                               provider="fixture")
+        repo.save_work_magnets(
+            work, [{"uri": f"magnet:?xt=urn:btih:{digest}", "info_hash": digest}], provider="fixture"
+        )
         row.status, row.strm_path = "done", str(path)
     assert client.post("/api/skill/v1/call", json=query).json()["result"][1]["stage"] == "not_found"
     path.write_text("https://example.com/demo")
     rows = client.post("/api/skill/v1/call", json=query).json()["result"]
     assert [r["stage"] for r in rows] == ["in_library", "existing_work"]
     assert rows[1]["work_id"] == item["work_id"] and not rows[1]["exported"] and not rows[1]["needs_cover"]
-    hinted = {"name": "intake.receipts", "arguments": {
-        "info_hashes": ["F" * 40, digest], "code_hints": {"F" * 40: "SSIS-123", digest: "OTHER-123"},
-    }}
+    hinted = {
+        "name": "intake.receipts",
+        "arguments": {
+            "info_hashes": ["F" * 40, digest],
+            "code_hints": {"F" * 40: "SSIS-123", digest: "OTHER-123"},
+        },
+    }
     rows = client.post("/api/skill/v1/call", json=hinted).json()["result"]
     assert [r["stage"] for r in rows] == ["existing_code", "existing_work"]
     assert rows[0]["work_id"] == item["work_id"] and not rows[0]["exported"]
-    assert client.post("/api/skill/v1/call", json={
-        "name": "intake.receipts", "arguments": {"info_hashes": ["F" * 40]},
-    }).json()["result"][0]["stage"] == "not_found"
+    assert (
+        client.post(
+            "/api/skill/v1/call",
+            json={
+                "name": "intake.receipts",
+                "arguments": {"info_hashes": ["F" * 40]},
+            },
+        ).json()["result"][0]["stage"]
+        == "not_found"
+    )
     with app.state.runtime.database.session() as session:
         row = Repository(session).get_pan_offline_task(str(item["job_id"]))
         assert row
@@ -372,7 +423,8 @@ def test_batch_receipts_and_verified_remote_failure(client: TestClient) -> None:
 
 
 def test_recover_rechecks_empty_strm_and_reports_verifying_download_state(
-    client: TestClient, tmp_path: Path,
+    client: TestClient,
+    tmp_path: Path,
 ) -> None:
     item = call(client, "intake.magnet.submit", {"magnet": MAGNET})
     empty_strm = tmp_path / "empty.strm"
@@ -418,8 +470,12 @@ def test_merge_requires_exact_duplicate_and_preserves_export(client: TestClient,
         assert task is not None
         task.status = "done"
         task.strm_path = str(path)
-    args = {"work_id": item["work_id"], "task_id": item["job_id"], "target_id": target_id,
-            "info_hash": digest}
+    args = {
+        "work_id": item["work_id"],
+        "task_id": item["job_id"],
+        "target_id": target_id,
+        "info_hash": digest,
+    }
     req = {"name": "works.merge", "arguments": args}
     assert client.post("/api/skill/v1/call", json=req).json()["status"] == 409
     with app.state.runtime.database.session() as session:
@@ -492,10 +548,14 @@ def test_metadata_only_lookup_does_not_submit_a_download(client: TestClient) -> 
 
 @pytest.mark.parametrize("capability", ["works.lookup", "intake.item"])
 @pytest.mark.parametrize(
-    ("selection", "expected"), [(None, "r18dump"), (False, "r18dump"), ("jAvDb", "javdb")],
+    ("selection", "expected"),
+    [(None, "r18dump"), (False, "r18dump"), ("jAvDb", "javdb")],
 )
 def test_metadata_creation_respects_provider_selection(
-    client: TestClient, capability: str, selection: bool | str | None, expected: str,
+    client: TestClient,
+    capability: str,
+    selection: bool | str | None,
+    expected: str,
 ) -> None:
     registry = ProviderRegistry([LookupProvider(item) for item in _conflicting_records()])
     app.state.runtime = replace(app.state.runtime, providers=registry)
@@ -503,16 +563,26 @@ def test_metadata_creation_respects_provider_selection(
     if selection is not None:
         arguments["providers"] = selection
     result = call(client, capability, arguments)
-    detail = result["work"] if capability == "works.lookup" else call(
-        client, "works.detail", {"work_id": result["work_id"]},
+    detail = (
+        result["work"]
+        if capability == "works.lookup"
+        else call(
+            client,
+            "works.detail",
+            {"work_id": result["work_id"]},
+        )
     )
     assert isinstance(detail, dict)
     assert detail["field_sources"]["release_date"] == expected
     assert detail["field_sources"]["actors"] == expected
     assert len(detail["actors"]) == 1
-    unknown = client.post("/api/skill/v1/call", json={
-        "name": capability, "arguments": {**arguments, "providers": "unknown-provider"},
-    })
+    unknown = client.post(
+        "/api/skill/v1/call",
+        json={
+            "name": capability,
+            "arguments": {**arguments, "providers": "unknown-provider"},
+        },
+    )
     assert unknown.json()["status"] == 422
 
 
@@ -566,9 +636,16 @@ def test_fill_uses_ranked_provenance_per_missing_field(client: TestClient) -> No
 def test_intake_with_download_keeps_selected_metadata_provider(client: TestClient) -> None:
     registry = ProviderRegistry([LookupProvider(item) for item in _conflicting_records()])
     app.state.runtime = replace(app.state.runtime, providers=registry)
-    item = call(client, "intake.item", {
-        "code": "SSIS-123", "magnet": MAGNET, "download": True, "providers": "r18dump",
-    })
+    item = call(
+        client,
+        "intake.item",
+        {
+            "code": "SSIS-123",
+            "magnet": MAGNET,
+            "download": True,
+            "providers": "r18dump",
+        },
+    )
     assert item["action"] == "submitted"
     detail = call(client, "works.detail", {"work_id": item["work_id"]})
     assert detail["release_date"] == "2019-03-13" and detail["actors"] == ["Actor from fixture"]
@@ -708,13 +785,18 @@ def test_fill_only_missing_fields_respects_locks(
 
 
 def test_fill_runtime_only_uses_matched_source_and_preserves_other_fields(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     work_id = call(client, "intake.item", {"code": "SSIS-123"})["work_id"]
     incoming = record().model_copy(update={"runtime_seconds": 5432, "title": "Do not change"})
-    monkeypatch.setattr(app.state.runtime.providers, "search", AsyncMock(
-        return_value=SearchBatch(records=(incoming,), failures=()),
-    ))
+    monkeypatch.setattr(
+        app.state.runtime.providers,
+        "search",
+        AsyncMock(
+            return_value=SearchBatch(records=(incoming,), failures=()),
+        ),
+    )
     result = call(client, "works.fill", {"work_id": work_id, "fields": ["runtime_seconds"]})
     assert result["changed"] == ["runtime_seconds"]
     detail = call(client, "works.detail", {"work_id": work_id})
@@ -890,19 +972,27 @@ def test_intake_refuses_mixed_owners_before_any_edits(client: TestClient) -> Non
     first = call(client, "intake.item", {"code": "SSIS-123"})
     with app.state.runtime.database.session() as session:
         second = Repository(session).upsert_provider_record(
-            record().model_copy(update={
-                "provider": "fixture-second", "external_id": "another", "code": "OTHER-999",
-            }),
+            record().model_copy(
+                update={
+                    "provider": "fixture-second",
+                    "external_id": "another",
+                    "code": "OTHER-999",
+                }
+            ),
             overwrite=False,
         )
         assert first["work_id"] != second.id
-    result = client.post("/api/skill/v1/call", json={
-        "name": "intake.item",
-        "arguments": {
-            "external_ids": {"javdb": "fixture", "fixture-second": "another"},
-            "title": "Wrong title", "tags": ["wrong-tag"],
+    result = client.post(
+        "/api/skill/v1/call",
+        json={
+            "name": "intake.item",
+            "arguments": {
+                "external_ids": {"javdb": "fixture", "fixture-second": "another"},
+                "title": "Wrong title",
+                "tags": ["wrong-tag"],
+            },
         },
-    }).json()
+    ).json()
     assert not result["ok"] and result["status"] == 409
     for work_id in (first["work_id"], second.id):
         detail = call(client, "works.detail", {"work_id": work_id})
@@ -911,17 +1001,23 @@ def test_intake_refuses_mixed_owners_before_any_edits(client: TestClient) -> Non
 
 
 def test_intake_rejects_reused_provider_id_with_different_code(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first = call(client, "intake.item", {"code": "SSIS-123"})
     other = record().model_copy(update={"code": "SSIS-456", "plot": "belongs elsewhere"})
     monkeypatch.setattr(
-        app.state.runtime.providers, "search",
+        app.state.runtime.providers,
+        "search",
         AsyncMock(return_value=SearchBatch(records=(other,), failures=())),
     )
-    result = client.post("/api/skill/v1/call", json={
-        "name": "intake.item", "arguments": {"code": "SSIS-456", "title": "Wrong title"},
-    }).json()
+    result = client.post(
+        "/api/skill/v1/call",
+        json={
+            "name": "intake.item",
+            "arguments": {"code": "SSIS-456", "title": "Wrong title"},
+        },
+    ).json()
     assert not result["ok"] and result["status"] == 409
     detail = call(client, "works.detail", {"work_id": first["work_id"]})
     assert detail["title"] == "Fixture title" and detail["plot"] is None
@@ -946,9 +1042,13 @@ def test_fill_reports_invalid_legacy_code_as_unresolved(client: TestClient) -> N
         work = Repository(session).get_work(work_id)
         assert work is not None
         work.primary_code = "legacy"
-    result = client.post("/api/skill/v1/call", json={
-        "name": "works.fill", "arguments": {"work_id": work_id, "fields": ["plot"]},
-    }).json()
+    result = client.post(
+        "/api/skill/v1/call",
+        json={
+            "name": "works.fill",
+            "arguments": {"work_id": work_id, "fields": ["plot"]},
+        },
+    ).json()
     assert not result["ok"] and result["result"]["outcome"] == "failed"
     assert result["result"]["errors"] and result["result"]["changed"] == []
     app.state.runtime.providers.search.assert_awaited_once()
@@ -956,14 +1056,19 @@ def test_fill_reports_invalid_legacy_code_as_unresolved(client: TestClient) -> N
 
 def test_explicit_edition_code_never_edits_the_base_work(client: TestClient) -> None:
     first = call(client, "intake.item", {"code": "SSIS-123"})
-    result = client.post("/api/skill/v1/call", json={
-        "name": "intake.item", "arguments": {"code": "SSIS-123A", "title": "Only applies to A"},
-    }).json()
+    result = client.post(
+        "/api/skill/v1/call",
+        json={
+            "name": "intake.item",
+            "arguments": {"code": "SSIS-123A", "title": "Only applies to A"},
+        },
+    ).json()
     assert result["ok"] is False
     assert call(client, "works.detail", {"work_id": first["work_id"]})["title"] == "Fixture title"
     with app.state.runtime.database.session() as session:
         edition = Repository(session).upsert_provider_record(
-            record().model_copy(update={"code": "SSIS-123A", "external_id": "edition"}), overwrite=False,
+            record().model_copy(update={"code": "SSIS-123A", "external_id": "edition"}),
+            overwrite=False,
         )
     result = call(client, "intake.item", {"code": "ssis\u2013123a", "title": "Only applies to A"})
     assert result["work_id"] == edition.id
@@ -973,17 +1078,23 @@ def test_explicit_edition_code_never_edits_the_base_work(client: TestClient) -> 
 
 
 def test_lookup_rejects_code_conflict_with_existing_provider_owner(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first = call(client, "intake.item", {"code": "SSIS-123"})
     other = record().model_copy(update={"code": "SSIS-456", "title": "Wrong title"})
     monkeypatch.setattr(
-        app.state.runtime.providers, "search",
+        app.state.runtime.providers,
+        "search",
         AsyncMock(return_value=SearchBatch(records=(other,), failures=())),
     )
-    result = client.post("/api/skill/v1/call", json={
-        "name": "works.lookup", "arguments": {"code": "SSIS-456"},
-    }).json()
+    result = client.post(
+        "/api/skill/v1/call",
+        json={
+            "name": "works.lookup",
+            "arguments": {"code": "SSIS-456"},
+        },
+    ).json()
     assert not result["ok"]
     assert call(client, "works.detail", {"work_id": first["work_id"]})["title"] == "Fixture title"
 
@@ -1043,7 +1154,9 @@ def test_frame_cover_scope_lock_and_provenance(client: TestClient, tmp_path: Pat
 
 
 def test_update_releases_writer_before_cache_invalidation(
-    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     work_id = str(call(client, "intake.item", {"code": "SSIS-123"})["work_id"])
     observed: list[int] = []
@@ -1052,14 +1165,21 @@ def test_update_releases_writer_before_cache_invalidation(
         # A second writer must not depend on the response finishing on the event loop.
         with closing(sqlite3.connect(tmp_path / "skill.db", timeout=0.05)) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            observed.append(connection.execute(
-                "SELECT runtime_seconds FROM works WHERE id = ?", (work_id,)
-            ).fetchone()[0])
+            observed.append(
+                connection.execute("SELECT runtime_seconds FROM works WHERE id = ?", (work_id,)).fetchone()[0]
+            )
 
     monkeypatch.setattr("shadow_mdc.api._invalidate_library_caches", invalidate)
-    call(client, "works.update", {
-        "work_id": work_id, "runtime_seconds": 123, "only_missing": True, "lock_edited": False,
-    })
+    call(
+        client,
+        "works.update",
+        {
+            "work_id": work_id,
+            "runtime_seconds": 123,
+            "only_missing": True,
+            "lock_edited": False,
+        },
+    )
     assert observed == [123]
 
 
@@ -1070,9 +1190,13 @@ def test_fill_rejects_truncated_code_before_lookup(client: TestClient) -> None:
         assert work is not None
         work.primary_code = "SSIS-123-1"
     app.state.runtime.providers.search.reset_mock()
-    result = client.post("/api/skill/v1/call", json={
-        "name": "works.fill", "arguments": {"work_id": work_id, "fields": ["plot"]},
-    }).json()
+    result = client.post(
+        "/api/skill/v1/call",
+        json={
+            "name": "works.fill",
+            "arguments": {"work_id": work_id, "fields": ["plot"]},
+        },
+    ).json()
     assert result["status"] == 200 and not result["ok"]
     assert result["result"]["changed"] == []
     assert "incomplete" in result["result"]["errors"][0]
@@ -1081,7 +1205,9 @@ def test_fill_rejects_truncated_code_before_lookup(client: TestClient) -> None:
 
 @pytest.mark.parametrize("change_code", [True, False])
 def test_fill_rechecks_identity_and_manual_edits_after_lookup(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, change_code: bool,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    change_code: bool,
 ) -> None:
     work_id = str(call(client, "intake.item", {"code": "SSIS-123"})["work_id"])
 
@@ -1097,9 +1223,13 @@ def test_fill_rechecks_identity_and_manual_edits_after_lookup(
         return SearchBatch(records=(record().model_copy(update={"plot": "Remote plot"}),), failures=())
 
     monkeypatch.setattr(app.state.runtime.providers, "search", search)
-    result = client.post("/api/skill/v1/call", json={
-        "name": "works.fill", "arguments": {"work_id": work_id, "fields": ["plot"]},
-    }).json()
+    result = client.post(
+        "/api/skill/v1/call",
+        json={
+            "name": "works.fill",
+            "arguments": {"work_id": work_id, "fields": ["plot"]},
+        },
+    ).json()
     assert result["status"] == (409 if change_code else 200)
     assert call(client, "works.detail", {"work_id": work_id})["plot"] == (
         None if change_code else "Manual edit"
