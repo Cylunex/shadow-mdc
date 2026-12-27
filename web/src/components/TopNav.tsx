@@ -118,7 +118,7 @@ function PageDirectory({ page, onChange }: { page: PageView; onChange: Props["on
             setTerm("");
           }}
         >
-          <div className="directory-head">
+          <div className="page-directory-head">
             <h2>页面速览</h2>
             <button
               className="ghost"
