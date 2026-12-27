@@ -361,6 +361,8 @@ def test_catalog_sqlite_upgrade_restores_page_indexes(client: TestClient) -> Non
     database = app.state.runtime.database
     indexes = {
         "ix_works_category_added",
+        "ix_works_code_id",
+        "ix_works_title_id",
         "ix_pan_offline_export",
         "ix_people_edited",
         "ix_person_credit_work",
@@ -386,3 +388,35 @@ def test_catalog_sqlite_upgrade_restores_page_indexes(client: TestClient) -> Non
             "AND strm_path IS NOT NULL AND strm_path != ''"
         ).all()
         assert any("ix_pan_offline_export" in row[3] for row in exports)
+
+        by_status = connection.exec_driver_sql(
+            "EXPLAIN QUERY PLAN SELECT work_id FROM pan_offline_tasks "
+            "WHERE status IN ('done', 'completed') AND strm_path IS NOT NULL AND strm_path != ''"
+        ).all()
+        assert any("ix_pan_offline_export" in row[3] for row in by_status)
+
+
+@pytest.mark.parametrize("sort", ["code", "title"])
+def test_indexed_catalog_order_preserves_null_keys_and_cursor_ties(
+    client: TestClient, statements: list[str], sort: str
+) -> None:
+    with app.state.runtime.database.session() as session:
+        session.add_all(
+            [
+                Work(id="c", title="B", primary_code="Z"),
+                Work(id="a", title="A", primary_code=None),
+                Work(id="b", title="A", primary_code=""),
+            ]
+        )
+    endpoint = "/api/catalog/works/query"
+    keys: list[str] = []
+    cursor = None
+    for _ in range(3):
+        page = client.post(endpoint, json={"sort": sort, "limit": 1, "cursor": cursor}).json()
+        assert page["total"] == 3
+        keys.extend(row["id"] for row in page["items"])
+        cursor = page["next_cursor"]
+    assert keys == ["a", "b", "c"]
+    assert cursor is None
+    if sort == "code":
+        assert any("coalesce(works.primary_code, '')" in sql for sql in statements)

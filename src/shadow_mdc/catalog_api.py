@@ -131,7 +131,7 @@ from .services.people_index import (
     work_ids_by_name,
 )
 from .tag_models import TagReference, fold_tag
-from .tags import current_registry, normalize_tags, resolve_tag, tag_refs
+from .tags import current_registry, resolve_tag, tag_refs
 
 if TYPE_CHECKING:
     from .api import Runtime
@@ -268,14 +268,15 @@ class TagFacet(Facet):
 
 
 def _card(work: Work, *, year: int | None, actors: list[str], poster: str) -> CatalogCard:
+    references = tag_refs(work.tags)
     return CatalogCard(
         id=work.id,
         title=work.title,
         code=work.primary_code,
         year=year or (work.release_date.year if work.release_date else None),
         actors=actors,
-        tags=list(normalize_tags(work.tags)),
-        tag_refs=tag_refs(work.tags),
+        tags=[tag.name for tag in references],
+        tag_refs=references,
         studio=work.studio,
         label=work.label,
         series=work.series,
@@ -1040,7 +1041,8 @@ def build_catalog_router(
             order_column = func.mdc_shuffle_key(Work.id, filters.seed)
             ascending = True
         elif filters.sort == "code":
-            order_column = func.coalesce(Work.primary_code, "")
+            # Match the SQLite expression index exactly, including the null sort key.
+            order_column = func.coalesce(Work.primary_code, literal_column("''"))
             ascending = True
         elif filters.sort == "title":
             order_column = Work.title
