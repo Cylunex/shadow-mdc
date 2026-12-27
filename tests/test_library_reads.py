@@ -9,6 +9,7 @@ from sqlalchemy import event, insert, update
 from sqlalchemy.orm import Session
 
 from shadow_mdc.api import Runtime, _migrate_cached_artwork, _repair_legacy_local_catalog, app
+from shadow_mdc.db.catalog_index import library_version
 from shadow_mdc.db.models import Library, MediaAsset, Work
 from shadow_mdc.db.repository import Repository
 from shadow_mdc.domain import ProviderRecord
@@ -350,6 +351,27 @@ def test_startup_only_repairs_active_legacy_assets(
     monkeypatch.setattr(Repository, "queue_local_candidate", capture)
     _repair_legacy_local_catalog(runtime.database, IdentityAliasRules())
     assert repairs == {"hint", "linked"}
+
+
+def test_category_backfill_preserves_search_revision_on_restart(client: TestClient) -> None:
+    runtime: Runtime = app.state.runtime
+    database = runtime.database
+    with database.session() as session:
+        session.add(Work(id="unclassified", title="Unknown", category="Other"))
+        session.add(Work(id="curated", title="Custom", family="jav", category="China"))
+        before = library_version(session, "search")
+
+    database.initialize()
+    with database.session() as session:
+        migrated = library_version(session, "search")
+        assert migrated != before
+        assert session.get_one(Work, "w0").category == "Japan"
+        assert session.get_one(Work, "curated").category == "China"
+        assert session.get_one(Work, "unclassified").category == "Other"
+
+    database.initialize()
+    with database.session() as session:
+        assert library_version(session, "search") == migrated
 
 
 def test_restart_reuses_related_index_and_checks_versions(
