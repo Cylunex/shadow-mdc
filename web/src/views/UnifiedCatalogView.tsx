@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { api, appUrl } from "../api";
 import {
@@ -63,6 +63,23 @@ type Facet = {
   parent_id?: string | null;
   redirect_ids?: string[];
 };
+// Keep large option lists out of unrelated card, progress and input renders.
+const FacetOptions = memo(function FacetOptions({
+  values,
+  kind,
+}: {
+  values?: Facet[];
+  kind?: "organization" | "tag";
+}) {
+  return values?.map((f) => (
+    <option key={f.id} value={f.id}>
+      {f.name}
+      {kind === "organization" && (f.role === "studio" ? " · 工作室" : " · 片商 / 公司")}
+      {kind !== "tag" && ` · ${f.count}`}
+    </option>
+  ));
+});
+
 export type { Filters } from "../lib/catalogFilters";
 export type CatalogFeedStart = { filters: Filters; items: Card[]; nextCursor: string | null; index?: number };
 const ActorFilmography = lazy(() =>
@@ -431,15 +448,27 @@ export function UnifiedCatalogView({
         "subtitle_languages",
       ] as const
     ).some((field) => filters[field].length > 0);
+  // Ordering and shuffle seed affect the grid but never the facet counts.
+  const facetScope = JSON.stringify({ ...filters, sort: undefined, seed: undefined });
+  const initialFacetScope = useRef(facetScope);
+  const lastFacets = useRef<{ key: string; at: number } | null>(null);
   useEffect(() => {
     if (!showingWorks || waitingForPerson || !needFacets) return;
+    const key = JSON.stringify([facetScope, revision, refresh, facetRetry]);
+    if (lastFacets.current?.key === key && Date.now() - lastFacets.current.at < 15000) {
+      setLoadingFacets(false);
+      setFacetError("");
+      return;
+    }
     const controller = new AbortController();
     setFacetError("");
     setLoadingFacets(true);
     const load = () => {
-      void queryCatalog<Record<string, Facet[]>>("facets", filters, controller.signal)
+      void queryCatalog<Record<string, Facet[]>>("facets", JSON.parse(facetScope), controller.signal)
         .then((values) => {
-          if (!controller.signal.aborted) setFacets(values);
+          if (controller.signal.aborted) return;
+          lastFacets.current = { key, at: Date.now() };
+          setFacets(values);
         })
         .catch((e) => {
           if (!controller.signal.aborted) setFacetError("分类统计读取失败 · " + String(e));
@@ -448,7 +477,7 @@ export function UnifiedCatalogView({
           if (!controller.signal.aborted) setLoadingFacets(false);
         });
     };
-    if (filters === initialFilters.current) {
+    if (facetScope === initialFacetScope.current) {
       load();
       return () => controller.abort();
     }
@@ -457,9 +486,36 @@ export function UnifiedCatalogView({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [facetRetry, filters, revision, refresh, showingWorks, waitingForPerson, needFacets]);
+  }, [facetRetry, facetScope, revision, refresh, showingWorks, waitingForPerson, needFacets]);
   const loadingMore = useRef<AbortSignal | null>(null);
   const hasCurrentRows = displayedFilters === filters;
+  const nextPage = useRef<{
+    signal: AbortSignal;
+    cursor: string;
+    expires: number;
+    request: Promise<CatalogPage>;
+  } | null>(null);
+  function readNext(signal: AbortSignal, after: string) {
+    const previous = nextPage.current;
+    if (previous?.signal === signal && previous.cursor === after && Date.now() < previous.expires) {
+      return previous.request;
+    }
+    const request = queryCatalog<CatalogPage>("works/query", { ...workFilters, cursor: after }, signal);
+    nextPage.current = { signal, cursor: after, request, expires: Infinity };
+    void request.then(
+      () => {
+        if (nextPage.current?.request === request) nextPage.current.expires = Date.now() + 5000;
+      },
+      () => {
+        if (nextPage.current?.request === request) nextPage.current = null;
+      },
+    );
+    return request;
+  }
+  function prepareNext() {
+    const signal = workRequest.current?.signal;
+    if (hasCurrentRows && cursor && !loading && signal && !signal.aborted) void readNext(signal, cursor);
+  }
   async function more() {
     const signal = workRequest.current?.signal;
     if (!hasCurrentRows || !cursor || loading || !signal || signal.aborted || loadingMore.current === signal)
@@ -468,9 +524,11 @@ export function UnifiedCatalogView({
     setLoading(true);
     setWorkError(null);
     try {
-      const page = await queryCatalog<CatalogPage>("works/query", { ...workFilters, cursor }, signal);
+      const page = await readNext(signal, cursor);
       if (signal.aborted) return;
+      nextPage.current = null;
       setRows((previous) => appendCatalogItems(previous, page.items));
+      setTotal(page.total);
       setCursor(page.next_cursor);
     } catch (e) {
       if (signal.aborted) return;
@@ -991,11 +1049,7 @@ export function UnifiedCatalogView({
                   }
                 >
                   <option value="">全部系列</option>
-                  {(facets.series ?? []).map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.name} · {f.count}
-                    </option>
-                  ))}
+                  <FacetOptions values={facets.series} />
                 </select>
               </label>
               <label>
@@ -1008,11 +1062,7 @@ export function UnifiedCatalogView({
                   }
                 >
                   <option value="">全部片商及工作室</option>
-                  {(facets.organizations ?? []).map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.name} · {f.role === "studio" ? "工作室" : "片商 / 公司"} · {f.count}
-                    </option>
-                  ))}
+                  <FacetOptions values={facets.organizations} kind="organization" />
                 </select>
               </label>
               {(["labels", "platforms"] as const).map((field) => (
@@ -1024,11 +1074,7 @@ export function UnifiedCatalogView({
                     onChange={(e) => patch({ [field]: e.target.value ? [e.target.value] : [] })}
                   >
                     <option value="">{field === "labels" ? "全部厂牌" : "全部发布平台"}</option>
-                    {(facets[field] ?? []).map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.name} · {f.count}
-                      </option>
-                    ))}
+                    <FacetOptions values={facets[field]} />
                   </select>
                 </label>
               ))}
@@ -1091,11 +1137,7 @@ export function UnifiedCatalogView({
                   }}
                 >
                   <option value="">排除某标签</option>
-                  {(facets.tags ?? []).map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.name}
-                    </option>
-                  ))}
+                  <FacetOptions values={facets.tags} kind="tag" />
                 </select>
               </label>
               <div className="filter-actions">
@@ -1495,7 +1537,13 @@ export function UnifiedCatalogView({
                 </button>
               </div>
             ) : cursor ? (
-              <button type="button" disabled={!hasCurrentRows || loading} onClick={() => void more()}>
+              <button
+                type="button"
+                disabled={!hasCurrentRows || loading}
+                onPointerEnter={prepareNext}
+                onFocus={prepareNext}
+                onClick={() => void more()}
+              >
                 {loading ? "正在加载…" : "加载下一页"}
               </button>
             ) : (

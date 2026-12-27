@@ -237,9 +237,19 @@ def build_category_list(
 
 def facet_count_map(works_tags: list[list[str] | tuple[str, ...] | None]) -> dict[str, int]:
     counter: dict[str, int] = {}
+    # Many works share a spelling. Resolve it once for this dictionary
+    # snapshot and count shared ancestors only once per work.
+    by_spelling: dict[str, tuple[str, ...]] = {}
     for tags in works_tags:
-        for tag in visible_tree_refs(tags):
-            counter[tag.id] = counter.get(tag.id, 0) + 1
+        seen: set[str] = set()
+        for raw in tags or ():
+            if not isinstance(raw, str):
+                continue
+            if raw not in by_spelling:
+                by_spelling[raw] = tuple(ref.id for ref in visible_tree_refs((raw,)))
+            seen.update(by_spelling[raw])
+        for identity in seen:
+            counter[identity] = counter.get(identity, 0) + 1
     return counter
 
 

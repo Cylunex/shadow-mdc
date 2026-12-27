@@ -23,16 +23,15 @@ type Props = {
   /** Portrait slot: show only the right half (front art) of a landscape JAV spread. */
   frontCrop?: boolean;
   loading?: "lazy" | "eager";
+  fetchPriority?: "high" | "low" | "auto";
 };
 
 /** Whole-image cover: one network fetch; blurred backdrop uses CSS background (HTTP cache). */
-export function CoverImage({ src, className, frontCrop, loading = "lazy" }: Props) {
-  return (
-    <CoverImageContent key={src} src={src} className={className} frontCrop={frontCrop} loading={loading} />
-  );
+export function CoverImage(props: Props) {
+  return <CoverImageContent key={props.src} {...props} />;
 }
 
-function CoverImageContent({ src, className, frontCrop, loading = "lazy" }: Props) {
+function CoverImageContent({ src, className, frontCrop, loading = "lazy", fetchPriority }: Props) {
   const [shape, setShape] = useState<CoverShape | null>(null);
   const [broken, setBroken] = useState(false);
   const onLoad = (event: SyntheticEvent<HTMLImageElement>) => {
@@ -61,6 +60,7 @@ function CoverImageContent({ src, className, frontCrop, loading = "lazy" }: Prop
             src={src}
             alt=""
             loading={loading}
+            fetchPriority={fetchPriority}
             decoding="async"
             onLoad={onLoad}
             onError={() => setBroken(true)}

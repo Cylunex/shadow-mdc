@@ -19,6 +19,7 @@ import httpx
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -874,8 +875,21 @@ async def bind_tag_dictionary(
     request: Request,
     call_next: Callable[[Request], Awaitable[Response]],
 ) -> Response:
+    started = monotonic()
     with use_registry(runtime(request).tag_dictionary.registry()):
-        return await call_next(request)
+        response = await call_next(request)
+    elapsed = monotonic() - started
+    route = request.scope.get("route")
+    if elapsed >= 1 and isinstance(route, APIRoute):
+        # Log the template only. Search text, work IDs and credentials stay out of the log.
+        logger.warning(
+            "Slow API response method=%s route=%s status=%s headers_ms=%.0f",
+            request.method,
+            route.path,
+            response.status_code,
+            elapsed * 1000,
+        )
+    return response
 
 
 Repo = Annotated[Repository, Depends(repository)]
@@ -5154,25 +5168,39 @@ def subtitlecat_lookup(code: str, request: Request) -> SubtitleLookupOut:
 def work_artwork_file(work_id: str, kind: str, request: Request, repo: Repo) -> Response:
     if kind not in {"poster", "fanart", "thumb", "package-portrait"}:
         raise HTTPException(status_code=404, detail="artwork kind not found")
-    work = repo.get_work(work_id)
-    if work is None:
-        raise HTTPException(status_code=404, detail="work not found")
-    root = (runtime(request).settings.data_dir / "artwork" / work_id).resolve()
-    path = (
-        package_portrait(work, root)
-        if kind == "package-portrait"
-        else next(
-            (item for item in sorted(root.glob(f"{kind}.*")) if item.is_file()),
-            None,
+    # Ordinary covers need only an existence check. Loading the entire Work
+    # also decodes plot, reviews, artwork and provider snapshots for every tile.
+    root = runtime(request).settings.data_dir / "artwork" / work_id
+    if kind == "package-portrait":
+        work = repo._session.scalar(
+            select(Work)
+            .where(Work.id == work_id)
+            .options(load_only(Work.artwork, Work.field_locks, raiseload=True))
         )
-    )
+        if work is None:
+            raise HTTPException(status_code=404, detail="work not found")
+        path = package_portrait(work, root)
+    else:
+        if repo._session.scalar(select(Work.id).where(Work.id == work_id)) is None:
+            raise HTTPException(status_code=404, detail="work not found")
+        path = next((item for item in sorted(root.glob(f"{kind}.*")) if item.is_file()), None)
     if path is None:
         raise HTTPException(status_code=404, detail="cached artwork not found")
+    try:
+        stat = path.stat()
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="cached artwork not found") from exc
     media_type, _ = mimetypes.guess_type(str(path))
+    # Revalidate on each visit so a changed preference is visible immediately.
+    # Nanoseconds and inode also distinguish same-sized replacements.
+    signature = f"{stat.st_dev}:{stat.st_ino}:{stat.st_mtime_ns}:{stat.st_ctime_ns}:{stat.st_size}"
+    etag = '"' + hashlib.blake2s(signature.encode(), digest_size=16).hexdigest() + '"'
+    headers = {"Cache-Control": "private, no-cache", "ETag": etag}
+    validators = request.headers.get("if-none-match", "")
+    if any(value.strip().removeprefix("W/") in {etag, "*"} for value in validators.split(",")):
+        return Response(status_code=304, headers=headers)
     return FileResponse(
-        path,
-        media_type=media_type or "application/octet-stream",
-        headers={"Cache-Control": "private, no-cache"},
+        path, media_type=media_type or "application/octet-stream", stat_result=stat, headers=headers
     )
 
 

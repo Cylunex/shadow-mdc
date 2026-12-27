@@ -21,7 +21,12 @@ export default function MetadataGapFilter({
   const [gapCounts, setGapCounts] = useState<z.infer<typeof metadataGapCountsSchema>>([]);
   const [gapError, setGapError] = useState(false);
   const [gapRetry, setGapRetry] = useState(0);
-  const gapScope = JSON.stringify({ ...filters, missing_metadata: undefined });
+  const gapScope = JSON.stringify({
+    ...filters,
+    sort: undefined,
+    seed: undefined,
+    missing_metadata: undefined,
+  });
   useEffect(() => {
     const controller = new AbortController();
     setGapCounts([]);

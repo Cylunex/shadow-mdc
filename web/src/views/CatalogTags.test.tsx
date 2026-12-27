@@ -22,10 +22,25 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+async function openTagTree() {
+  const tree = container.querySelector("details")!;
+  expect(tree.open).toBe(false);
+  expect(tree.querySelectorAll(".catalog-tag-tree li")).toHaveLength(0);
+  await act(async () => {
+    const toggled = new Promise<void>((resolve) =>
+      tree.addEventListener("toggle", () => resolve(), { once: true }),
+    );
+    tree.querySelector("summary")!.click();
+    await toggled;
+  });
+  expect(tree.open).toBe(true);
+}
+
 it("bounds a large category directory and loads more tags on demand", async () => {
   await act(async () =>
     root.render(<CatalogTags tags={tags} selected={[]} preview={false} onToggle={() => undefined} />),
   );
+  await openTagTree();
   expect(container.querySelectorAll("button[aria-pressed]")).toHaveLength(48);
   await act(async () =>
     [...container.querySelectorAll("button")]
@@ -40,6 +55,7 @@ it("searches the entire directory and toggles a result beyond the first page", a
   await act(async () =>
     root.render(<CatalogTags tags={tags} selected={["tag-4499"]} preview={false} onToggle={toggle} />),
   );
+  await openTagTree();
   const input = container.querySelector("input")!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "4499");
@@ -69,6 +85,7 @@ it("finds aliases, highlights old selections, and emits a stable ID after a rena
       <CatalogTags tags={renamed} selected={["ＡＭＡＴＥＵＲ"]} preview={false} onToggle={toggle} />,
     ),
   );
+  await openTagTree();
   const input = container.querySelector("input")!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
@@ -94,6 +111,7 @@ it("treats high-level groups as selectable tree nodes and expands their children
   await act(async () =>
     root.render(<CatalogTags tags={grouped} selected={["tag:scene"]} preview={false} onToggle={toggle} />),
   );
+  await openTagTree();
   expect(container.querySelectorAll("button[aria-pressed]")).toHaveLength(2);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="展开题材"]')!.click());
   const buttons = container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]");
@@ -115,6 +133,7 @@ it("highlights a saved ID after its synonym node has merged", async () => {
       />,
     ),
   );
+  await openTagTree();
   expect(container.querySelector('button[aria-pressed="true"]')?.textContent).toBe("统一词 · 3");
 });
 
@@ -128,6 +147,7 @@ it("reveals a selected leaf and keeps its ancestors when searching a deep branch
   await act(async () =>
     root.render(<CatalogTags tags={nested} selected={["black"]} preview={false} onToggle={vi.fn()} />),
   );
+  await openTagTree();
   expect(container.querySelectorAll("button[aria-pressed]")).toHaveLength(4);
   expect(container.querySelector('button[aria-pressed="true"]')?.textContent).toContain("黑丝");
   const input = container.querySelector("input")!;

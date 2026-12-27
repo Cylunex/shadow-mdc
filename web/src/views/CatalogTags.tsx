@@ -31,7 +31,12 @@ export function CatalogTags({
   const [search, setSearch] = useState("");
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const rows = useMemo(() => tagTreeRows(tags), [tags]);
+  const [open, setOpen] = useState(false);
+  const rows = useMemo(() => (open ? tagTreeRows(tags) : []), [open, tags]);
+  const popular = useMemo(
+    () => (preview ? [...tags].sort((a, b) => b.count - a.count).slice(0, 8) : []),
+    [preview, tags],
+  );
   const query = fold(search);
   const isSelected = (tag: Tag) => selected.some((value) => matchesTag(tag, value));
   const selectedAncestors = new Set(
@@ -56,22 +61,25 @@ export function CatalogTags({
     <>
       {preview && (
         <div className="catalog-tag-preview" aria-label="常用分类标签">
-          {[...tags]
-            .sort((a, b) => b.count - a.count)
-            .slice(0, 8)
-            .map((tag) => (
-              <button
-                key={tag.id}
-                className={isSelected(tag) ? "active" : "ghost"}
-                aria-pressed={isSelected(tag)}
-                onClick={() => onToggle(tag.id)}
-              >
-                {tag.name} · {tag.count}
-              </button>
-            ))}
+          {popular.map((tag) => (
+            <button
+              key={tag.id}
+              className={isSelected(tag) ? "active" : "ghost"}
+              aria-pressed={isSelected(tag)}
+              onClick={() => onToggle(tag.id)}
+            >
+              {tag.name} · {tag.count}
+            </button>
+          ))}
         </div>
       )}
-      <details className="catalog-tags" onToggle={(event) => onOpenChange?.(event.currentTarget.open)}>
+      <details
+        className="catalog-tags"
+        onToggle={(event) => {
+          setOpen(event.currentTarget.open);
+          onOpenChange?.(event.currentTarget.open);
+        }}
+      >
         <summary>
           <Icon name="tag" size={16} />
           标签树{tags.length > 0 ? ` · ${tags.length}` : ""}
