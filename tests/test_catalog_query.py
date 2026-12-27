@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Iterator
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -372,6 +373,12 @@ def test_catalog_sqlite_upgrade_restores_page_indexes(client: TestClient) -> Non
     database = app.state.runtime.database
     indexes = {
         "ix_works_category_added",
+        "ix_works_search_text",
+        "ix_works_release_id",
+        "ix_org_parent",
+        "ix_work_series_lookup",
+        "ix_pan_offline_status_work",
+        "ix_pan_offline_created",
         "ix_works_code_id",
         "ix_works_title_id",
         "ix_pan_offline_export",
@@ -506,3 +513,40 @@ def test_artwork_revalidation_avoids_large_work_columns_and_preserves_replacemen
     assert second.status_code == 200 and second.content == b"other" and second.headers["etag"] != tag
     path.unlink()
     assert client.get(url, headers={"If-None-Match": "*"}).status_code == 404
+
+
+def test_added_order_filtered_cursor_uses_stable_ties(client: TestClient) -> None:
+    when = datetime(2025, 1, 1, tzinfo=UTC)
+    with app.state.runtime.database.session() as session:
+        session.add_all(
+            Work(
+                id=str(i),
+                title=f"Common title {i}",
+                tags=["common"] if i else [],
+                created_at=when,
+                release_date=date(2018 + i, 2, 1),
+            )
+            for i in range(6)
+        )
+    cases: list[tuple[dict[str, object], list[str]]] = [
+        ({"tags": ["common"]}, list("54321")),
+        ({"q": "Common"}, list("543210")),
+        ({"q": "Common", "tags": ["common"], "year_from": 2020}, list("5432")),
+    ]
+    for prefix in ("/api/catalog", "/api/media/v1/catalog"):
+        for filters, expected in cases:
+            cursor = None
+            found: list[str] = []
+            for _ in range(3):
+                response = client.post(
+                    prefix + "/works/query", json={**filters, "cursor": cursor, "limit": 2}
+                )
+                response.raise_for_status()
+                page = response.json()
+                assert page["total"] == len(expected)
+                found.extend(item["id"] for item in page["items"])
+                cursor = page["next_cursor"]
+                if not cursor:
+                    break
+            assert cursor is None
+            assert found == expected

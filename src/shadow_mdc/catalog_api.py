@@ -777,6 +777,8 @@ def build_catalog_router(
         request: Request,
         session: Session,
         text_match: ColumnElement[bool] | None = None,
+        *,
+        in_added_order: bool = False,
     ) -> Select[tuple[Work]]:
         statement = select(Work)
         if filters.category != "all":
@@ -847,7 +849,11 @@ def build_catalog_router(
 
             def tagged(tag: str) -> ColumnElement[bool]:
                 matches = select(spellings.c.raw).where(func.mdc_tag_matches(spellings.c.raw, tag))
-                return Work.id.in_(select(work_tags.c.work_id).where(work_tags.c.raw.in_(matches)))
+                # The ID is already text. Casting prevents SQLite from seeking every
+                # matching row by primary key and sorting large artwork JSON values.
+                # It can instead walk (created_at, id) and stop at the page limit.
+                key = cast(Work.id, String) if in_added_order else Work.id
+                return key.in_(select(work_tags.c.work_id).where(work_tags.c.raw.in_(matches)))
 
             predicates = [tagged(tag) for tag in filters.tags]
             if predicates:
@@ -1124,7 +1130,7 @@ def build_catalog_router(
         )
 
     def page_text_match(
-        filters: CatalogFilter, request: Request, session: Session
+        filters: CatalogFilter, request: Request, session: Session, *, in_added_order: bool = False
     ) -> ColumnElement[bool] | None:
         q = filters.q.strip()
         if not (q or filters.actor_name or filters.actors):
@@ -1142,11 +1148,16 @@ def build_catalog_router(
         ids = list(session.scalars(select(Work.id).where(condition)))
         if not ids:
             return false()
-        return Work.id.in_(select(func.json_each(json.dumps(ids)).table_valued("value").c.value))
+        # Keep primary-key lookups for small result sets. For broad searches,
+        # prefer the same ordered index walk as tag filtering.
+        key = cast(Work.id, String) if in_added_order and len(ids) > filters.limit + 1 else Work.id
+        return key.in_(select(func.json_each(json.dumps(ids)).table_valued("value").c.value))
 
     def query_works(filters: CatalogFilter, request: Request, session: Session) -> CatalogPage:
         started = time.perf_counter()
-        statement = filtered_statement(filters, request, session, page_text_match(filters, request, session))
+        in_added_order = filters.sort == "added"
+        match = page_text_match(filters, request, session, in_added_order=in_added_order)
+        statement = filtered_statement(filters, request, session, match, in_added_order=in_added_order)
         order = work_order(filters, request)
         order_column, ascending = order.column, order.ascending
         scope_fields = {"cursor", "limit"}

@@ -299,6 +299,11 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS ix_works_code_id ON works (coalesce(primary_code, ''), id)"
             )
             connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_works_title_id ON works (title, id)")
+            # Count by release year without loading the large work records.
+            # The ID is needed for per-work taxonomy overrides.
+            connection.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_works_release_id ON works (release_date, id)"
+            )
             # Trigram FTS cannot serve one- or two-character searches. Scan
             # only public text, keeping plots, artwork and other large JSON off the path.
             connection.exec_driver_sql(
