@@ -17,6 +17,7 @@ from shadow_mdc.services.strm_export import StrmEntry, export_source_scope, writ
 from shadow_mdc.services.strm_relay import RelayTarget
 from shadow_mdc.services.swipe import host
 from shadow_mdc.services.swipe.catalog import PlayRequest
+from shadow_mdc.services.swipe.posters import PosterCache
 from shadow_mdc.services.swipe.tube import ExternalPlayback, Tube, TubeItem
 from shadow_mdc.services.tvbox_stream import playback_account
 
@@ -112,6 +113,8 @@ def test_plugin_example_through_browser_proxy(
     assert page["nextCursor"] and len(page["items"]) == 1
     card = page["items"][0]
     assert card["id"] == "7" and mdc.get(card["cover"]).content == b"poster"
+    assert mdc.get(card["cover"]).content == b"poster"
+    assert sum(url.path == "/cover" for url in calls) == 1
     assert mdc.post(path + "/feed", json={"query": "关键词", "cursor": page["nextCursor"]}).status_code == 404
     search = mdc.post(path + "/feed", json={"query": "关键词"}).json()
     last = mdc.post(path + "/feed", json={"query": "关键词", "cursor": search["nextCursor"]}).json()
@@ -1167,3 +1170,48 @@ def test_original_player_cannot_change_card_id_and_origin() -> None:
                         await tube.resolve(client, "sample", request, "")
 
     asyncio.run(run())
+
+
+async def test_tube_posters_coalesce_across_tickets_and_check_account() -> None:
+    tube = Tube("http://example.com")
+    calls = 0
+
+    async def upstream(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0)
+        return httpx.Response(200, content=b"poster", headers={"content-type": "image/jpeg"})
+
+    item = TubeItem(id="123", cover="https://cdn.example.com/picture")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+        tickets = [tube.issue("fixture", item, BASE).ticket for _ in range(5)]
+        images = await asyncio.gather(*(tube.poster(client, key) for key in tickets))
+        assert all(image.body == b"poster" for image in images)
+        await tube.poster(client, tickets[0])
+        assert calls == 1
+        token = playback_account.set("other")
+        try:
+            with pytest.raises(LookupError):
+                await tube.poster(client, tickets[0])
+            await tube.poster(client, tube.issue("fixture", item, BASE).ticket)
+            assert calls == 2
+        finally:
+            playback_account.reset(token)
+
+
+async def test_posters_evict_by_bytes_and_skip_failed_requests() -> None:
+    cache = PosterCache(max_bytes=5)
+    calls = 0
+
+    async def fetch() -> tuple[bytes, str]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise LookupError
+        return b"abc", "image/jpeg"
+
+    with pytest.raises(LookupError):
+        await cache.get("test", "1", "a", fetch)
+    for revision, key in [("1", "a"), ("1", "a"), ("2", "a"), ("2", "b"), ("2", "a")]:
+        assert (await cache.get("test", revision, key, fetch))[0] == b"abc"
+    assert calls == 5

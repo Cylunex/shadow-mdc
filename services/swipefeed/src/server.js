@@ -7,6 +7,8 @@ import {
   listToolBackedSources,
   categoryUrlFor,
 } from './plugins/registry.js';
+import { browseFirstPage } from './util/list-cache.js';
+import { listSessions } from './util/session-store.js';
 import { createToolsRouter } from './routes/tools.js';
 import { createDownloadRouter } from './routes/download.js';
 import { createSessionRouter } from './routes/session.js';
@@ -376,6 +378,8 @@ apiRouter.get('/api/feed', async (req, res) => {
               if (alt?.items?.length) page = alt;
             }
             if (!page) page = { items: [], nextCursor: null, hasMore: false };
+          } else if (!cursor && !listSessions().length) {
+            page = await browseFirstPage(site, async () => stripInternal(await src.nextPage(null)));
           } else {
             page = await src.nextPage(cursor);
           }
@@ -628,7 +632,7 @@ function stripInternal(page) {
  * 只允许公网 http(s) 图片源：解析 DNS 后拒环回/私网/链路本地，重定向手动跟随后再校验一次；
  * 单张上限 512KB，缓存带 TTL 并限条目数。
  */
-const imgCache = new Map(); // url -> { buf, type, expires }
+const imgCache = new Map(); // [url, referer] -> { buf, type, expires }
 const IMG_TTL_MS = 10 * 60 * 1000;
 const IMG_MAX_BYTES = 512 * 1024;
 const IMG_CACHE_MAX = 200;
@@ -675,38 +679,39 @@ apiRouter.get('/api/img', async (req, res) => {
   try {
     const u = String(req.query.u || '');
     if (!/^https?:\/\//i.test(u)) return res.status(400).type('text').send('bad url');
-    const hit = imgCache.get(u);
-    if (hit && Date.now() < hit.expires) {
-      res.set('Cache-Control', 'public, max-age=600');
-      res.type(hit.type);
-      return res.send(hit.buf);
-    }
     let target;
     try {
       target = new URL(u);
     } catch {
       return res.status(400).type('text').send('bad url');
     }
-    await assertPublicHost(target.hostname);
-
     const referer = String(req.query.r || target.origin + '/');
+    const cacheKey = JSON.stringify([u, referer]);
+    const hit = imgCache.get(cacheKey);
+    if (hit && Date.now() < hit.expires) {
+      const seconds = Math.max(0, Math.floor((hit.expires - Date.now()) / 1000));
+      res.set('Cache-Control', 'private, max-age=' + seconds);
+      if (!hit.buf.length) return res.status(204).end();
+      return res.type(hit.type).send(hit.buf);
+    }
+    await assertPublicHost(target.hostname);
     // 死图（CDN 522 / 超时）不能拖住浏览器：5 秒放弃 + 90 秒负缓存 + 直接 204。
     // 否则一屏 20 多张死图会占满每主机 6 条连接，连 hls.js 都加载不出来。
+    const missing = () => {
+      imgCache.set(cacheKey, { buf: Buffer.alloc(0), type: 'image/gif', expires: Date.now() + 90_000 });
+      sweepImgCache();
+      res.set('Cache-Control', 'private, max-age=90');
+      return res.status(204).end();
+    };
     let fetched;
     try {
       fetched = await fetchBuffer(u, { referer, timeout: 4000, redirect: 'manual' });
     } catch {
-      imgCache.set(u, { buf: Buffer.alloc(0), type: 'image/gif', expires: Date.now() + 90_000 });
-      res.set('Cache-Control', 'public, max-age=90');
-      return res.status(204).end();
+      return missing();
     }
     const { status, buffer, contentType, finalUrl } = fetched;
     if (status >= 300 && status < 400) return res.status(502).type('text').send('redirect blocked');
-    if (status >= 400) {
-      imgCache.set(u, { buf: Buffer.alloc(0), type: 'image/gif', expires: Date.now() + 90_000 });
-      res.set('Cache-Control', 'public, max-age=90');
-      return res.status(204).end();
-    }
+    if (status !== 200 || !buffer.byteLength) return missing();
     if (finalUrl && finalUrl !== u) {
       try { await assertPublicHost(new URL(finalUrl).hostname); } catch {
         return res.status(502).type('text').send('redirect blocked');
@@ -719,9 +724,9 @@ apiRouter.get('/api/img', async (req, res) => {
       res.type(type);
       return res.send(buf);
     }
-    imgCache.set(u, { buf, type, expires: Date.now() + IMG_TTL_MS });
+    imgCache.set(cacheKey, { buf, type, expires: Date.now() + IMG_TTL_MS });
     sweepImgCache();
-    res.set('Cache-Control', 'public, max-age=600');
+    res.set('Cache-Control', 'private, max-age=600');
     res.type(type);
     return res.send(buf);
   } catch (e) {

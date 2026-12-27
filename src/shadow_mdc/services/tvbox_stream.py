@@ -232,13 +232,24 @@ class BrowserStreams:
                         media_type=media_type,
                         headers=response_headers,
                     )
-                chunks = upstream.aiter_raw(chunk_size=65536)
+                # Keep the strict initial extent check for Range. For normal
+                # segments sniff only the manifest signature, without coalescing
+                # 64 KiB before passing the first network packet downstream.
+                chunks = upstream.aiter_raw(chunk_size=65536 if expected is not None else None)
                 first = await anext(chunks, b"")
+                if expected is None and first:
+                    while len(first) < 4096 and len(first.lstrip(b"\xef\xbb\xbf \t\r\n")) < 7:
+                        more = await anext(chunks, b"")
+                        if not more:
+                            break
+                        first += more
                 if expected is not None and len(first) != min(expected, 65536):
                     raise TvBoxError("播放资源分段长度不符")
                 if target.mime == HLS or first.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"#EXTM3U"):
                     if upstream.status_code != 200:
                         raise TvBoxError("播放清单响应不完整")
+                    if len(first) > _MANIFEST_LIMIT:
+                        raise TvBoxError("播放清单超过大小限制")
                     manifest = bytearray(first)
                     async for chunk in chunks:
                         if len(manifest) + len(chunk) > _MANIFEST_LIMIT:

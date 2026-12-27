@@ -73,6 +73,19 @@ function ensureHls(): Promise<typeof window.Hls | undefined> {
   return hlsLoader.then(() => window.Hls);
 }
 
+// Overlap loading the local player bundle with feed retrieval. No media is
+// requested until the active card has been resolved.
+export function prepareSwipePlayer() {
+  if (
+    document.hidden ||
+    (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData
+  )
+    return;
+  void ensureHls().catch(() => {
+    // The active player will retry and report an error if still unavailable.
+  });
+}
+
 function looksLikeHls(url: string): boolean {
   return /\.m3u8($|\?)/i.test(url) || /\/hls(\?|$)/i.test(url);
 }
@@ -376,6 +389,8 @@ function PlayerSession({
               enableWorker: true,
               lowLatencyMode: false,
               maxBufferLength: 30,
+              // Use the first rendition only for startup, then let ABR take over.
+              ...(embedded && confirmOnFirstFrame ? { startLevel: 0, progressive: true } : {}),
             });
             hlsRef.current = hls;
             const updateLanguage = () => {
@@ -415,7 +430,7 @@ function PlayerSession({
         if (!signal.aborted) tryFailover(err instanceof Error ? err.message : String(err));
       }
     },
-    [autoPlay, destroyHls, tryFailover, onReport],
+    [autoPlay, destroyHls, tryFailover, onReport, embedded, confirmOnFirstFrame],
   );
 
   const bindSource = useStableCallback(() => {
