@@ -305,6 +305,14 @@ async def _fetch(config: Registration, request: Fetch) -> bytes:
             if request.responseType == "bytes"
             else response.body.decode("utf-8-sig", errors="replace")
         )
+        data: object = text
+        if request.responseType == "json" and text:
+            try:
+                data = json.loads(text)
+            except json.JSONDecodeError:
+                if response.status not in (403, 429, 451):
+                    raise
+                data = None
         return json.dumps(
             {
                 "ok": 200 <= response.status < 300,
@@ -313,7 +321,7 @@ async def _fetch(config: Registration, request: Fetch) -> bytes:
                 "headers": response.headers,
                 "fromCache": False,
                 "setCookies": [],
-                "data": json.loads(text) if request.responseType == "json" and text else text,
+                "data": data,
             },
             ensure_ascii=False,
             allow_nan=False,
@@ -385,6 +393,14 @@ def _store(module: Module, writes: list[CacheWrite]) -> None:
     module.cache.update(updated)
 
 
+class SourceRefused(TvBoxError):
+    """The upstream explicitly refused a registered plugin request."""
+
+    def __init__(self, status: int) -> None:
+        self.status = status
+        super().__init__(f"上游站点拒绝请求 (HTTP {status})。请稍后重试")
+
+
 async def invoke(
     module: Module,
     action: Action,
@@ -417,6 +433,7 @@ async def invoke(
             process.stdin.write(json.dumps(module.source, ensure_ascii=False).encode() + b"\n")
             process.stdin.write(call.model_dump_json().encode() + b"\n")
             await process.stdin.drain()
+            previous: list[bytes] = []
             remaining = 28
             budget = 12 * 1024 * 1024
             for index in range(13):
@@ -425,7 +442,14 @@ async def invoke(
                     break
                 packet = Packet.model_validate_json(line)
                 if packet.failure:
+                    # Optional requests can fail without breaking the plugin.
+                    # Only classify a rejection of the entire final batch.
+                    if packet.failure == "UPSTREAM_ERROR" and previous:
+                        statuses = {json.loads(reply).get("status") for reply in previous}
+                        if len(statuses) == 1 and statuses <= {403, 429, 451}:
+                            raise SourceRefused(statuses.pop())
                     messages = {
+                        "UPSTREAM_ERROR": "插件上游暂时不可用",
                         "AUTH_REQUIRED": "插件需要登录",
                         "RATE_LIMITED": "插件请求受到限流",
                         "CONTENT_LOCKED": "此线路暂不可用",
@@ -453,6 +477,7 @@ async def invoke(
                         break
                     chunks.append(reply)
                 chunks.extend([b'{"error":true}'] * (len(packet.requests) - len(chunks)))
+                previous = chunks
                 process.stdin.write(b"[" + b",".join(chunks) + b"]\n")
                 await process.stdin.drain()
         raise TvBoxError("插件未返回可用结果")

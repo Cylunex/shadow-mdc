@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
@@ -15,6 +16,9 @@ from shadow_mdc.services.pan import PanSettings
 from shadow_mdc.services.strm_export import StrmEntry, export_source_scope, write_sidecar
 from shadow_mdc.services.strm_relay import RelayTarget
 from shadow_mdc.services.swipe import host
+from shadow_mdc.services.swipe.catalog import PlayRequest
+from shadow_mdc.services.swipe.tube import ExternalPlayback, Tube, TubeItem
+from shadow_mdc.services.tvbox_stream import playback_account
 
 BASE = "/api/swipe/v1"
 EXAMPLE = Path(__file__).parents[1] / "docs" / "dev" / "swipe-source.example.js"
@@ -1071,3 +1075,63 @@ async def test_catalog_caches_facets_and_recovers_transient_describe_failure(
     await store.filters("sample.cms", "1")
     await store.filters("sample.cms", "1")
     assert calls.count("categories") == 1 and calls.count("filters") == 1
+
+
+def test_refused_plugin_reports_retry_and_preserves_explicit_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mdc: TestClient
+) -> None:
+    install(tmp_path, **{"sample.cms": EXAMPLE.read_text().replace("UPSTREAM_CHANGED", "UPSTREAM_ERROR")})
+    status = 403
+
+    @asynccontextmanager
+    async def upstream(url: str, **options: object) -> AsyncIterator[tuple[httpx.URL, httpx.Response]]:
+        yield (
+            httpx.URL(url),
+            httpx.Response(
+                status,
+                stream=httpx.ByteStream(b'{"list":[],"pagecount":1}' if status == 200 else b"Forbidden"),
+                request=httpx.Request("GET", url),
+            ),
+        )
+
+    monkeypatch.setattr(host, "open_remote", upstream)
+    site = "hpp:sample.cms"
+    response = mdc.post(BASE + "/home", json={"site": site})
+    assert response.status_code == 503 and response.headers["retry-after"] == "120"
+    assert "403" in response.json()["detail"]
+    assert mdc.post(BASE + "/feed", json={"sites": [site], "category": "1"}).status_code == 503
+    retry = (
+        mdc.post(BASE + "/feed", json={"sites": [site], "retryPages": True})
+        .raise_for_status()
+        .json()["retries"][0]
+    )
+    assert "403" in retry["message"]
+    status = 200
+    assert not mdc.post(BASE + "/feed", json={"sites": [site]}).raise_for_status().json()["retries"]
+
+
+def test_external_playback_uses_only_original_safe_card() -> None:
+    async def run() -> None:
+        tube = Tube("http://example.com")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                422, headers={"X-Swipe-Playback": "external"}, json={"page": "https://other.example.com"}
+            )
+
+        original = "https://example.com/videos/one"
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            for url in (original, original + "?key=1", "javascript:bad", "https://user@example.com"):
+                tube.cards["issued"] = (playback_account.get(), "sample", TubeItem(id="one", pageUrl=url))
+                request = PlayRequest(ticket="issued")
+                with pytest.raises(LookupError):
+                    await tube.resolve(client, "wrong", request, "")
+                if url == original:
+                    with pytest.raises(ExternalPlayback) as error:
+                        await tube.resolve(client, "sample", request, "")
+                    assert error.value.url == original
+                else:
+                    with pytest.raises(httpx.HTTPStatusError):
+                        await tube.resolve(client, "sample", request, "")
+
+    asyncio.run(run())

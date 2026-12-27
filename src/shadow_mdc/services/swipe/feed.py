@@ -24,8 +24,8 @@ from ..tvbox import TvBoxService
 from ..tvbox_http import TvBoxError
 from .catalog import Checks, PlayRequest, PluginCatalog, Quality, Resolved, Site
 from .content import Card, Category, Detail, Episode, Facets, Home, Page, Person, names
-from .host import Filters, Identifier, PageParams
-from .tube import Tube
+from .host import Filters, Identifier, PageParams, SourceRefused
+from .tube import ExternalPlayback, Tube
 
 SourceId = Annotated[str, Field(pattern=r"^(tube|hpp|tvbox):[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")]
 _UPSTREAM_ERRORS = (OSError, TimeoutError, ValueError, LookupError, httpx.HTTPError, httpx.InvalidURL)
@@ -162,6 +162,7 @@ class Retry(BaseModel):
     cursor: str
     stage: Literal["page", "waiting"] = "page"
     retryable: bool = True
+    message: str | None = None
 
 
 class Stop(BaseModel):
@@ -239,6 +240,8 @@ class SwipeHub:
         self.tube = Tube(settings.swipe_upstream_url)
         self.pages: OrderedDict[str, Continuation] = OrderedDict()
         self._slots = asyncio.Semaphore(12)
+        self._refusals: OrderedDict[tuple[str, str], float] = OrderedDict()
+        self._external_only: dict[str, float] = {}
         self._inflight: set[asyncio.Task[Page | None]] = set()
         self._reads: OrderedDict[tuple[str, str, str], ReadStats] = OrderedDict()
         self._browsing: OrderedDict[str, BrowsePosition] = OrderedDict()
@@ -498,7 +501,20 @@ class SwipeHub:
                 if source.kind == "tube":
                     return await self.tube.page(client, key, params, prefix)
                 if source.kind == "hpp":
-                    return await self.plugins.page(key, params, prefix=prefix + "/plugins")
+                    homepage = not (lane.cursor or query.category or query.query or query.section)
+                    identity = (source.id, source.revision)
+                    try:
+                        plugin_page = await self.plugins.page(key, params, prefix=prefix + "/plugins")
+                    except SourceRefused:
+                        if homepage:
+                            self._refusals[identity] = monotonic() + 120
+                            self._refusals.move_to_end(identity)
+                            if len(self._refusals) > 128:
+                                self._refusals.popitem(last=False)
+                        raise
+                    if homepage:
+                        self._refusals.pop(identity, None)
+                    return plugin_page
                 page_no = int(lane.cursor or "1")
                 result = await tvbox.page(
                     key, query.category, query.query, page_no, scope=prefix + lane.owner
@@ -507,6 +523,8 @@ class SwipeHub:
                     items=[_tv_card(key, c, prefix) for c in result.items],
                     nextCursor=str(result.next_page) if result.next_page else None,
                 )
+        except SourceRefused:
+            raise
         except _UPSTREAM_ERRORS:
             return None
 
@@ -518,6 +536,8 @@ class SwipeHub:
         tvbox: TvBoxService,
         prefix: str,
         deferred: dict[str, asyncio.Task[Page | None]] | None = None,
+        *,
+        refusals: dict[str, int] | None = None,
     ) -> list[tuple[Page | None, bool]]:
         # Keep the original order. Once one site has cards, allow a short grace
         # period for the others instead of blocking on the slowest upstream.
@@ -528,6 +548,10 @@ class SwipeHub:
                 return Page(items=list(lane.pending), nextCursor=lane.cursor)
             try:
                 return await self._read(lane, query, client, tvbox, prefix)
+            except SourceRefused as exc:
+                if refusals is not None:
+                    refusals[lane.source.id] = exc.status
+                return None
             except Exception:
                 # One misbehaving source must not discard the cards of every other lane.
                 logger.warning("swipe source %s failed", lane.source.id, exc_info=True)
@@ -589,6 +613,7 @@ class SwipeHub:
         available = {s.id: s for s in listing.sites}
         failures: list[str] = []
         failed: list[Lane] = []
+        refusals: dict[str, int] = {}
         return_retries = query.retryPages
         stops: list[Stop] = []
         if query.cursor:
@@ -616,6 +641,15 @@ class SwipeHub:
                 else [site for site in listing.sites if site.kind != "tvbox"]
             )
             if not query.sites:
+                # Suppress only default recommendations for a short period.
+                # A manual selection, retry, or search always reaches its source.
+                if not query.query:
+                    sources = [
+                        site
+                        for site in sources
+                        if self._refusals.get((site.id, site.revision), 0) <= monotonic()
+                        and self._external_only.get(site.id, 0) <= monotonic()
+                    ] or sources
                 random.SystemRandom().shuffle(sources)
             lanes = []
             for source in sources:
@@ -652,6 +686,7 @@ class SwipeHub:
                 tvbox,
                 prefix,
                 deferred if query.progressive and query.query and len(group) > 1 else None,
+                refusals=refusals,
             )
             buckets: list[Lane] = []
             for lane, (page, _) in zip(group, pages, strict=True):
@@ -693,6 +728,8 @@ class SwipeHub:
                     lanes.append(replace(lane, pending=()))
             lanes.extend(buckets)
         if not success and failures and not lanes and not (failed and return_retries):
+            if len(failures) == len(refusals) and len(set(refusals.values())) == 1:
+                raise SourceRefused(next(iter(refusals.values())))
             raise TvBoxError("所选来源暂时不可用。请重试或切换来源")
         retries = [
             Retry(
@@ -700,6 +737,9 @@ class SwipeHub:
                 name=lane.source.name,
                 cursor=self._save_page(scope, [lane], seen),
                 stage="waiting" if lane.waiting is not None else "page",
+                message=str(SourceRefused(refusals[lane.source.id]))
+                if lane.source.id in refusals and lane.waiting is None
+                else None,
             )
             for lane in failed
         ]
@@ -723,7 +763,13 @@ class SwipeHub:
     ) -> Resolved:
         kind, key = request.site.split(":", 1)
         if kind == "tube":
-            return await self.tube.resolve(client, key, request, prefix)
+            try:
+                resolved = await self.tube.resolve(client, key, request, prefix)
+            except ExternalPlayback:
+                self._external_only[request.site] = monotonic() + 120
+                raise
+            self._external_only.pop(request.site, None)
+            return resolved
         if kind == "hpp":
             if request.recovery and request.reason != "preload":
                 ticket = await self.plugins.renew(key, request.ticket, request.recovery, prefix + "/plugins")

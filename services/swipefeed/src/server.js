@@ -493,6 +493,9 @@ apiRouter.post('/api/resolve', async (req, res) => {
     try {
       const stream = await src.resolve(card);
       const ms = Date.now() - t0;
+      if (stream?.externalPlayback) {
+        return res.status(422).set('X-Swipe-Playback', 'external').json({ error: 'external_playback' });
+      }
       if (stream?.url) {
         // 浏览器直接拉跨域媒体会被 ORB / Referer 拦（phncdn、3go 等），
         // 统一换成同源代理地址；上游地址保留在 directUrl 里供「复制直链」。
@@ -505,7 +508,7 @@ apiRouter.post('/api/resolve', async (req, res) => {
           qualities: (stream.qualities || []).map((q) => ({
             ...q,
             directUrl: /^https?:\/\//i.test(q.url) ? q.url : undefined,
-            url: wrap(q.url, stream.type),
+            url: wrap(q.url, q.type || stream.type),
           })),
         };
         putResolveCached(site, id, proxied);

@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from ..db.models import TvBoxPack, TvBoxPackSnapshot, TvBoxRevision, TvBoxSite, TvBoxSiteProbe, utc_now
 from ..db.repository import Database
+from ..singleflight import SingleFlight
 from .playback import type_name_banned
 from .tvbox_http import TvBoxError, download, http_url, playback_mime, trace_media
 from .tvbox_proxy import connect_proxy
@@ -777,7 +778,8 @@ class TvBoxService:
         self._updates = asyncio.Lock()
         self._requests = asyncio.Semaphore(8)
         self._site_checks = asyncio.Semaphore(4)
-        self._image_requests = asyncio.Semaphore(4)
+        self._image_requests = asyncio.Semaphore(8)
+        self._image_flights = SingleFlight[tuple[bytes, str]](cancel_when_unused=True)
         self._imports: dict[str, asyncio.Task[ImportResult]] = {}
         self._pending: dict[str, _PendingRead] = {}
         self._pages: OrderedDict[tuple[str, int], tuple[float, frozenset[str]]] = OrderedDict()
@@ -1676,6 +1678,11 @@ class TvBoxService:
 
     def card(self, site_id: str, row: Vod) -> Card:
         card = _card(site_id, row)
+        key = (site_id, card.id)
+        previous = self._posters.get(key)
+        if previous and previous[1:] != (row.vod_pic, row.type_id):
+            self._posters.pop(key, None)
+            self._poster_images.pop(key, None)
         if row.vod_pic:
             self._posters[(site_id, card.id)] = (monotonic() + 300, row.vod_pic, row.type_id)
             if len(self._posters) > 3000:
@@ -1684,13 +1691,21 @@ class TvBoxService:
 
     async def image(self, site_id: str, item_id: str) -> tuple[bytes, str]:
         key = (site_id, item_id)
-        catalog = self._catalog(site_id)
-        image = self._poster_images.pop(key, None)
-        if image and image[0] > monotonic() and image[3] in catalog.allowed:
-            self._poster_images[key] = image
-            return image[1], image[2]
+        # Concurrent tabs, card/detail and swipe requests share a single
+        # bounded download. The last departing waiter cancels the request.
+        return await self._image_flights.run(json.dumps(key), lambda: self._load_image(site_id, item_id))
+
+    async def _load_image(self, site_id: str, item_id: str) -> tuple[bytes, str]:
+        key = (site_id, item_id)
+        image = self._poster_images.get(key)
+        if image and image[0] > monotonic():
+            catalog = await asyncio.to_thread(self._catalog, site_id)
+            if image[3] in catalog.allowed and self._poster_images.get(key) is image:
+                self._poster_images.move_to_end(key)
+                return image[1], image[2]
         async with self._image_requests:
-            catalog = self._catalog(site_id)
+            catalog = await asyncio.to_thread(self._catalog, site_id)
+            revision = catalog.revision
             cached = self._posters.get(key)
             if cached and cached[0] > monotonic() and cached[2] in catalog.allowed:
                 _, poster, category = cached
@@ -1715,8 +1730,14 @@ class TvBoxService:
                     type(exc.__cause__).__name__,
                 )
                 raise
-            if category not in self._catalog(site_id).allowed:
-                raise LookupError("分类已变更")
+            current = await asyncio.to_thread(self._catalog, site_id)
+            latest = self._posters.get(key)
+            if (
+                current.revision != revision
+                or category not in current.allowed
+                or (latest and latest != cached and latest[1:] != (poster, category))
+            ):
+                raise LookupError("分类或封面已变更")
             if response.mime not in ("image/jpeg", "image/png", "image/webp", "image/gif"):
                 raise LookupError("封面格式不受支持")
             self._poster_images[key] = (monotonic() + 300, response.body, response.mime, category)

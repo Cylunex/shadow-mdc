@@ -1188,6 +1188,21 @@ def build_catalog_router(
             except (ValueError, TypeError) as exc:
                 raise HTTPException(400, "invalid catalog cursor") from exc
         order_key: ColumnElement[str | datetime] = order_column.label("order_key")
+        if filters.sort in ("newest", "oldest"):
+            # A taxonomy year can override the date. Sort only IDs and effective
+            # dates, then load artwork and other card JSON for one bounded page.
+            ordered_ids = (
+                statement.with_only_columns(Work.id, order_key)
+                .order_by(
+                    order_key.asc() if ascending else order_key.desc(),
+                    Work.id.asc() if ascending else Work.id.desc(),
+                )
+                .limit(filters.limit + 1)
+                .cte()
+                .prefix_with("MATERIALIZED")
+            )
+            statement = select(Work).join(ordered_ids, Work.id == ordered_ids.c.id)
+            order_key = ordered_ids.c.order_key
         page = (
             card_query(statement)
             .add_columns(order_key)

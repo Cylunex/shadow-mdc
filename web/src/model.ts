@@ -977,6 +977,7 @@ export const panPipelineSchema = z
             orphan_strm_files: z.number().optional().default(0),
             truncated: z.boolean().optional(),
             directory_limit: z.number().optional(),
+            scan_pending: z.boolean().optional(),
             maintenance_running: z.string().nullable().optional(),
             last_reconcile_at: z.string().nullable().optional(),
             last_reconcile: z.object({ deferred: z.number().optional() }).passthrough().optional().nullable(),

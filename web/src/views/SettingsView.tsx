@@ -55,18 +55,35 @@ export function SettingsView({ navigate, busy, run, report }: Props) {
   const pipelineRead = useRef(0);
   const panRead = useRef(0);
 
-  const reloadPipeline = async () => {
+  const reloadPipeline = useStableCallback(async () => {
     const generation = ++pipelineRead.current;
     setPipelineError(false);
     try {
       const value = await queryClient.fetchQuery(resources.pipeline());
-      if (generation === pipelineRead.current) setPipeline(value);
+      if (generation === pipelineRead.current)
+        setPipeline(value.stages.strm.scan_pending ? { ...value } : value);
     } catch {
       if (generation !== pipelineRead.current) return;
       setPipelineError(true);
       throw new Error("管线状态读取失败，请稍后重试");
     }
-  };
+  });
+  const sampleAttempts = useRef(0);
+  useEffect(() => {
+    if (!pipeline?.stages.strm.scan_pending) {
+      sampleAttempts.current = 0;
+      return;
+    }
+    if (pipelineError || sampleAttempts.current >= 5) return;
+    const timer = window.setTimeout(
+      () => {
+        sampleAttempts.current++;
+        void reloadPipeline().catch(() => undefined);
+      },
+      Math.min(4000, 800 * 2 ** sampleAttempts.current),
+    );
+    return () => window.clearTimeout(timer);
+  }, [pipeline, pipelineError, reloadPipeline]);
 
   const reloadPan = useStableCallback(async () => {
     const generation = ++panRead.current;
@@ -1010,7 +1027,7 @@ export function SettingsView({ navigate, busy, run, report }: Props) {
                 <span>② STRM</span>
                 <small className="muted">
                   {pipeline.stages.strm.enabled ? "开启" : "关闭"}
-                  {pipeline.stages.strm.truncated && (
+                  {pipeline.stages.strm.truncated && !pipeline.stages.strm.scan_pending && (
                     <>
                       {" "}
                       · 抽样统计（最多{" "}
@@ -1018,7 +1035,9 @@ export function SettingsView({ navigate, busy, run, report }: Props) {
                       个目录，非全量）
                     </>
                   )}
-                  {pipeline.stages.strm.truncated && !pipeline.stages.strm.export_dirs ? (
+                  {pipeline.stages.strm.scan_pending ? (
+                    " · 正在后台抽样，可稍后刷新"
+                  ) : pipeline.stages.strm.truncated && !pipeline.stages.strm.export_dirs ? (
                     " · 暂未读到导出目录，请稍后刷新"
                   ) : (
                     <>
