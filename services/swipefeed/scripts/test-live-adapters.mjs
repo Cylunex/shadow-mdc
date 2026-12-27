@@ -131,6 +131,14 @@ test('watch page must match the original secure site and requested item', () => 
   const card = { id: 'one', pageUrl };
   const embed = xhamster.base + '/embed/one';
   assert.equal(publishedPlayer('<a href="' + embed + '">', card), true);
+  const id = 'fixture-title-xhAb123';
+  const titled = { id, pageUrl: xhamster.base + '/videos/' + id };
+  const short = xhamster.base + '/embed/xhAb123';
+  assert.equal(publishedPlayer('<a href="' + short + '">', titled), true);
+  for (const href of [short + '4', short + '?q=1', short.replace('Ab', 'ab'),
+    'https://example.com/embed/xhAb123', xhamster.base + '/embed/' + id, '']) {
+    assert.equal(publishedPlayer('<a href="' + href + '">', titled), false);
+  }
   for (const href of [embed + '-other', embed + '?user=1', 'https://example.com/embed/one', '']) {
     assert.equal(publishedPlayer('<a href="' + href + '">', card), false);
   }
