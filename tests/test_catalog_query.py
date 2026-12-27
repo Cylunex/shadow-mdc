@@ -254,6 +254,28 @@ def test_dynamic_playlist_title_and_actor_search_keep_independent_terms(client: 
     assert [w["id"] for w in page["items"]] == ["both"]
 
 
+def test_dynamic_playlist_intersects_organization_and_series_search(client: TestClient) -> None:
+    with app.state.runtime.database.session() as session:
+        session.add_all(Work(id=key, title="Fixture") for key in ("both", "org", "series"))
+        session.add(Collection(id="studio", kind="studio", name="North", normalized_name="north"))
+        session.add(CatalogSeries(id="series", name="Coast", normalized_name="coast"))
+        session.flush()
+        for key in ("both", "org"):
+            session.add(WorkCollection(work_id=key, collection_id="studio"))
+        for key in ("both", "series"):
+            session.add(CatalogWorkSeries(work_id=key, series_id="series"))
+
+    for rule, search in (("North", "Coast"), ("Coast", "North")):
+        playlist = client.post("/api/catalog/playlists", json={"name": rule, "filters": {"q": rule}})
+        playlist.raise_for_status()
+        url = f"/api/media/v1/catalog/playlists/{playlist.json()['id']}/page"
+        page = client.get(url, params={"q": search, "limit": 1})
+        page.raise_for_status()
+        assert page.json()["total"] == 1
+        assert [work["id"] for work in page.json()["items"]] == ["both"]
+        assert client.get(url, params={"q": "absent"}).json()["total"] == 0
+
+
 def test_curated_credit_index_batches_names_and_preserves_aliases(
     client: TestClient,
     statements: list[str],
