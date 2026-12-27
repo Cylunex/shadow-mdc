@@ -421,6 +421,7 @@ class Database:
                 )
                 """
             )
+            # Even a no-op UPDATE fires the works revision trigger and invalidates the search cache.
             connection.exec_driver_sql(
                 """
                 UPDATE works
@@ -431,7 +432,7 @@ class Database:
                     WHEN 'western' THEN 'Europe'
                     ELSE category
                 END
-                WHERE category = 'Other'
+                WHERE category = 'Other' AND family IN ('jav', 'chinese', 'korean', 'western')
                 """
             )
 
