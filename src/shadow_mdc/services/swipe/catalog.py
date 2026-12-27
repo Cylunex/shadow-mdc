@@ -211,6 +211,7 @@ class Quality(BaseModel):
 
 
 class Resolved(BaseModel):
+    official_page: str | None = None
     episodes: list[Episode]
     chosen: Episode
     qualities: list[Quality]

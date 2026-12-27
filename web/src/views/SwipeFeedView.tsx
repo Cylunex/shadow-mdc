@@ -2,6 +2,7 @@ import { channelPlaybackKey, channelVersionId, orderedSources } from "../lib/pla
 import { lazy, Suspense, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, appUrl, type ChannelCard } from "../api";
+import { OriginalPlayer } from "../components/OriginalPlayer";
 import { Icon } from "../components/Icon";
 import { SwipeSources, initialSwipeFilter, type SwipeFilter } from "./SwipeSources";
 import { seededRandom, shuffleInPlace } from "../lib/shuffle";
@@ -69,6 +70,7 @@ function tubeKey(item: TubeItem): string {
 type Resolution = Awaited<ReturnType<typeof api.swipeResolve>>;
 type Episode = Resolution["chosen"];
 type Playback = {
+  officialPage?: string | null;
   sources: PlayerSource[];
   episodes: Episode[];
   chosen: Episode;
@@ -113,6 +115,7 @@ async function resolveItem(
     episodes,
     chosen,
     sources,
+    officialPage: result.official_page,
     verified,
     fallback: !!result.fallback_reason,
     expiresAt: Math.min(result.expiresAt ?? Infinity, Date.now() + RESOLVE_TTL_MS),
@@ -158,7 +161,9 @@ const TubeCard = memo(function TubeCard({
   return (
     <article className="swipe-card" data-swipe-key={tubeKey(item)} data-index={index}>
       <div className="swipe-card-stage">
-        {playback?.sources.length ? (
+        {playback?.officialPage ? (
+          <OriginalPlayer page={playback.officialPage} />
+        ) : playback?.sources.length ? (
           <InAppPlayer
             key={episodeKey(playback.chosen)}
             embedded
@@ -181,8 +186,8 @@ const TubeCard = memo(function TubeCard({
         ) : (
           <div className="poster-fallback swipe-card-fallback" aria-hidden />
         )}
-        <div className="swipe-card-gradient" aria-hidden />
-        <div className="swipe-card-hud">
+        {!playback?.officialPage && <div className="swipe-card-gradient" aria-hidden />}
+        <div className="swipe-card-hud" data-official={!!playback?.officialPage}>
           <div className="swipe-card-code">{item.siteName || item.site}</div>
           <h2 className="swipe-card-title">
             {item.title || item.id}
@@ -741,7 +746,7 @@ export function SwipeFeedView({
     void pending
       .then((result) => {
         if (controller.signal.aborted) return;
-        if (!result.sources.length) throw new Error("没有可播放的线路");
+        if (!result.sources.length && !result.officialPage) throw new Error("没有可播放的线路");
         resolveCache.current.set(activeTubeKey, result);
         if (resolveCache.current.size > MAX_RESOLVE_CACHE) {
           const oldest = resolveCache.current.keys().next().value;
@@ -969,18 +974,22 @@ export function SwipeFeedView({
               }}
             />
           )}
-          {retryPages.map((row) => (
-            <button
-              key={row.cursor}
-              type="button"
-              className="ghost"
-              disabled={tubeLoading}
-              onClick={() => void loadTube({ retry: row })}
-            >
-              {failures.includes(row.name) ? "重试" : "继续"} · {row.name}
-              {row.message && <span> · {row.message}</span>}
-            </button>
-          ))}
+          {!!retryPages.length && (
+            <div className="swipe-retries" aria-label="来源重试">
+              {retryPages.map((row) => (
+                <button
+                  key={row.cursor}
+                  type="button"
+                  className="ghost"
+                  disabled={tubeLoading}
+                  onClick={() => void loadTube({ retry: row })}
+                >
+                  {failures.includes(row.name) ? "重试" : "继续"} · {row.name}
+                  {row.message && <span> · {row.message}</span>}
+                </button>
+              ))}
+            </div>
+          )}
           {stopNotice && (
             <span className="swipe-warning" title={stopNotice}>
               {stopNotice}

@@ -14,8 +14,10 @@ from shadow_mdc.db.repository import Repository
 from shadow_mdc.domain import ProviderRecord
 from shadow_mdc.identity import IdentityAliasRules
 from shadow_mdc.services.javranking_client import CuratedList, CuratedVideoEntry, JavRankingIndexCache
-from shadow_mdc.services.library_search import RankedHit
+from shadow_mdc.services.library_search import LibrarySearchIndex, RankedHit
 from shadow_mdc.services.response_cache import works_list_key
+from shadow_mdc.tag_models import TagRegistry, TagRules
+from shadow_mdc.tags import use_registry
 
 
 @pytest.fixture
@@ -348,3 +350,51 @@ def test_startup_only_repairs_active_legacy_assets(
     monkeypatch.setattr(Repository, "queue_local_candidate", capture)
     _repair_legacy_local_catalog(runtime.database, IdentityAliasRules())
     assert repairs == {"hint", "linked"}
+
+
+def test_restart_reuses_related_index_and_checks_versions(
+    client: TestClient, statements: list[str], tmp_path: Path
+) -> None:
+    runtime: Runtime = app.state.runtime
+    path = tmp_path / "cache" / "related-v1.idx"
+
+    def read() -> tuple[list[str], list[str]]:
+        fresh = LibrarySearchIndex(related_path=path)
+        with runtime.database.session() as session:
+            fresh.prepare_related(session)
+            result = fresh.related(session, "w1", 3)
+            assert result is not None
+            return result
+
+    def scanned() -> bool:
+        return any("FROM works ORDER BY" in s for s in statements)
+
+    with use_registry(TagRegistry(())):
+        expected = read()
+        assert expected[0] and expected[1] and path.is_file()
+        assert path.stat().st_mode & 0o077 == 0
+        statements.clear()
+        assert read() == expected
+        assert not scanned()
+        path.write_bytes(path.read_bytes()[:-10])
+        assert read() == expected and scanned()
+        statements.clear()
+        with runtime.database.session() as session:
+            session.execute(update(Work).where(Work.id == "w1").values(actors=[]))
+        assert read() == ([], expected[1]) and scanned()
+    statements.clear()
+    with use_registry(TagRegistry((), rules=TagRules(noise_exact=["amateur"]))):
+        assert read() == ([], []) and scanned()
+    statements.clear()
+    with use_registry(TagRegistry((), rules=TagRules(noise_exact=["amateur"]))):
+        assert read() == ([], []) and not scanned()
+
+
+def test_related_cache_failure_is_not_an_api_failure(client: TestClient, tmp_path: Path) -> None:
+    blocked = tmp_path / "block"
+    blocked.write_bytes(b"data")
+    runtime: Runtime = app.state.runtime
+    index = LibrarySearchIndex(related_path=blocked / "index")
+    with runtime.database.session() as session:
+        assert index.related(session, "w0", 3)
+    assert blocked.read_bytes() == b"data"

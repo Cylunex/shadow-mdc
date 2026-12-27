@@ -398,6 +398,24 @@ describe("SwipeFeedView request lifecycle", () => {
     expect(api.swipeResolve).toHaveBeenCalledTimes(2);
   });
 
+  it("loads an official player only on demand and unmounts it on the next swipe", async () => {
+    vi.mocked(api.swipeResolve).mockResolvedValueOnce({
+      ...play(),
+      qualities: [],
+      official_page: "https://example.com/videos/a",
+    });
+    await render();
+    await show("fixture::a");
+    expect(container.querySelector("iframe")).toBeNull();
+    await click("在此播放");
+    const frame = container.querySelector("iframe");
+    expect(frame?.src).toBe("https://example.com/embed/a");
+    expect(frame?.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(frame?.getAttribute("sandbox")).not.toContain("allow-popups");
+    await show("fixture::b");
+    expect(container.querySelector("iframe")).toBeNull();
+  });
+
   it("aborts old requests and clears the resolving indicator on a cache hit", async () => {
     const pending = deferred<Awaited<ReturnType<typeof api.swipeResolve>>>();
     vi.mocked(api.swipeResolve).mockResolvedValueOnce(play()).mockReturnValueOnce(pending.promise);

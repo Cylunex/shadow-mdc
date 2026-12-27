@@ -264,6 +264,7 @@ export function StationDetail({
         const verified = !item.site.startsWith("tvbox:") || result.actual_source_id === result.chosen.id;
         return {
           chosen: verified ? chosen : undefined,
+          officialPage: result.official_page,
           sources: result.qualities.map((line) => ({
             ...line,
             url: appUrl(line.url)!,
@@ -320,11 +321,13 @@ export function StationDetail({
 }
 
 function Channel({
+  onChoose,
   site,
   onSwipe,
   revision,
 }: {
   site: Site;
+  onChoose: () => void;
   onSwipe: (filter: SwipeFilter) => void;
   revision: number;
 }) {
@@ -389,6 +392,7 @@ function Channel({
   const ready = (!catalog || !!categoryId) && (!searching || !!term);
   const pages = useInfiniteQuery({
     queryKey: [...namespace, mode, request],
+    retry: false,
     enabled: ready && !card,
     initialPageParam: null as string | null,
     queryFn: async ({ pageParam, signal }): Promise<Result> => {
@@ -687,9 +691,12 @@ function Channel({
           result.isEnabled &&
           result.isError && (
             <p key={i} role="alert" className="tvbox-error">
-              {result.error.message}
-              <button className="ghost" onClick={() => void result.refetch()}>
-                重试
+              <span>{result.error.message}</span>
+              <button className="ghost" disabled={result.isFetching} onClick={() => void result.refetch()}>
+                {result.isFetching ? "正在重试…" : "重试"}
+              </button>
+              <button className="ghost" onClick={onChoose}>
+                更换站点
               </button>
             </p>
           ),
@@ -729,6 +736,7 @@ export function TvBoxChannels({
     if (value !== id) onSelect?.(value);
     setId(value);
   }
+  const sitePicker = useRef<HTMLSelectElement>(null);
   const directory = useDirectory();
   const all = directory.data?.sites ?? [];
   const visible = all.filter((s) =>
@@ -747,6 +755,7 @@ export function TvBoxChannels({
         />
         <select
           value={selected?.id || ""}
+          ref={sitePicker}
           aria-label="选择浏览站点"
           onChange={(event) => {
             choose(event.target.value);
@@ -835,7 +844,22 @@ export function TvBoxChannels({
       {directory.data && !all.length && <p>暂无来源。请到「源管理」导入影视仓，或配置本地插件。</p>}
       {directory.data && id && !selected && <p role="status">所选站点已不可用，请重新选站。</p>}
       {selected && (
-        <Channel key={selected.id + revision} site={selected} onSwipe={onSwipe} revision={revision} />
+        <Channel
+          onChoose={() => {
+            const picker = sitePicker.current;
+            picker?.scrollIntoView({ block: "center" });
+            picker?.focus();
+            try {
+              picker?.showPicker?.();
+            } catch {
+              /* Focus remains available for keyboard selection. */
+            }
+          }}
+          key={selected.id + revision}
+          site={selected}
+          onSwipe={onSwipe}
+          revision={revision}
+        />
       )}
     </div>
   );

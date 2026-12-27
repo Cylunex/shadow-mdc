@@ -3,7 +3,9 @@
   display: flex;
   align-items: center;
   padding: 10px var(--gutter);
-  gap: 4px;
+  gap: 6px;
+  background: #141a2199;
+  scroll-padding-inline: var(--gutter);
   overflow-x: auto;
   scrollbar-width: thin;
   border-bottom: 1px solid #ffffff0d;
@@ -109,8 +111,9 @@
   font-size: 14px;
 }
 .flow-panel {
-  background: var(--surface);
+  background: linear-gradient(128deg, #ffffff03, transparent 55%), var(--surface);
   border: 1px solid var(--edge);
+  box-shadow: 0 8px 26px #05080d24;
   border-radius: 16px;
   padding: clamp(16px, 2vw, 30px);
   align-content: start;
@@ -354,5 +357,271 @@ body:has(dialog.find-dialog[open]) {
   .flow-list li {
     align-items: flex-start;
     flex-direction: column;
+  }
+}
+
+/* Global page directory and secondary navigation. */
+.top-nav button.directory-trigger,
+.directory-head button.ghost,
+.rail-actions button.ghost {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  color: var(--secondary-text);
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+}
+.top-nav button.directory-trigger:hover,
+.rail-actions button.ghost:enabled:hover,
+.directory-grid button.ghost:hover,
+.directory-grid button[aria-current="page"] {
+  color: var(--mint);
+  background: var(--accent-soft);
+  border-color: #6ce8c44a;
+}
+.page-directory {
+  color: inherit;
+  width: min(760px, 92vw);
+  max-height: min(82dvh, 720px);
+  padding: clamp(16px, 2.8vw, 28px);
+  border: 1px solid #34404a;
+  border-radius: 20px;
+  background: #151a22;
+  box-shadow: 0 28px 84px #0009;
+  overscroll-behavior: contain;
+}
+.page-directory::backdrop {
+  background: #05090fc4;
+}
+.directory-head,
+.directory-field,
+.directory-grid h3,
+.directory-grid button.ghost,
+.rail-actions,
+.related-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.directory-head,
+.directory-grid button.ghost,
+.related-error {
+  justify-content: space-between;
+}
+.directory-head h2 {
+  margin: 0;
+  font-size: 21px;
+}
+.directory-field {
+  margin: 16px 0 20px;
+  background: #0e1219;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  padding-left: 14px;
+  color: var(--secondary-text);
+}
+.directory-field:focus-within {
+  border-color: var(--mint);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.directory-field input[type="search"] {
+  background: transparent;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+  color: inherit;
+  flex: 1;
+  padding: 12px 10px 12px 0;
+}
+.directory-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+.directory-grid h3 {
+  padding: 0 10px;
+  font-size: 13px;
+  color: var(--mint);
+  margin: 0 0 6px;
+}
+.directory-grid button.ghost {
+  font-size: 14px;
+  font-weight: 500;
+  border: 0;
+  padding: 9px 10px;
+  width: 100%;
+}
+.directory-grid button svg {
+  opacity: 0.5;
+}
+@media (max-width: 600px) {
+  .directory-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 8px;
+  }
+}
+@media (max-width: 380px) {
+  .top-nav button.directory-trigger {
+    height: 30px;
+    width: 30px;
+  }
+}
+/* Related works keep the same footprint while their separate request completes. */
+.related-count {
+  color: var(--mint);
+  background: var(--accent-soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  padding: 3px 9px;
+  border-radius: 99px;
+}
+.rail-actions {
+  margin-left: auto;
+  gap: 6px;
+}
+.rail-actions button.ghost {
+  width: 32px;
+  height: 32px;
+}
+.related-loading > div {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.related-loading i {
+  aspect-ratio: 16/9;
+  background: linear-gradient(110deg, #1a232b, #26303a, #1a232b);
+  border-radius: 12px;
+}
+.work-related-rail {
+  scrollbar-width: thin;
+  scrollbar-color: #40505b transparent;
+  padding: 3px 2px 10px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .work-related-rail {
+    scroll-behavior: smooth;
+  }
+}
+.related-error {
+  flex-wrap: wrap;
+  color: var(--secondary-text);
+}
+/* Provider-hosted player. It never appears until a viewer opts in. */
+.original-player {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  background: radial-gradient(ellipse 75% 70% at 50% 40%, #183433, #0d131a);
+  color: #eef5f5;
+  text-align: center;
+  padding: 16px;
+  gap: 18px;
+  box-sizing: border-box;
+}
+.swipe-card-stage > .original-player {
+  position: absolute;
+  inset: 0 0 min(22%, 130px);
+}
+.tvbox-screen > .original-player {
+  min-height: min(52vh, 420px);
+  border-radius: 14px;
+}
+.original-prompt {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  max-width: 440px;
+}
+.original-prompt strong {
+  font-size: 19px;
+}
+.original-prompt svg {
+  color: var(--mint);
+}
+.original-prompt span {
+  font-size: 13px;
+  line-height: 1.65;
+  color: #bbcad3;
+  overflow-wrap: anywhere;
+}
+.original-player iframe {
+  display: block;
+  width: 100%;
+  max-width: 1160px;
+  flex: 1;
+  min-height: 0;
+  border: 0;
+  background: #080b11;
+  border-radius: 10px;
+}
+.tvbox-screen .original-player iframe {
+  flex: auto;
+  aspect-ratio: 16 / 9;
+}
+.original-actions,
+.original-actions button,
+.swipe-retries,
+.tvbox-channels p.tvbox-error {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.original-actions {
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  font-size: 14px;
+}
+.original-actions a {
+  color: var(--mint);
+}
+.swipe-card-hud[data-official="true"] {
+  max-height: min(21%, 112px);
+  overflow: auto;
+  pointer-events: auto;
+}
+.swipe-card-hud[data-official="true"] .swipe-card-title {
+  font-size: 15px;
+  -webkit-line-clamp: 1;
+}
+.swipe-retries {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  gap: 6px;
+}
+.swipe-retries button.ghost {
+  flex: none;
+  font-size: 12px;
+  padding: 6px 10px;
+  color: #eac18d;
+  border-color: #d9954d45;
+  max-width: min(85vw, 460px);
+}
+.tvbox-channels p.tvbox-error {
+  flex-wrap: wrap;
+  background: #e2a6600c;
+  border: 1px solid #e2a66045;
+  padding: 14px 16px;
+  border-radius: 14px;
+  color: #f3cb9d;
+}
+.tvbox-channels p.tvbox-error span {
+  margin-right: auto;
+}
+@media (max-height: 510px) {
+  .swipe-card-hud[data-official="true"] {
+    display: none;
+  }
+  .swipe-card-stage > .original-player {
+    inset: 0;
+    gap: 6px;
+    padding: 6px;
   }
 }

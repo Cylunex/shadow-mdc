@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { xhParseWatch, xhWatchPage, xhamster } from '../src/plugins/core_rest.js';
+import { publishedPlayer, xhParseWatch, xhWatchPage, xhamster } from '../src/plugins/core_rest.js';
 import fs from 'node:fs';
 import { capturePage } from '../src/util/browser-fetch.js';
 import assert from 'node:assert/strict';
@@ -128,6 +128,12 @@ test('watch adapter selects main public sources and preserves their formats', ()
 test('watch page must match the original secure site and requested item', () => {
   const pageUrl = xhamster.base + '/videos/one';
   assert.equal(xhWatchPage({ id: 'one', pageUrl }), pageUrl);
+  const card = { id: 'one', pageUrl };
+  const embed = xhamster.base + '/embed/one';
+  assert.equal(publishedPlayer('<a href="' + embed + '">', card), true);
+  for (const href of [embed + '-other', embed + '?user=1', 'https://example.com/embed/one', '']) {
+    assert.equal(publishedPlayer('<a href="' + href + '">', card), false);
+  }
   for (const url of ['https://example.com/videos/one', pageUrl + '?next=1',
     pageUrl.replace('://', '://user@'), pageUrl + '/two']) {
     assert.throws(() => xhWatchPage({ id: 'one', pageUrl: url }));

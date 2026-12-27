@@ -134,6 +134,35 @@ describe("page load request budget", () => {
     await act(async () => (button as HTMLElement).click());
   }
 
+  it("mounts the page directory only on demand and returns to the regular navigation", async () => {
+    const show = vi.fn(function (this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+    });
+    const close = vi.fn(function (this: HTMLDialogElement) {
+      this.removeAttribute("open");
+      this.dispatchEvent(new Event("close"));
+    });
+    const methods = {
+      showModal: HTMLDialogElement.prototype.showModal,
+      close: HTMLDialogElement.prototype.close,
+    };
+    try {
+      Object.assign(HTMLDialogElement.prototype, { showModal: show, close });
+      await act(async () => root.render(<App />));
+      expect(container.querySelector("dialog.page-directory")).toBeNull();
+      await act(async () => container.querySelector<HTMLButtonElement>(".directory-trigger")!.click());
+      expect(show).toHaveBeenCalledOnce();
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("查找页面");
+      const pages = [...container.querySelectorAll<HTMLButtonElement>(".directory-grid button")];
+      expect(pages.length).toBe(20);
+      await act(async () => pages.find((item) => item.textContent === "影片")!.click());
+      expect(close).toHaveBeenCalledOnce();
+      expect(container.querySelector("dialog.page-directory")).toBeNull();
+    } finally {
+      Object.assign(HTMLDialogElement.prototype, methods);
+    }
+  });
+
   it("renders the first visit over LAN HTTP without the secure-context UUID API", async () => {
     vi.stubGlobal("localStorage", memoryStorage());
     vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
@@ -408,6 +437,9 @@ describe("page load request budget", () => {
   it("opens categories as a separate list and applies the chosen tag to works", async () => {
     window.history.replaceState({}, "", "/?view=categories&q=old&genre=old");
     await act(async () => root.render(<App />));
+    await act(async () => {
+      await import("./views/CategoriesView");
+    });
     expect(container.querySelector(".category-tree")?.textContent).toContain("Fixture tag");
     expect(container.querySelector(".work-grid")).toBeNull();
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/works/query"))).toBe(false);

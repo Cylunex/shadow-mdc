@@ -69,9 +69,24 @@ describe("progressive detail loading", () => {
     await act(async () => root.render(<Harness />));
     expect(container.textContent).toBe("first");
     expect(page.loading).toBe(false);
+    expect(page.relatedLoading).toBe(true);
     await act(async () => related.resolve({ by_actor: [detail("related")], by_tag: [] }));
+    expect(page.relatedLoading).toBe(false);
     expect(page.related.by_actor[0]?.id).toBe("related");
     expect(container.textContent).toBe("first");
+  });
+
+  it("keeps the detail visible when related works fail and retries just that query", async () => {
+    vi.mocked(api.workRelated).mockRejectedValueOnce(new Error("unavailable"));
+    await act(async () => root.render(<Harness />));
+    expect(page.relatedError).toBe(true);
+    expect(page.relatedLoading).toBe(false);
+    await act(async () => {
+      await page.retryRelated();
+    });
+    expect(page.relatedError).toBe(false);
+    expect(api.workDetail).toHaveBeenCalledTimes(1);
+    expect(api.workRelated).toHaveBeenCalledTimes(2);
   });
 
   it("aborts previous requests and ignores late detail results after navigation", async () => {

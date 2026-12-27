@@ -4,10 +4,10 @@
   background: #101115;
   font-family: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   font-synthesis: none;
-  --panel: #191b20;
-  --panel-2: #21232a;
-  --line: #30333b;
-  --muted: #a4a8b3;
+  --panel: #181c23;
+  --panel-2: #202630;
+  --line: #323b47;
+  --muted: #acb7c6;
   --accent: #6ce8c4;
   --accent-dark: #0f766e;
   --accent-soft: rgba(45, 212, 191, 0.12);
@@ -57,7 +57,7 @@ button.ghost {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
-  background: #101115;
+  background: radial-gradient(ellipse 65% 340px at 25% 0%, #18302f70, transparent), #101319;
 }
 aside {
   display: none;
@@ -1062,8 +1062,7 @@ button.danger {
 
 .work-related-head {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  align-items: center;
   gap: 10px;
 }
 .work-related-rail {
@@ -1075,7 +1074,7 @@ button.danger {
   overscroll-behavior-x: contain;
 }
 .work-related-card {
-  flex: 0 0 132px;
+  flex: 0 0 clamp(190px, 21vw, 300px);
   scroll-snap-align: start;
   display: grid;
   gap: 8px;
@@ -1092,8 +1091,8 @@ button.danger {
 }
 .work-related-poster {
   position: relative;
-  width: 132px;
-  height: 176px;
+  width: 100%;
+  aspect-ratio: 16/9;
   border-radius: 10px;
   overflow: hidden;
   background: #0c1214;
@@ -2334,11 +2333,6 @@ a.javranking-badge:hover {
   aspect-ratio: 16 / 9;
   align-self: start;
 }
-.work-related-poster {
-  width: 220px;
-  height: auto;
-  aspect-ratio: 16 / 9;
-}
 .work-page-cover {
   position: relative;
   width: 100%;
@@ -2515,14 +2509,6 @@ a.javranking-badge:hover {
   font-size: 10px;
   padding: 1px 6px;
 }
-.work-related-card {
-  flex: 0 0 300px !important;
-}
-.work-related-poster {
-  width: 300px !important;
-  height: auto !important;
-  aspect-ratio: 16 / 9;
-}
 .work-related-meta span {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -2549,9 +2535,6 @@ a.javranking-badge:hover {
   }
   .work-related-card {
     flex-basis: 78vw !important;
-  }
-  .work-related-poster {
-    width: 100% !important;
   }
 }
 
@@ -3220,7 +3203,7 @@ a.javranking-badge:hover {
 .swipe-card-hud {
   pointer-events: none;
 }
-.swipe-card-hud :is(button, select) {
+.swipe-card-hud :is(a, button, select) {
   pointer-events: auto;
 }
 .swipe-card-stage:has(video) .swipe-card-gradient {

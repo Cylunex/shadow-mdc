@@ -39,6 +39,9 @@ export function useWorkPage(workId: string) {
   return {
     detail,
     related: related.data ?? { by_actor: [], by_tag: [] },
+    relatedLoading: related.isPending,
+    relatedError: !related.data && related.isError,
+    retryRelated: related.refetch,
     offlineTasks: offline.data ?? [],
     setOfflineTasks,
     loadError: primary.error?.message ?? null,
