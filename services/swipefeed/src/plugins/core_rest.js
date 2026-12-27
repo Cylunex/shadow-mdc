@@ -48,7 +48,9 @@ export function xhParseWatch(html) {
 export function publishedPlayer(html, card) {
   const url = new URL(xhWatchPage(card));
   if (!/^[a-zA-Z0-9_-]+$/.test(card.id)) return false;
-  const target = url.origin + '/embed/' + card.id;
+  // Titled watch URLs end in the short player ID. Require the published link too.
+  const token = card.id.match(/-(xh[a-zA-Z0-9]{4,30})$/)?.[1] ?? card.id;
+  const target = url.origin + '/embed/' + token;
   return html.includes('href="' + target + '"') || html.includes("href='" + target + "'");
 }
 

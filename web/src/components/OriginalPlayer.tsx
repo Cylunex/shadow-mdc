@@ -13,7 +13,7 @@ export function OriginalPlayer({ page }: { page: string }) {
   }
   const match = /^\/videos\/([a-zA-Z0-9_-]+)$/.exec(url.pathname);
   if (
-    !match ||
+    !match?.[1] ||
     url.protocol !== "https:" ||
     url.origin === window.location.origin ||
     page !== url.origin + url.pathname ||
@@ -21,13 +21,14 @@ export function OriginalPlayer({ page }: { page: string }) {
   ) {
     return <p role="alert">原站播放器地址无效</p>;
   }
+  const token = match[1].match(/-(xh[a-zA-Z0-9]{4,30})$/)?.[1] ?? match[1];
   const active = opened === page;
   return (
     <div className="original-player" data-playing={active}>
       {active ? (
         <iframe
           title="原站播放器"
-          src={url.origin + "/embed/" + match[1]}
+          src={url.origin + "/embed/" + token}
           sandbox="allow-scripts allow-same-origin allow-presentation"
           referrerPolicy="no-referrer"
           allow="fullscreen; picture-in-picture"
