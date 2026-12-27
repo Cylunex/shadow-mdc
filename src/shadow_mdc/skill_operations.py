@@ -119,8 +119,7 @@ class RecoverResultInput(RecoverInput):
             raise ValueError("result_name and verified info_hash are required together")
         name = self.result_name
         if name is not None and (
-            name != name.strip() or name in {".", ".."}
-            or any(c in "/\\" or ord(c) < 32 for c in name)
+            name != name.strip() or name in {".", ".."} or any(c in "/\\" or ord(c) < 32 for c in name)
         ):
             raise ValueError("result_name must be an exact child name")
         return self
@@ -136,7 +135,8 @@ Digest = Annotated[str, Field(pattern=r"^[0-9A-Fa-f]{40}$")]
 class ReceiptsInput(OperationInput):
     info_hashes: list[Digest] = Field(min_length=1, max_length=200)
     code_hints: dict[Digest, Annotated[str, Field(pattern=r"^[A-Z]{2,10}-[0-9]{2,6}$")]] = Field(
-        default_factory=dict, max_length=200,
+        default_factory=dict,
+        max_length=200,
     )
 
 
@@ -171,8 +171,11 @@ class ForwardedCover(WorkTarget):
 
 def _needs_cover(work: Work) -> bool:
     return (
-        not work.primary_code and work.family != ContentFamily.JAV and work.category != MediaCategory.JAPAN
-        and not work.has_cover and not work.artwork_locked
+        not work.primary_code
+        and work.family != ContentFamily.JAV
+        and work.category != MediaCategory.JAPAN
+        and not work.has_cover
+        and not work.artwork_locked
     )
 
 
@@ -185,9 +188,14 @@ def _frame_candidate(task: PanOfflineTask, work: Work) -> bool:
         return False
     if work.family == ContentFamily.UNKNOWN and MAGNET_INGEST_TAGS[1] not in (work.tags or []):
         return False
-    return not any(parse_catalog_code(name)[1] == ContentFamily.JAV for name in (
-        work.title, task.remote_name or "", Path(task.strm_path).stem,
-    ))
+    return not any(
+        parse_catalog_code(name)[1] == ContentFamily.JAV
+        for name in (
+            work.title,
+            task.remote_name or "",
+            Path(task.strm_path).stem,
+        )
+    )
 
 
 def _cover_jpeg(encoded: str, limit: int) -> bytes:
@@ -268,9 +276,9 @@ def _external_target(repo: Repository, identities: dict[str, str]) -> Work | Non
     columns = (ExternalIdentity.provider, ExternalIdentity.kind, ExternalIdentity.normalized_value)
     owners: set[str] = set()
     for batch in batched(keys, 300):
-        owners.update(repo._session.scalars(
-            select(ExternalIdentity.work_id).where(tuple_(*columns).in_(batch))
-        ))
+        owners.update(
+            repo._session.scalars(select(ExternalIdentity.work_id).where(tuple_(*columns).in_(batch)))
+        )
         if len(owners) > 1:
             raise HTTPException(409, "provider identities refer to different works")
     return repo.get_work(owners.pop()) if owners else None
@@ -278,10 +286,15 @@ def _external_target(repo: Repository, identities: dict[str, str]) -> Work | Non
 
 def _missing_metadata_fields(work: Work, fields: Set[str]) -> set[str]:
     return {
-        key for key, value in {
-            "title": work.title, "plot": work.plot, "actors": work.actors,
-            "artwork": work.has_cover or work.artwork_locked, "runtime_seconds": work.runtime_seconds,
-        }.items() if key in fields and not value
+        key
+        for key, value in {
+            "title": work.title,
+            "plot": work.plot,
+            "actors": work.actors,
+            "artwork": work.has_cover or work.artwork_locked,
+            "runtime_seconds": work.runtime_seconds,
+        }.items()
+        if key in fields and not value
     }
 
 
@@ -333,11 +346,12 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 .order_by(Work.id)
                 .limit(payload.limit + 1)
             ).all()
-            page = matches[:payload.limit]
+            page = matches[: payload.limit]
             ids = [row[0] for row in page]
             assets = session.execute(
                 select(MediaAsset.id, MediaAsset.work_id, MediaAsset.path).where(
-                    MediaAsset.work_id.in_(ids), MediaAsset.visible,
+                    MediaAsset.work_id.in_(ids),
+                    MediaAsset.visible,
                 )
             ).all()
             tasks = [
@@ -386,14 +400,21 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             digests = list(dict.fromkeys(h.upper() for h in payload.info_hashes))
             buckets: dict[str, list[PanOfflineTask]] = {}
             missing: set[str] = set()
-            for row, work in session.execute(select(PanOfflineTask, Work).join(
-                Work, Work.id == PanOfflineTask.work_id
-            ).options(load_only(
-                Work.primary_code, Work.category, Work.family, Work.artwork,
-                Work.field_sources, Work.field_locks,
-            )).where(
-                func.upper(PanOfflineTask.info_hash).in_(digests)
-            )):
+            for row, work in session.execute(
+                select(PanOfflineTask, Work)
+                .join(Work, Work.id == PanOfflineTask.work_id)
+                .options(
+                    load_only(
+                        Work.primary_code,
+                        Work.category,
+                        Work.family,
+                        Work.artwork,
+                        Work.field_sources,
+                        Work.field_locks,
+                    )
+                )
+                .where(func.upper(PanOfflineTask.info_hash).in_(digests))
+            ):
                 buckets.setdefault(row.info_hash.upper(), []).append(row)
                 if row.status in {"running", "done", "completed"} and _needs_cover(work):
                     missing.add(row.id)
@@ -402,9 +423,11 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             links: dict[str, set[str]] = {}
             unknown = set(digests).difference(buckets)
             if unknown:
-                for digest_key, work_id in session.execute(select(
-                    func.upper(WorkMagnet.info_hash), WorkMagnet.work_id
-                ).where(func.upper(WorkMagnet.info_hash).in_(unknown))):
+                for digest_key, work_id in session.execute(
+                    select(func.upper(WorkMagnet.info_hash), WorkMagnet.work_id).where(
+                        func.upper(WorkMagnet.info_hash).in_(unknown)
+                    )
+                ):
                     links.setdefault(digest_key, set()).add(work_id)
             # A code explicitly embedded in dn is weaker than a hash link.
             # It is only a lookup hint, never persisted as an association.
@@ -413,9 +436,9 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             }
             if hints:
                 by_code: dict[str, set[str]] = {}
-                for code_key, identity in session.execute(select(Work.primary_code, Work.id).where(
-                    Work.primary_code.in_(set(hints.values()))
-                )):
+                for code_key, identity in session.execute(
+                    select(Work.primary_code, Work.id).where(Work.primary_code.in_(set(hints.values())))
+                ):
                     if code_key:
                         by_code.setdefault(code_key, set()).add(identity)
                 for key, code in hints.items():
@@ -423,23 +446,34 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             unique = {key: next(iter(ids)) for key, ids in links.items() if len(ids) == 1}
             verified: dict[str, str] = {}
             if unique:
-                for other in session.scalars(select(PanOfflineTask).where(
-                    PanOfflineTask.work_id.in_(set(unique.values())),
-                    PanOfflineTask.status.in_(("done", "completed")),
-                    PanOfflineTask.strm_path.is_not(None),
-                ).order_by(PanOfflineTask.updated_at.desc(), PanOfflineTask.id)):
-                    if (other.work_id and other.work_id not in verified
-                            and offline_stage(other) == "in_library"):
+                for other in session.scalars(
+                    select(PanOfflineTask)
+                    .where(
+                        PanOfflineTask.work_id.in_(set(unique.values())),
+                        PanOfflineTask.status.in_(("done", "completed")),
+                        PanOfflineTask.strm_path.is_not(None),
+                    )
+                    .order_by(PanOfflineTask.updated_at.desc(), PanOfflineTask.id)
+                ):
+                    if (
+                        other.work_id
+                        and other.work_id not in verified
+                        and offline_stage(other) == "in_library"
+                    ):
                         verified[other.work_id] = other.id
             result: list[Receipt] = []
             for digest in digests:
                 rows = buckets.get(digest, [])
                 linked = unique.get(digest)
                 if linked and linked in verified:
-                    result.append(Receipt(
-                        info_hash=digest, stage="existing_code" if digest in hints else "existing_work",
-                        work_id=linked, job_id=verified[linked],
-                    ))
+                    result.append(
+                        Receipt(
+                            info_hash=digest,
+                            stage="existing_code" if digest in hints else "existing_work",
+                            work_id=linked,
+                            job_id=verified[linked],
+                        )
+                    )
                     continue
                 if len(rows) != 1:
                     ambiguous = rows or len(links.get(digest, set())) > 1
@@ -448,30 +482,53 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 row = rows[0]
                 stage = offline_stage(row)
                 archive = (row.recovery_json or {}).get("archive_result")
-                result.append(Receipt(
-                    info_hash=digest, job_id=row.id, work_id=row.work_id, stage=stage,
-                    exported=stage == "in_library", needs_cover=row.id in missing,
-                    archive_count=archive_count(archive) if stage.startswith("archive_") else None,
-                ))
+                result.append(
+                    Receipt(
+                        info_hash=digest,
+                        job_id=row.id,
+                        work_id=row.work_id,
+                        stage=stage,
+                        exported=stage == "in_library",
+                        needs_cover=row.id in missing,
+                        archive_count=archive_count(archive) if stage.startswith("archive_") else None,
+                    )
+                )
             return result
 
     @router.post("/cover-candidates")
     def cover_candidates(payload: CoverQuery, request: Request) -> dict[str, object]:
         with runtime(request).database.session() as session:
-            stmt = select(PanOfflineTask, Work).join(Work, Work.id == PanOfflineTask.work_id).where(
-                PanOfflineTask.id > payload.after, PanOfflineTask.status == "done",
-                PanOfflineTask.backend == "openlist", PanOfflineTask.strm_path.is_not(None),
-                Work.primary_code.is_(None), Work.family != ContentFamily.JAV,
-                Work.category != MediaCategory.JAPAN, ~Work.has_cover,
+            stmt = (
+                select(PanOfflineTask, Work)
+                .join(Work, Work.id == PanOfflineTask.work_id)
+                .where(
+                    PanOfflineTask.id > payload.after,
+                    PanOfflineTask.status == "done",
+                    PanOfflineTask.backend == "openlist",
+                    PanOfflineTask.strm_path.is_not(None),
+                    Work.primary_code.is_(None),
+                    Work.family != ContentFamily.JAV,
+                    Work.category != MediaCategory.JAPAN,
+                    ~Work.has_cover,
+                )
             )
             if payload.task_id:
                 stmt = stmt.where(PanOfflineTask.id == payload.task_id)
             page = session.execute(stmt.order_by(PanOfflineTask.id).limit(101)).all()
             candidates = [
-                CoverCandidate(work_id=w.id, task_id=t.id, info_hash=t.info_hash,
-                               remote_path=t.remote_path, strm_path=t.strm_path)
-                for t, w in page[:100] if t.strm_path and t.remote_path and len(t.info_hash) == 40
-                and all(ch in "0123456789abcdefABCDEF" for ch in t.info_hash) and _frame_candidate(t, w)
+                CoverCandidate(
+                    work_id=w.id,
+                    task_id=t.id,
+                    info_hash=t.info_hash,
+                    remote_path=t.remote_path,
+                    strm_path=t.strm_path,
+                )
+                for t, w in page[:100]
+                if t.strm_path
+                and t.remote_path
+                and len(t.info_hash) == 40
+                and all(ch in "0123456789abcdefABCDEF" for ch in t.info_hash)
+                and _frame_candidate(t, w)
             ]
             return {"items": candidates, "next": page[99][0].id if len(page) > 100 else None}
 
@@ -483,9 +540,11 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
         with state.database.session() as session:
             if session.bind is not None and session.bind.dialect.name == "sqlite":
                 session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-            tasks = session.scalars(select(PanOfflineTask).where(
-                func.upper(PanOfflineTask.info_hash) == payload.info_hash.upper()
-            ).limit(2)).all()
+            tasks = session.scalars(
+                select(PanOfflineTask)
+                .where(func.upper(PanOfflineTask.info_hash) == payload.info_hash.upper())
+                .limit(2)
+            ).all()
             if len(tasks) != 1 or tasks[0].id != payload.task_id or tasks[0].work_id != payload.work_id:
                 raise HTTPException(409, "ambiguous or changed intake identity")
             work = session.get(Work, payload.work_id)
@@ -523,15 +582,25 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
         with runtime(request).database.session() as session:
             if session.bind is not None and session.bind.dialect.name == "sqlite":
                 session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-            task = session.scalar(select(PanOfflineTask).where(
-                PanOfflineTask.id == payload.task_id
-            ).with_for_update())
+            task = session.scalar(
+                select(PanOfflineTask).where(PanOfflineTask.id == payload.task_id).with_for_update()
+            )
             if not task or task.backend != "openlist" or task.info_hash.upper() != payload.info_hash.upper():
                 raise HTTPException(409, "original task mismatch")
             state = load_recovery(task)
-            if state.action or state.verified_result_name or state.existing_result_pending or any((
-                task.strm_path, task.file_id, task.remote_name, task.remote_path,
-            )):
+            if (
+                state.action
+                or state.verified_result_name
+                or state.existing_result_pending
+                or any(
+                    (
+                        task.strm_path,
+                        task.file_id,
+                        task.remote_name,
+                        task.remote_path,
+                    )
+                )
+            ):
                 raise HTTPException(409, "task has a result or operation in progress")
             reason = "115 offline failed, no complete result verified"
             if task.status == "failed" and task.error == reason:
@@ -558,10 +627,16 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             source = repo.get_work(payload.work_id)
             target = repo.get_work(payload.target_id)
             task = repo.get_pan_offline_task(payload.task_id)
-            result = {"source_id": payload.work_id, "target_id": payload.target_id,
-                      "task_id": payload.task_id}
-            if not target or not task or task.info_hash.upper() != digest or (
-                payload.work_id == payload.target_id
+            result = {
+                "source_id": payload.work_id,
+                "target_id": payload.target_id,
+                "task_id": payload.task_id,
+            }
+            if (
+                not target
+                or not task
+                or task.info_hash.upper() != digest
+                or (payload.work_id == payload.target_id)
             ):
                 raise HTTPException(409, "task, digest or target mismatch")
             if not source and task.work_id == target.id:
@@ -569,42 +644,86 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             if not source or task.work_id != source.id or task.status not in {"done", "failed"}:
                 raise HTTPException(409, "source mismatch or task still active")
             state = load_recovery(task)
-            if state.action or state.existing_result_pending or len(repo.list_pan_offline_tasks(
-                work_id=source.id, limit=2
-            )) != 1:
+            if (
+                state.action
+                or state.existing_result_pending
+                or len(repo.list_pan_offline_tasks(work_id=source.id, limit=2)) != 1
+            ):
                 raise HTTPException(409, "source has other operations")
             magnets = repo.list_work_magnets(source.id)
             keep = [m for m in repo.list_work_magnets(target.id) if m.info_hash.upper() == digest]
-            if len(keep) != 1 or len(magnets) != 1 or magnets[0].info_hash.upper() != digest or (
-                magnets[0].provider != MAGNET_INGEST_PROVIDER
-                or repo.find_pan_offline_by_hash(target.id, digest)
+            if (
+                len(keep) != 1
+                or len(magnets) != 1
+                or magnets[0].info_hash.upper() != digest
+                or (
+                    magnets[0].provider != MAGNET_INGEST_PROVIDER
+                    or repo.find_pan_offline_by_hash(target.id, digest)
+                )
             ):
                 raise HTTPException(409, "requires one identical target magnet without competing tasks")
             identities = {(r.provider, r.value.upper()) for r in repo.identities_for_work(source.id)}
-            if identities != {(MAGNET_INGEST_PROVIDER, digest), ("btih", digest)} or source.primary_code or (
-                source.family != "unknown" or source.field_locks or source.actors or source.directors or
-                set(source.tags or []) != set(MAGNET_INGEST_TAGS) or
-                set((source.field_sources or {}).values()) != {MAGNET_INGEST_PROVIDER} or
-                any((source.original_title, source.original_plot, source.plot, source.artwork,
-                     source.nfo_details,
-                     source.studio, source.label, source.series, source.release_date, source.runtime_seconds,
-                     source.rating_value, source.reviews))
+            if (
+                identities != {(MAGNET_INGEST_PROVIDER, digest), ("btih", digest)}
+                or source.primary_code
+                or (
+                    source.family != "unknown"
+                    or source.field_locks
+                    or source.actors
+                    or source.directors
+                    or set(source.tags or []) != set(MAGNET_INGEST_TAGS)
+                    or set((source.field_sources or {}).values()) != {MAGNET_INGEST_PROVIDER}
+                    or any(
+                        (
+                            source.original_title,
+                            source.original_plot,
+                            source.plot,
+                            source.artwork,
+                            source.nfo_details,
+                            source.studio,
+                            source.label,
+                            source.series,
+                            source.release_date,
+                            source.runtime_seconds,
+                            source.rating_value,
+                            source.reviews,
+                        )
+                    )
+                )
             ):
                 raise HTTPException(409, "source has independent metadata")
-            if (source.id in rt.library_prefs_store.load().want_list or repo.collections_for_work(source.id)
+            if (
+                source.id in rt.library_prefs_store.load().want_list
+                or repo.collections_for_work(source.id)
                 or any(source.id in ids for ids in session.scalars(select(CatalogPlaylist.work_ids)))
-                or any(session.scalar(select(exists().where(model.work_id == source.id))) for model in (
-                    MediaAsset, WorkActor, SwipeWorkLink, MediaEmbyBinding, WorkClassification, WorkTaxonomy,
-                    CatalogPersonCredit, CatalogWorkOrganization, CatalogWorkSeries,
-                ))):
+                or any(
+                    session.scalar(select(exists().where(model.work_id == source.id)))
+                    for model in (
+                        MediaAsset,
+                        WorkActor,
+                        SwipeWorkLink,
+                        MediaEmbyBinding,
+                        WorkClassification,
+                        WorkTaxonomy,
+                        CatalogPersonCredit,
+                        CatalogWorkOrganization,
+                        CatalogWorkSeries,
+                    )
+                )
+            ):
                 raise HTTPException(409, "source has independent references")
-            snapshots = list(session.scalars(
-                select(SourceSnapshot).where(SourceSnapshot.work_id == source.id)
-            ))
+            snapshots = list(
+                session.scalars(select(SourceSnapshot).where(SourceSnapshot.work_id == source.id))
+            )
             if any(s.provider != MAGNET_INGEST_PROVIDER for s in snapshots):
                 raise HTTPException(409, "additional source metadata")
-            if session.scalar(select(exists().where(SourceSnapshot.work_id == target.id,
-                                                     SourceSnapshot.provider == MAGNET_INGEST_PROVIDER))):
+            if session.scalar(
+                select(
+                    exists().where(
+                        SourceSnapshot.work_id == target.id, SourceSnapshot.provider == MAGNET_INGEST_PROVIDER
+                    )
+                )
+            ):
                 raise HTTPException(409, "target already has magnet metadata")
             if payload.dry_run:
                 return {**result, "outcome": "planned"}
@@ -639,36 +758,75 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 return {**result, "outcome": "absent"}
             if work is None or task is None or task.work_id != work.id:
                 raise HTTPException(409, "work and offline task do not match")
-            if (task.status not in {"done", "failed", "cancelled"}
-                or any((task.file_id, task.remote_path, task.remote_name, task.strm_path,
-                        load_recovery(task).verified_result_name))
+            if (
+                task.status not in {"done", "failed", "cancelled"}
+                or any(
+                    (
+                        task.file_id,
+                        task.remote_path,
+                        task.remote_name,
+                        task.strm_path,
+                        load_recovery(task).verified_result_name,
+                    )
+                )
                 or (task.recovery_json or {}).get("action")
-                or [row.id for row in repo.list_pan_offline_tasks(work_id=work.id, limit=2)] != [task.id]):
+                or [row.id for row in repo.list_pan_offline_tasks(work_id=work.id, limit=2)] != [task.id]
+            ):
                 raise HTTPException(409, "offline task can still own results or active work")
             identities = {(row.provider, row.value.upper()) for row in repo.identities_for_work(work.id)}
             magnets = repo.list_work_magnets(work.id)
             digest = task.info_hash.upper()
-            metadata = (work.plot, work.original_plot, work.original_title, work.studio, work.label,
-                        work.series, work.artwork, work.runtime_seconds, work.release_date,
-                        work.rating_value, work.reviews)
-            if (not digest or identities != {(MAGNET_INGEST_PROVIDER, digest), ("btih", digest)}
-                or len(magnets) != 1 or magnets[0].provider != MAGNET_INGEST_PROVIDER
+            metadata = (
+                work.plot,
+                work.original_plot,
+                work.original_title,
+                work.studio,
+                work.label,
+                work.series,
+                work.artwork,
+                work.runtime_seconds,
+                work.release_date,
+                work.rating_value,
+                work.reviews,
+            )
+            if (
+                not digest
+                or identities != {(MAGNET_INGEST_PROVIDER, digest), ("btih", digest)}
+                or len(magnets) != 1
+                or magnets[0].provider != MAGNET_INGEST_PROVIDER
                 or magnets[0].info_hash.upper() != digest
-                or work.family != "unknown" or work.primary_code or work.field_locks
+                or work.family != "unknown"
+                or work.primary_code
+                or work.field_locks
                 or set(work.tags or []) != set(MAGNET_INGEST_TAGS)
                 or set((work.field_sources or {}).values()) != {MAGNET_INGEST_PROVIDER}
-                or any(metadata)):
+                or any(metadata)
+            ):
                 raise HTTPException(409, "work has catalog data beyond the original magnet placeholder")
-            if (work.id in app_runtime.library_prefs_store.load().want_list
+            if (
+                work.id in app_runtime.library_prefs_store.load().want_list
                 or repo.list_assets_for_work(work.id, include_ignored=True)
                 or repo.collections_for_work(work.id)
-                or session.scalar(select(exists().where(
-                    SourceSnapshot.work_id == work.id, SourceSnapshot.provider != MAGNET_INGEST_PROVIDER
-                )))
-                or any(session.scalar(select(exists().where(model.work_id == work.id))) for model in (
-                    MediaEmbyBinding, WorkClassification, WorkTaxonomy, CatalogPersonCredit,
-                    CatalogWorkOrganization, CatalogWorkSeries,
-                ))):
+                or session.scalar(
+                    select(
+                        exists().where(
+                            SourceSnapshot.work_id == work.id,
+                            SourceSnapshot.provider != MAGNET_INGEST_PROVIDER,
+                        )
+                    )
+                )
+                or any(
+                    session.scalar(select(exists().where(model.work_id == work.id)))
+                    for model in (
+                        MediaEmbyBinding,
+                        WorkClassification,
+                        WorkTaxonomy,
+                        CatalogPersonCredit,
+                        CatalogWorkOrganization,
+                        CatalogWorkSeries,
+                    )
+                )
+            ):
                 raise HTTPException(409, "work has linked catalog or media data")
             if payload.dry_run:
                 return {**result, "outcome": "planned"}
@@ -781,9 +939,11 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                                 title=updates.get("title"),
                                 plot=updates.get("plot"),
                                 actors=list(record.actors) if "actors" in missing and record.actors else None,
-                                runtime_seconds=(record.runtime_seconds
-                                                 if "runtime_seconds" in missing and record.runtime_seconds
-                                                 else None),
+                                runtime_seconds=(
+                                    record.runtime_seconds
+                                    if "runtime_seconds" in missing and record.runtime_seconds
+                                    else None
+                                ),
                                 only_missing=True,
                                 lock_edited=False,
                             )
@@ -823,11 +983,15 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                     item.detail or "translation failed" for item in results if item.status == "failed"
                 )
             if "artwork" in fields and work.has_cover:
-                _, result = await acquire_work_artwork(repo, ArtworkStore(
-                    app_runtime.settings.data_dir / "artwork",
-                    app_runtime.http,
-                    max_bytes=app_runtime.settings.artwork_max_bytes,
-                ), work)
+                _, result = await acquire_work_artwork(
+                    repo,
+                    ArtworkStore(
+                        app_runtime.settings.data_dir / "artwork",
+                        app_runtime.http,
+                        max_bytes=app_runtime.settings.artwork_max_bytes,
+                    ),
+                    work,
+                )
                 if result.downloaded:
                     changed.append("artwork:cache")
                 if result.failed:
@@ -844,7 +1008,8 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
         # Re-adopt an existing remote result. Never submit a second remote download here.
         with runtime(request).database.session() as session:
             if (
-                payload.result_name is not None and session.bind is not None
+                payload.result_name is not None
+                and session.bind is not None
                 and session.bind.dialect.name == "sqlite"
             ):
                 session.connection().exec_driver_sql("BEGIN IMMEDIATE")
@@ -862,20 +1027,25 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                     raise HTTPException(409, "offline task has another action in progress")
                 path = str(PurePosixPath(task.directory_id) / payload.result_name)
                 if task.remote_path not in (None, path) or state.verified_result_name not in (
-                    None, payload.result_name,
+                    None,
+                    payload.result_name,
                 ):
                     raise HTTPException(409, "offline task already has a different result")
                 same_hint = PanOfflineTask.recovery_json["verified_result_name"].as_string()
-                other = session.scalar(select(PanOfflineTask.id).where(
-                    PanOfflineTask.id != task.id,
-                    or_(
-                        PanOfflineTask.remote_path == path,
-                        and_(
-                            PanOfflineTask.directory_id == task.directory_id,
-                            same_hint == payload.result_name,
+                other = session.scalar(
+                    select(PanOfflineTask.id)
+                    .where(
+                        PanOfflineTask.id != task.id,
+                        or_(
+                            PanOfflineTask.remote_path == path,
+                            and_(
+                                PanOfflineTask.directory_id == task.directory_id,
+                                same_hint == payload.result_name,
+                            ),
                         ),
-                    ),
-                ).limit(1))
+                    )
+                    .limit(1)
+                )
                 if other is not None:
                     raise HTTPException(409, "result already belongs to another offline task")
                 state.verified_result_name = payload.result_name
@@ -886,7 +1056,10 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 repo.update_pan_offline_task(task, status="running", error=None)
             else:
                 repo.update_pan_offline_task(
-                    task, status="running", error=None, recovery_json=state.to_dict(),
+                    task,
+                    status="running",
+                    error=None,
+                    recovery_json=state.to_dict(),
                 )
             return {"outcome": "rechecking", "job": job_out(task, repo.get_work(task.work_id)).model_dump()}
 
@@ -901,8 +1074,11 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             repo = Repository(session)
             try:
                 result = await enqueue_work_offline(
-                    repo, app_runtime.pan_service, payload.work_id,
-                    url=payload.url, directory_id=payload.directory_id,
+                    repo,
+                    app_runtime.pan_service,
+                    payload.work_id,
+                    url=payload.url,
+                    directory_id=payload.directory_id,
                 )
             except OfflineEnqueueError as exc:
                 raise HTTPException(exc.status_code, exc.message) from exc
@@ -920,8 +1096,12 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 if payload.magnet:
                     result = await intake_offline_add_magnet(
                         OfflineMagnetAddRequest(
-                            magnet=payload.magnet, code=payload.code, title=payload.title,
-                            dry_run=False, directory_id=payload.directory_id, providers=payload.providers,
+                            magnet=payload.magnet,
+                            code=payload.code,
+                            title=payload.title,
+                            dry_run=False,
+                            directory_id=payload.directory_id,
+                            providers=payload.providers,
                         ),
                         request,
                         repo,
@@ -929,10 +1109,13 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 else:
                     result = await intake_offline_add(
                         OfflineAddRequest(
-                            code=payload.code or "", dry_run=False,
-                            directory_id=payload.directory_id, providers=payload.providers,
+                            code=payload.code or "",
+                            dry_run=False,
+                            directory_id=payload.directory_id,
+                            providers=payload.providers,
                         ),
-                        request, repo,
+                        request,
+                        repo,
                     )
                 if result.work_id:
                     apply_tags(repo, result.work_id, payload.tags, [])
@@ -946,8 +1129,11 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 _, family = parse_catalog_code(code)
                 work = repo.find_work_by_code(code)
                 hints = IdentityHints(
-                    term=code, code=code, mode=QueryMode.CODE,
-                    family=family, category=category_for_family(family),
+                    term=code,
+                    code=code,
+                    mode=QueryMode.CODE,
+                    family=family,
+                    category=category_for_family(family),
                 )
             elif payload.source_url:
                 work = None
@@ -967,13 +1153,17 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 repo.commit()
                 batch = await app_runtime.providers.search(hints, provider_ids=selected)
                 record = next(
-                    (item.record for item in rank_candidates(hints, batch.records)
-                     if item.decision is MatchDecision.ACCEPT),
+                    (
+                        item.record
+                        for item in rank_candidates(hints, batch.records)
+                        if item.decision is MatchDecision.ACCEPT
+                    ),
                     None,
                 )
                 if record is None:
                     return {
-                        "outcome": "failed", "reason": "no accepted metadata",
+                        "outcome": "failed",
+                        "reason": "no accepted metadata",
                         "failures": [item.model_dump(mode="json") for item in batch.failures],
                     }
                 try:

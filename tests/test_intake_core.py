@@ -152,7 +152,9 @@ def test_metadata_provider_selection_and_explicit_off(client: TestClient) -> Non
 
 def test_offline_dry_run_plans_without_writes(client: _IntakeClient) -> None:
     out = client.post(
-        "/api/intake/v1/offline", json={"code": "ｓｓｉｓ－１２３", "dry_run": True}, headers=AUTH  # noqa: RUF001
+        "/api/intake/v1/offline",
+        json={"code": "ｓｓｉｓ－１２３", "dry_run": True},  # noqa: RUF001
+        headers=AUTH,
     ).json()
     assert out["code"] == "SSIS-123"
     assert out["action"] == "planned"
@@ -362,11 +364,15 @@ def test_offline_magnet_rejects_bad_uri(client: TestClient) -> None:
     )
     assert bad.status_code == 422
 
+
 def test_magnet_inspect_jav_dn(client: _IntakeClient) -> None:
-    magnet = _magnet_uri(
-        HASH_MAG,
-        dn="SSIS-123-C.1080p.中字",
-    ) + "&tr=udp%3A%2F%2Ftracker.example%3A80&xl=6442450944"
+    magnet = (
+        _magnet_uri(
+            HASH_MAG,
+            dn="SSIS-123-C.1080p.中字",
+        )
+        + "&tr=udp%3A%2F%2Ftracker.example%3A80&xl=6442450944"
+    )
     out = client.post(
         "/api/intake/v1/magnet/inspect",
         json={"magnet": magnet},
@@ -458,4 +464,3 @@ def test_magnet_inspect_already_in_library(client: _IntakeClient) -> None:
     assert out["job_id"]
     assert out["preview_url"] == "https://cdn.example/SSIS-123/cover.jpg"
     assert client.submitted == []
-

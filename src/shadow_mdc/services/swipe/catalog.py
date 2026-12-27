@@ -340,10 +340,14 @@ def _read(config: Registration, path: Path, mtime: int, ctime: int) -> Module:
     source = path.read_text(encoding="utf-8-sig")
     revision = _digest(
         f"{config.source_id}/{config.id}" if config.source_id else config.id,
-        str(config.allow_mature), config.endpoint or "", source,
+        str(config.allow_mature),
+        config.endpoint or "",
+        source,
         str(config.proxy or ""),
-        json.dumps(config.settings, sort_keys=True), json.dumps(sorted(config.hosts)),
-        json.dumps(sorted(config.media_hosts)), json.dumps(sorted(config.read_post_urls)),
+        json.dumps(config.settings, sort_keys=True),
+        json.dumps(sorted(config.hosts)),
+        json.dumps(sorted(config.media_hosts)),
+        json.dumps(sorted(config.read_post_urls)),
     )
     return Module(config, source, revision)
 
@@ -426,7 +430,7 @@ class PluginCatalog:
         sites = await asyncio.gather(*(describe(config) for config in configs))
         current, _ = await asyncio.to_thread(_registrations, self.settings)
         if current != configs:
-            raise LookupError("插件配置已变化，请重新读取")
+            raise LookupError("插件配置已变化。请重新读取")
         active: dict[str, ActivePlugin] = {}
         for config, site in zip(configs, sites, strict=True):
             candidate = candidates.get(config.id)
@@ -437,15 +441,19 @@ class PluginCatalog:
                 previous = None
                 self._previous.pop(config.id, None)
             if isinstance(site, Site):
-                if (previous and previous.rejected == candidate.revision
-                        and "failed" in self._checks.get(candidate.revision, Checks()).model_dump().values()):
+                if (
+                    previous
+                    and previous.rejected == candidate.revision
+                    and "failed" in self._checks.get(candidate.revision, Checks()).model_dump().values()
+                ):
                     active[config.id] = previous
                 else:
                     if previous and previous.module.revision != candidate.revision:
                         self._previous[config.id] = previous
                     active[config.id] = ActivePlugin(candidate, site)
             elif (
-                previous and previous.module.config == config
+                previous
+                and previous.module.config == config
                 and previous.module.revision != candidate.revision
             ):
                 # Only a replacement file may fall back. Never revive a removed file or an old allowlist.
@@ -458,7 +466,8 @@ class PluginCatalog:
             stale=["hpp:" + key for key, plugin in active.items() if plugin.rejected],
             rejectedChecks={
                 "hpp:" + key: self._checks[plugin.rejected]
-                for key, plugin in active.items() if plugin.rejected and plugin.rejected in self._checks
+                for key, plugin in active.items()
+                if plugin.rejected and plugin.rejected in self._checks
             },
             checks={
                 "hpp:" + key: self._checks.get(plugin.module.revision, Checks())
@@ -466,7 +475,8 @@ class PluginCatalog:
             },
             unsupported={
                 "hpp:" + c.id: s.missing
-                for c, s in zip(configs, sites, strict=True) if isinstance(s, Missing)
+                for c, s in zip(configs, sites, strict=True)
+                if isinstance(s, Missing)
             },
         )
 
@@ -506,9 +516,13 @@ class PluginCatalog:
         if result == "failed" and checks.model_dump().get(stage) == "untested":
             current = self._active.get(module.config.id)
             previous = self._previous.get(module.config.id)
-            if (current and previous and current.module.revision == module.revision
-                    and previous.module.config == module.config
-                    and self._checks.get(previous.module.revision, Checks()).model_dump().get(stage) == "passed"):
+            if (
+                current
+                and previous
+                and current.module.revision == module.revision
+                and previous.module.config == module.config
+                and self._checks.get(previous.module.revision, Checks()).model_dump().get(stage) == "passed"
+            ):
                 # Never replay an old request with a different module. New browsing will use
                 # the last revision that demonstrated this capability under identical grants.
                 self._active[module.config.id] = ActivePlugin(previous.module, previous.site, module.revision)
@@ -530,8 +544,10 @@ class PluginCatalog:
                 with suppress(OSError, LookupError, ValueError):
                     revisions["hpp:" + config.id] = self._selected(config).revision
         return {
-            card.ticket for card in cards
-            if (ticket := self._tickets.get(card.ticket)) and ticket.revision == revisions.get(card.site)
+            card.ticket
+            for card in cards
+            if (ticket := self._tickets.get(card.ticket))
+            and ticket.revision == revisions.get(card.site)
             and ticket.account == playback_account.get()
         }
 
@@ -636,7 +652,9 @@ class PluginCatalog:
         if locator.expires <= time():
             raise LookupError
         media = Media(
-            id=locator.media_id, title=locator.media_id[:200], season=locator.season,
+            id=locator.media_id,
+            title=locator.media_id[:200],
+            season=locator.season,
             entryEpisodeId=locator.entry,
         )
         return self._issue(module, media, prefix, locator.article)
@@ -648,17 +666,24 @@ class PluginCatalog:
         recovery = None
         # Only plain catalogue identifiers are portable. URLs, headers and module state
         # never leave the current in-memory ticket.
-        if all(re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value) for value in
-               (item.id, item.entryEpisodeId or "none")):
+        if all(
+            re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value)
+            for value in (item.id, item.entryEpisodeId or "none")
+        ):
             locator = Locator(
-                media_id=item.id, season=item.season, entry=item.entryEpisodeId,
-                article=article, expires=int(time()) + 86400,
+                media_id=item.id,
+                season=item.season,
+                entry=item.entryEpisodeId,
+                article=article,
+                expires=int(time()) + 86400,
             )
             encoded = base64.urlsafe_b64encode(locator.model_dump_json().encode()).decode()
             recovery = encoded + "." + self._signature(module, prefix, encoded)
         card = Card(
             **metadata.model_dump(),
-            id=_public_id(item), season=item.season, recovery=recovery,
+            id=_public_id(item),
+            season=item.season,
+            recovery=recovery,
             title=item.title,
             ticket=key,
             site="hpp:" + module.config.id,
@@ -672,15 +697,27 @@ class PluginCatalog:
         return card
 
     async def restore(
-        self, site: str, media_id: str, title: str, episode: str | None, prefix: str,
+        self,
+        site: str,
+        media_id: str,
+        title: str,
+        episode: str | None,
+        prefix: str,
     ) -> Card:
         module = await asyncio.to_thread(self._get, site)
         season = None
         if match := re.fullmatch(r":mdc:s([0-9]{1,4}):([A-Za-z0-9_-]+)", media_id):
             season, media_id = int(match[1]), match[2]
-        return self._issue(module, Media(
-            id=media_id, title=title[:500], entryEpisodeId=episode, season=season,
-        ), prefix)
+        return self._issue(
+            module,
+            Media(
+                id=media_id,
+                title=title[:500],
+                entryEpisodeId=episode,
+                season=season,
+            ),
+            prefix,
+        )
 
     def _cards(
         self, module: Module, entries: Sequence[object], prefix: str, article: bool = False
@@ -717,7 +754,8 @@ class PluginCatalog:
 
     async def page(self, site_id: str, params: PageParams, *, prefix: str, article: bool = False) -> Page:
         module = await asyncio.to_thread(self._get, site_id)
-        stage = "search" if params.query else "home" if not params.categoryId and not params.sectionId else None
+        home = not params.categoryId and not params.sectionId
+        stage = "search" if params.query else "home" if home else None
         async with self._observe(module, None if article else stage):
             raw = await invoke(module, "articles" if article else "list", params)
             result = Listing.model_validate(raw)
@@ -732,7 +770,8 @@ class PluginCatalog:
         card = ticket.card
         article = card.kind == "article"
         params = ResolveParams(
-            mediaId=ticket.native_id, season=card.season,
+            mediaId=ticket.native_id,
+            season=card.season,
             entryEpisodeId=ticket.episode,
             reason="play",
             selection=None,
@@ -772,7 +811,8 @@ class PluginCatalog:
                 playlists=[
                     self._playlist(
                         prefix, card, line, [e for e in extra.episodes if e.playlistId == line.id], extra
-                    ) for line in extra.playlists
+                    )
+                    for line in extra.playlists
                 ],
                 blocks=blocks,
                 linked=linked,
@@ -780,8 +820,13 @@ class PluginCatalog:
             )
 
     def _playlist(
-        self, prefix: str, card: Card, raw: RawPlaylist, rows: list[Episode],
-        counts: Counts, previous: EpisodePosition | None = None,
+        self,
+        prefix: str,
+        card: Card,
+        raw: RawPlaylist,
+        rows: list[Episode],
+        counts: Counts,
+        previous: EpisodePosition | None = None,
     ) -> Playlist:
         seen = (previous.seen if previous else frozenset()) | frozenset(ep.id for ep in rows)
         consumed = previous.consumed if previous else frozenset()
@@ -793,47 +838,70 @@ class PluginCatalog:
         more = raw.offset is not None or bool(raw.next)
         cursor = (previous.params.cursor if previous else None) if raw.offset is not None else raw.next
         params = EpisodeParams(
-            mediaId=self._tickets[card.ticket].native_id, playlistId=raw.id, cursor=cursor,
-            offset=raw.offset or 0, label=raw.label,
+            mediaId=self._tickets[card.ticket].native_id,
+            playlistId=raw.id,
+            cursor=cursor,
+            offset=raw.offset or 0,
+            label=raw.label,
             season=raw.season if raw.season is not None else card.season,
         )
         can_load = (
-            more and empty < 4 and len(seen) < 10000 and len(consumed) < 256
+            more
+            and empty < 4
+            and len(seen) < 10000
+            and len(consumed) < 256
             and (params.cursor, params.offset) not in consumed
         )
         page = Playlist(
             season=params.season,
-            id=raw.id, label=raw.label, loaded=len(seen), episodeCount=count, totalEpisodes=total,
-            complete=not more and not raw.incomplete and (
-                count == len(seen) if count is not None else raw.complete is True
-            ),
+            id=raw.id,
+            label=raw.label,
+            loaded=len(seen),
+            episodeCount=count,
+            totalEpisodes=total,
+            complete=not more
+            and not raw.incomplete
+            and (count == len(seen) if count is not None else raw.complete is True),
             nextCursor=secrets.token_urlsafe(24) if can_load else None,
         )
         if page.nextCursor:
             self._episodes[page.nextCursor] = EpisodePosition(
-                prefix, card.ticket, params, seen, consumed, monotonic() + 3600, page, empty,
+                prefix,
+                card.ticket,
+                params,
+                seen,
+                consumed,
+                monotonic() + 3600,
+                page,
+                empty,
             )
             while len(self._episodes) > 256:
                 self._episodes.popitem(last=False)
         return page
 
     async def episodes(
-        self, site_id: str, key: str, playlist_id: str, cursor: str, *, prefix: str,
+        self,
+        site_id: str,
+        key: str,
+        playlist_id: str,
+        cursor: str,
+        *,
+        prefix: str,
     ) -> EpisodePage:
         module = await asyncio.to_thread(self._get, site_id)
         card = self._ticket(module, key).card
         pos = self._episodes[cursor]
-        if pos.deadline < monotonic() or (
-            pos.ticket, pos.prefix, pos.playlist.id
-        ) != (key, prefix, playlist_id):
+        if pos.deadline < monotonic() or (pos.ticket, pos.prefix, pos.playlist.id) != (
+            key,
+            prefix,
+            playlist_id,
+        ):
             raise LookupError
         async with self._observe(module, "episodes"):
             result = RawEpisodePage.model_validate(await invoke(module, "episodes", pos.params))
             if pos.params.season is not None and pos.params.season != result.playlist.season:
                 raise TvBoxError("分集季号已变化。请重新加载")
-            if result.playlist.id != playlist_id or any(
-                e.playlistId != playlist_id for e in result.episodes
-            ):
+            if result.playlist.id != playlist_id or any(e.playlistId != playlist_id for e in result.episodes):
                 raise TvBoxError("分集与播放列表不符")
             rows = [e for e in result.episodes if e.id not in pos.seen]
             line = self._playlist(prefix, card, result.playlist, rows, pos.playlist, pos)
@@ -879,18 +947,29 @@ class PluginCatalog:
                     line = next((p for p in detail.playlists if p.id == selected.playlistId), None)
                     rows = detail.episodes
                     for depth in range(5):
-                        issued = next((ep for ep in rows if ep.playlistId == selected.playlistId
-                                       and ep.id == selected.id), None)
+                        issued = next(
+                            (
+                                ep
+                                for ep in rows
+                                if ep.playlistId == selected.playlistId and ep.id == selected.id
+                            ),
+                            None,
+                        )
                         if issued or not line or not line.nextCursor or depth == 4:
                             break
                         page = await self.episodes(
-                            site_id, request.ticket, line.id, line.nextCursor, prefix=prefix,
+                            site_id,
+                            request.ticket,
+                            line.id,
+                            line.nextCursor,
+                            prefix=prefix,
                         )
                         line, rows = page.playlist, page.episodes
                     if not issued:
-                        raise LookupError("分集已变化或超出恢复范围，请重新选择")
+                        raise LookupError("分集已变化或超出恢复范围。请重新选择")
         params = ResolveParams(
-            mediaId=ticket.native_id, season=ticket.card.season,
+            mediaId=ticket.native_id,
+            season=ticket.card.season,
             article=ticket.card.kind == "article",
             entryEpisodeId=ticket.episode,
             selection=request.selection,
@@ -905,7 +984,10 @@ class PluginCatalog:
             if not qualities:
                 raise TvBoxError("没有符合站点配置的可播放线路")
             return Resolved(
-                episodes=data.episodes, chosen=data.chosen, qualities=qualities, expiresAt=data.expiresAt,
+                episodes=data.episodes,
+                chosen=data.chosen,
+                qualities=qualities,
+                expiresAt=data.expiresAt,
                 subtitles=self._tracks(module, data, prefix),
             )
 
@@ -924,21 +1006,28 @@ class PluginCatalog:
             seen.add(str(uri))
             key = secrets.token_urlsafe(24)
             self._captions[key] = CaptionTicket(module.revision, prefix, monotonic() + ttl, track)
-            result.append(WorkSubtitle(
-                url=f"{prefix}/{module.config.id}/subtitle/{key}.vtt",
-                track_id=_digest(module.revision, track.id) if track.id else None,
-                label=track.label or track.language or f"字幕 {len(result) + 1}",
-                language=track.language, default=track.default,
-                forced=track.forced, hearing_impaired=track.hearing_impaired,
-            ))
+            result.append(
+                WorkSubtitle(
+                    url=f"{prefix}/{module.config.id}/subtitle/{key}.vtt",
+                    track_id=_digest(module.revision, track.id) if track.id else None,
+                    label=track.label or track.language or f"字幕 {len(result) + 1}",
+                    language=track.language,
+                    default=track.default,
+                    forced=track.forced,
+                    hearing_impaired=track.hearing_impaired,
+                )
+            )
         while len(self._captions) > 2048:
             self._captions.popitem(last=False)
         return result
 
     async def subtitle(self, site_id: str, key: str, prefix: str) -> str:
         ticket = self._captions[key]
-        if (ticket.prefix != prefix or ticket.deadline <= monotonic()
-                or ticket.account != playback_account.get()):
+        if (
+            ticket.prefix != prefix
+            or ticket.deadline <= monotonic()
+            or ticket.account != playback_account.get()
+        ):
             raise LookupError
         module = await asyncio.to_thread(self._get, site_id)
         if ticket.revision != module.revision:
@@ -946,10 +1035,17 @@ class PluginCatalog:
         track = ticket.track
         address = module.config.address(track.url, playback=True)
         body = bytearray()
-        async with asyncio.timeout(8), self._images, open_remote(
-            str(address), headers=track.safe_headers(), allow_http=False,
-            allowed_hosts=frozenset({address.netloc.decode()}), proxy=module.config.proxy,
-        ) as (_, response):
+        async with (
+            asyncio.timeout(8),
+            self._images,
+            open_remote(
+                str(address),
+                headers=track.safe_headers(),
+                allow_http=False,
+                allowed_hosts=frozenset({address.netloc.decode()}),
+                proxy=module.config.proxy,
+            ) as (_, response),
+        ):
             if response.status_code != 200:
                 raise TvBoxError("字幕暂不可用")
             async for chunk in response.aiter_raw(chunk_size=16384):

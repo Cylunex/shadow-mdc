@@ -18,7 +18,8 @@ test:
     cd web && pnpm test
 
 lint:
-    uv run ruff check src tests
+    uv run ruff format --check src tests scripts
+    uv run ruff check src tests scripts
     uv run mypy
 
 check: lint test

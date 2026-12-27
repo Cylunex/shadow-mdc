@@ -77,15 +77,15 @@ def build_swipe_router(runtime: Callable[[Request], "Runtime"], *, mobile: bool)
 
     @router.post("/home", response_model=Home)
     async def home(params: BrowseRequest, request: Request) -> Home | Page:
-        return await _run(request, runtime(request).swipe.browse(
-            params, prefix, articles=False, owner=_owner(request)
-        ))
+        return await _run(
+            request, runtime(request).swipe.browse(params, prefix, articles=False, owner=_owner(request))
+        )
 
     @router.post("/articles", response_model=Page)
     async def articles(params: BrowseRequest, request: Request) -> Home | Page:
-        return await _run(request, runtime(request).swipe.browse(
-            params, prefix, articles=True, owner=_owner(request)
-        ))
+        return await _run(
+            request, runtime(request).swipe.browse(params, prefix, articles=True, owner=_owner(request))
+        )
 
     @router.post("/filters")
     async def filters(params: FilterRequest, request: Request) -> Facets:
@@ -100,9 +100,14 @@ def build_swipe_router(runtime: Callable[[Request], "Runtime"], *, mobile: bool)
         response.headers["Cache-Control"] = "private, no-store"
         if not params.site.startswith("hpp:"):
             raise HTTPException(404)
-        return await _run(request, runtime(request).swipe.plugins.recover(
-            params.site[4:], params.ticket, prefix + "/plugins",
-        ))
+        return await _run(
+            request,
+            runtime(request).swipe.plugins.recover(
+                params.site[4:],
+                params.ticket,
+                prefix + "/plugins",
+            ),
+        )
 
     @router.post("/detail")
     async def detail(params: ItemRequest, request: Request, response: Response) -> Detail:
@@ -113,17 +118,21 @@ def build_swipe_router(runtime: Callable[[Request], "Runtime"], *, mobile: bool)
     @router.post("/episodes")
     async def episodes(params: PluginEpisodes, request: Request, response: Response) -> EpisodePage:
         response.headers["Cache-Control"] = "private, no-store"
-        return await _run(request, runtime(request).swipe.plugins.episodes(
-            params.key, params.ticket, params.playlistId, params.cursor, prefix=prefix + "/plugins"
-        ))
+        return await _run(
+            request,
+            runtime(request).swipe.plugins.episodes(
+                params.key, params.ticket, params.playlistId, params.cursor, prefix=prefix + "/plugins"
+            ),
+        )
 
     @router.post("/feed")
     async def page(params: FeedRequest, request: Request, response: Response) -> FeedPage:
         response.headers["Cache-Control"] = "private, no-store"
         rt = runtime(request)
-        data = await _run(request, rt.swipe.feed(
-            request.app.state.swipe_http, rt.tvbox, params, prefix, owner=_owner(request)
-        ))
+        data = await _run(
+            request,
+            rt.swipe.feed(request.app.state.swipe_http, rt.tvbox, params, prefix, owner=_owner(request)),
+        )
         for card in data.items:
             rt.queue.remember(prefix, card, owner=_owner(request))
         return data
@@ -168,10 +177,15 @@ def build_swipe_router(runtime: Callable[[Request], "Runtime"], *, mobile: bool)
     async def subtitle(site_id: str, ticket: str, request: Request) -> Response:
         catalog = runtime(request).swipe.plugins
         text = await _run(request, catalog.subtitle(site_id, ticket, prefix + "/plugins"))
-        return Response(text, media_type="text/vtt", headers={
-            "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'none'",
-        })
+        return Response(
+            text,
+            media_type="text/vtt",
+            headers={
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'",
+            },
+        )
 
     @router.get("/plugins/{site_id}/cover/{ticket}")
     async def cover(site_id: str, ticket: str, request: Request) -> Response:

@@ -137,8 +137,7 @@ def tag_matches(raw: str | None, selected: str | None) -> bool:
         return False
     registry = current_registry()
     direct, wanted = registry.resolve(raw), registry.resolve(selected)
-    return (direct is not None and wanted is not None
-            and registry.is_descendant(direct.id, wanted.id))
+    return direct is not None and wanted is not None and registry.is_descendant(direct.id, wanted.id)
 
 
 def work_matches_tags(work_tags: Sequence[str] | None, selected: Sequence[str]) -> bool:

@@ -213,6 +213,7 @@ def test_import_local_package_layout_without_manifest(tmp_path: Path) -> None:
     assert result.actors_added == 1
     assert actor_store.get("Flat Actor") is not None
 
+
 def test_import_actor_images_only_pack_copies_tree_after_catalog(tmp_path: Path) -> None:
     """Split chat image tarballs have data/actor-images without JSON; still merge files."""
 
@@ -254,4 +255,3 @@ def test_import_actor_images_only_pack_copies_tree_after_catalog(tmp_path: Path)
     assert result.actor_images_copied == 1
     assert (data_dir / "actor-images" / "incoming-avatar.png").is_file()
     assert any("media-only pack" in note for note in result.notes)
-

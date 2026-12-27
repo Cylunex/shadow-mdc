@@ -104,9 +104,14 @@ def _link(rt: Runtime, params: LinkRequest, item: Detail) -> dict[str, str | Non
             # A deliberate unlink also suppresses a future automatic match.
             record.work_id = None if params.unlink else params.workId
             safe = re.compile(r"[A-Za-z0-9_-]{1,128}")
-            seasonal = (item.site.startswith("hpp:") and len(item.id) <= 128
-                        and re.fullmatch(r":mdc:s[0-9]{1,4}:[A-Za-z0-9_-]+", item.id))
-            record.stable_id = item.id if not params.unlink and (safe.fullmatch(item.id) or seasonal) else None
+            seasonal = (
+                item.site.startswith("hpp:")
+                and len(item.id) <= 128
+                and re.fullmatch(r":mdc:s[0-9]{1,4}:[A-Za-z0-9_-]+", item.id)
+            )
+            record.stable_id = (
+                item.id if not params.unlink and (safe.fullmatch(item.id) or seasonal) else None
+            )
             first = next((ep.id for ep in item.episodes if not ep.playlistId), "")
             record.entry_episode = first if record.stable_id and safe.fullmatch(first) else None
             return {"workId": record.work_id}
@@ -188,9 +193,9 @@ def build_queue_router(runtime: Callable[[Request], Runtime], *, mobile: bool) -
     @router.post("/page")
     async def page(params: QueueRequest, request: Request) -> FeedPage:
         rt = runtime(request)
-        return await _run(request, rt.queue.page(
-            rt, request.app.state.swipe_http, params, prefix, owner=_owner(request)
-        ))
+        return await _run(
+            request, rt.queue.page(rt, request.app.state.swipe_http, params, prefix, owner=_owner(request))
+        )
 
     @router.post("/episodes")
     async def episodes(params: EpisodeRequest, request: Request) -> EpisodePage:
@@ -200,16 +205,12 @@ def build_queue_router(runtime: Callable[[Request], Runtime], *, mobile: bool) -
     @router.post("/detail")
     async def detail(params: PlayRequest, request: Request) -> Detail:
         rt = runtime(request)
-        return await _run(request, rt.queue.detail(
-            rt, request.app.state.swipe_http, prefix, params.ticket
-        ))
+        return await _run(request, rt.queue.detail(rt, request.app.state.swipe_http, prefix, params.ticket))
 
     @router.post("/resolve")
     async def resolve(params: PlayRequest, request: Request) -> QueuePlayback:
         rt = runtime(request)
-        return await _run(request, rt.queue.resolve(
-            rt, request.app.state.swipe_http, params, prefix
-        ))
+        return await _run(request, rt.queue.resolve(rt, request.app.state.swipe_http, params, prefix))
 
     if not mobile:
 

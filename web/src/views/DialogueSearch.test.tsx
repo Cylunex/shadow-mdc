@@ -12,12 +12,25 @@ it("discards stale dialogue results and plays the selected opening line on its o
   const root = createRoot(container);
   const play = vi.fn();
   const hit = {
-    asset_id: "a", version_id: "cut", content_revision: "r1", track_id: "zh", track_revision: "t1",
-    start_ms: 0, end_ms: 1100, excerpt: "末班车", label: "clip.zh.srt",
+    asset_id: "a",
+    version_id: "cut",
+    content_revision: "r1",
+    track_id: "zh",
+    track_revision: "t1",
+    start_ms: 0,
+    end_ms: 1100,
+    excerpt: "末班车",
+    label: "clip.zh.srt",
   };
   const search = vi.mocked(api.searchDialogue);
   let finish!: (page: Awaited<ReturnType<typeof api.searchDialogue>>) => void;
-  search.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+  search
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    )
     .mockResolvedValueOnce({ partial: false, hits: [hit] });
   try {
     await act(async () => root.render(<DialogueSearch workId="w" playerBusy={false} play={play} />));
@@ -27,9 +40,11 @@ it("discards stale dialogue results and plays the selected opening line on its o
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, query);
         input.dispatchEvent(new Event("input", { bubbles: true }));
       });
-      await act(async () => container.querySelector("form")!.dispatchEvent(
-        new Event("submit", { bubbles: true, cancelable: true }),
-      ));
+      await act(async () =>
+        container
+          .querySelector("form")!
+          .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+      );
     };
     await submit("旧请求");
     await submit("末班车");

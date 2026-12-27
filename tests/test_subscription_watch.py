@@ -227,14 +227,16 @@ async def test_watch_run_once_enqueues_offline_for_want_work(
             assert saved_work is not None
             repo.save_work_magnets(
                 saved_work,
-                [{
-                    "uri": "magnet:?xt=urn:btih:" + "D" * 40,
-                    "info_hash": "D" * 40,
-                    "name": "AUTO-001",
-                    "has_subtitle": True,
-                    "hd": True,
-                    "size_bytes": 2_000_000_000,
-                }],
+                [
+                    {
+                        "uri": "magnet:?xt=urn:btih:" + "D" * 40,
+                        "info_hash": "D" * 40,
+                        "name": "AUTO-001",
+                        "has_subtitle": True,
+                        "hd": True,
+                        "size_bytes": 2_000_000_000,
+                    }
+                ],
                 provider="javdb",
             )
 

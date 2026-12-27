@@ -37,12 +37,17 @@ class R18ServiceEnrichOutcome(R18EnrichOutcome):
 
 
 def _select_targets(
-    database: Database, outcome: R18ServiceEnrichOutcome, codes: frozenset[str],
-    year: int | None, limit: int, offset: int,
+    database: Database,
+    outcome: R18ServiceEnrichOutcome,
+    codes: frozenset[str],
+    year: int | None,
+    limit: int,
+    offset: int,
 ) -> list[_Target]:
     with database.session() as session:
         works = session.scalars(
-            select(Work).where(Work.family == ContentFamily.JAV.value, Work.primary_code.is_not(None))
+            select(Work)
+            .where(Work.family == ContentFamily.JAV.value, Work.primary_code.is_not(None))
             .order_by(Work.created_at.desc(), Work.id)
             .execution_options(yield_per=256)
         )
@@ -117,14 +122,17 @@ async def enrich_existing_jav_from_service(
                 if _locked_checkpoint(session, key) is not None:
                     raise ValueError(f"R18 run already exists: {run_id}")
                 Repository(session).save_checkpoint(
-                    key, kind=_CHECKPOINT_KIND, status="running" if targets else "done",
-                    cursor={"targets": [item.model_dump() for item in targets]}, stats=asdict(outcome),
+                    key,
+                    kind=_CHECKPOINT_KIND,
+                    status="running" if targets else "done",
+                    cursor={"targets": [item.model_dump() for item in targets]},
+                    stats=asdict(outcome),
                 )
 
     # Retain the original batch boundaries even after a crash partway through a batch.
     while outcome.processed < len(targets):
         batch_end = min((outcome.processed // R18_BATCH_LIMIT + 1) * R18_BATCH_LIMIT, len(targets))
-        batch = targets[outcome.processed:batch_end]
+        batch = targets[outcome.processed : batch_end]
         queries = tuple(dict.fromkeys(item.query for item in batch))
         try:
             results = await provider.search_batch(queries)
@@ -152,8 +160,10 @@ async def enrich_existing_jav_from_service(
                         outcome.matched += 1
                         work = session.get(Work, target.work_id, with_for_update=not dry_run)
                         if (
-                            work is None or work.primary_code != target.primary_code
-                            or work.family != ContentFamily.JAV.value or not missing_provider_fields(work)
+                            work is None
+                            or work.primary_code != target.primary_code
+                            or work.family != ContentFamily.JAV.value
+                            or not missing_provider_fields(work)
                         ):
                             outcome.skipped += 1
                             continue
@@ -162,7 +172,8 @@ async def enrich_existing_jav_from_service(
                 outcome.batches_completed += int(outcome.processed == batch_end)
                 if key:
                     repo.save_checkpoint(
-                        key, kind=_CHECKPOINT_KIND,
+                        key,
+                        kind=_CHECKPOINT_KIND,
                         status="done" if outcome.processed == len(targets) else "running",
                         stats=asdict(outcome),
                     )

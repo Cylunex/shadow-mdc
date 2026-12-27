@@ -74,7 +74,6 @@ class PersonEdit(BaseModel):
         return cleaned
 
 
-
 class MergeRequest(BaseModel):
     target_id: str
     source_id: str
@@ -87,13 +86,20 @@ def import_people(session: Session, documents: list[PersonDocument]) -> None:
     if not documents:
         return
     session.flush()
-    references = {ref: person_id for ref, person_id in session.execute(text("""
+    references = {
+        ref: person_id
+        for ref, person_id in session.execute(
+            text("""
         SELECT ref, person_id FROM catalog_person_references
         WHERE ref IN (SELECT value FROM json_each(:refs))
-    """), {"refs": json.dumps([doc.ref for doc in documents])})}
+    """),
+            {"refs": json.dumps([doc.ref for doc in documents])},
+        )
+    }
     record = insert(CatalogPersonRecord)
     upsert = record.on_conflict_do_update(
-        index_elements=["id"], set_={"document": record.excluded.document},
+        index_elements=["id"],
+        set_={"document": record.excluded.document},
         where=CatalogPersonRecord.document != record.excluded.document,
     )
     add_reference = insert(CatalogPersonReference).on_conflict_do_nothing(index_elements=["ref"])
@@ -130,7 +136,10 @@ def _root(person_id: str, get_record: Callable[[str], CatalogPersonRecord | None
 
 
 def people(
-    session: Session, *, private: bool = False, root_ids: set[str] | None = None,
+    session: Session,
+    *,
+    private: bool = False,
+    root_ids: set[str] | None = None,
     pending_links: set[tuple[str, str]] | None = None,
 ) -> list[PersonDocument]:
     records = select(CatalogPersonRecord)
@@ -179,23 +188,35 @@ def people(
     for root_id, members in groups.items():
         primary = rows[root_id]
         primary_doc = PersonDocument.model_validate({**primary.document, **primary.edits})
-        documents = [primary_doc, *(
-            PersonDocument.model_validate({**row.document, **row.edits})
-            for row in members if row.id != root_id
-        )]
+        documents = [
+            primary_doc,
+            *(
+                PersonDocument.model_validate({**row.document, **row.edits})
+                for row in members
+                if row.id != root_id
+            ),
+        ]
         public_refs = sorted(set(references.get(root_id, [])))
-        merged = primary_doc.model_copy(update={
-            "id": root_id, "ref": public_refs[0] if public_refs else primary_doc.ref,
-            "refs": public_refs,
-            "aliases": sorted({name for d in documents for name in [d.name, *d.aliases,
-                               str(rows[d.id].document["name"])]
-                               if name != primary_doc.name}),
-            "excluded_work_ids": sorted({work for d in documents for work in d.excluded_work_ids}),
-            "groups": sorted({name for d in documents for name in d.groups}),
-            "match_names": sorted({name for d in documents for name in d.match_names}),
-            "notes": "\n\n".join(dict.fromkeys(d.notes for d in documents if d.notes)),
-            "revision": primary.revision,
-        })
+        merged = primary_doc.model_copy(
+            update={
+                "id": root_id,
+                "ref": public_refs[0] if public_refs else primary_doc.ref,
+                "refs": public_refs,
+                "aliases": sorted(
+                    {
+                        name
+                        for d in documents
+                        for name in [d.name, *d.aliases, str(rows[d.id].document["name"])]
+                        if name != primary_doc.name
+                    }
+                ),
+                "excluded_work_ids": sorted({work for d in documents for work in d.excluded_work_ids}),
+                "groups": sorted({name for d in documents for name in d.groups}),
+                "match_names": sorted({name for d in documents for name in d.match_names}),
+                "notes": "\n\n".join(dict.fromkeys(d.notes for d in documents if d.notes)),
+                "revision": primary.revision,
+            }
+        )
         if "biography" not in primary.edits and not merged.biography:
             merged.biography = next((d.biography for d in documents if d.biography), None)
         if "image_url" not in primary.edits and not merged.image_url:
@@ -218,7 +239,11 @@ def people(
 
 
 def person(
-    session: Session, key: str, *, private: bool = False, profiles: list[PersonDocument] | None = None,
+    session: Session,
+    key: str,
+    *,
+    private: bool = False,
+    profiles: list[PersonDocument] | None = None,
 ) -> PersonDocument:
     references = session.get(CatalogPersonReference, key)
     candidate = references.person_id if references else key
@@ -251,12 +276,20 @@ def edit_person(session: Session, key: str, edit: PersonEdit) -> PersonDocument:
     # Omitted and unchanged fields must not pin a stale projection over later imports.
     supplied = edit.model_dump(exclude={"revision"}, exclude_unset=True)
     current_values = current.model_dump()
-    changes = {field: value for field, value in supplied.items()
-               if field in record.edits or value != current_values[field]}
+    changes = {
+        field: value
+        for field, value in supplied.items()
+        if field in record.edits or value != current_values[field]
+    }
     edits = {**record.edits, **changes}
-    changed = session.execute(update(CatalogPersonRecord).where(
-        CatalogPersonRecord.id == current.id, CatalogPersonRecord.revision == edit.revision,
-    ).values(edits=edits, revision=edit.revision + 1))
+    changed = session.execute(
+        update(CatalogPersonRecord)
+        .where(
+            CatalogPersonRecord.id == current.id,
+            CatalogPersonRecord.revision == edit.revision,
+        )
+        .values(edits=edits, revision=edit.revision + 1)
+    )
     if cast(CursorResult[tuple[object, ...]], changed).rowcount != 1:
         raise HTTPException(409, "person changed; reload before saving")
     session.flush()
@@ -267,7 +300,10 @@ def edit_person(session: Session, key: str, edit: PersonEdit) -> PersonDocument:
 def create_person(session: Session, edit: PersonEdit) -> PersonDocument:
     key = str(uuid4())
     document = PersonDocument(
-        id=key, ref=f"person:{key}", revision=1, **edit.model_dump(exclude={"revision"}),
+        id=key,
+        ref=f"person:{key}",
+        revision=1,
+        **edit.model_dump(exclude={"revision"}),
     )
     session.add(CatalogPersonRecord(id=key, document=document.model_dump(mode="json"), edits={}))
     session.add(CatalogPersonReference(ref=document.ref, person_id=key))
@@ -288,13 +324,19 @@ def merge_people(session: Session, request: MergeRequest) -> CatalogPersonMerge:
         values: dict[str, object] = {"revision": current.revision + 1}
         if current.id == source.id:
             values["merged_into"] = target.id
-        changed = session.execute(update(CatalogPersonRecord).where(
-            CatalogPersonRecord.id == current.id, CatalogPersonRecord.revision == current.revision,
-        ).values(**values))
+        changed = session.execute(
+            update(CatalogPersonRecord)
+            .where(
+                CatalogPersonRecord.id == current.id,
+                CatalogPersonRecord.revision == current.revision,
+            )
+            .values(**values)
+        )
         if cast(CursorResult[tuple[object, ...]], changed).rowcount != 1:
             raise HTTPException(409, "person changed; reload before merging")
     entry = CatalogPersonMerge(
-        target_id=target.id, members=[source.id],
+        target_id=target.id,
+        members=[source.id],
         revisions={target.id: target.revision + 1, source.id: source.revision + 1},
         previous_revisions={target.id: target.revision, source.id: source.revision},
     )
@@ -314,16 +356,24 @@ def undo_merge(session: Session, merge_id: str) -> None:
         if row is None or row.revision != revision:
             raise HTTPException(409, "person was edited or merged again; resolve later changes first")
     for key, revision in entry.revisions.items():
-        changed = session.execute(update(CatalogPersonRecord).where(
-            CatalogPersonRecord.id == key, CatalogPersonRecord.revision == revision,
-        ).values(revision=revision + 1, **({"merged_into": None} if key in entry.members else {})))
+        changed = session.execute(
+            update(CatalogPersonRecord)
+            .where(
+                CatalogPersonRecord.id == key,
+                CatalogPersonRecord.revision == revision,
+            )
+            .values(revision=revision + 1, **({"merged_into": None} if key in entry.members else {}))
+        )
         if cast(CursorResult[tuple[object, ...]], changed).rowcount != 1:
             raise HTTPException(409, "person changed")
     entry.undone = True
     # Reversing a later merge must permit the preceding merge to be undone in turn.
-    for older in session.scalars(select(CatalogPersonMerge).where(
-        CatalogPersonMerge.undone.is_(False), CatalogPersonMerge.created_at < entry.created_at,
-    )):
+    for older in session.scalars(
+        select(CatalogPersonMerge).where(
+            CatalogPersonMerge.undone.is_(False),
+            CatalogPersonMerge.created_at < entry.created_at,
+        )
+    ):
         expected = dict(older.revisions)
         for key, before in entry.previous_revisions.items():
             if expected.get(key) == before:

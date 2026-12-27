@@ -32,8 +32,12 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
                 insert(Work),
                 [
                     {
-                        "id": f"w{i}", "title": f"Fixture {i}", "primary_code": f"CODE-{i:03d}",
-                        "family": "jav", "actors": ["Alice", "Bob"], "tags": ["Amateur"],
+                        "id": f"w{i}",
+                        "title": f"Fixture {i}",
+                        "primary_code": f"CODE-{i:03d}",
+                        "family": "jav",
+                        "actors": ["Alice", "Bob"],
+                        "tags": ["Amateur"],
                     }
                     for i in range(30)
                 ],
@@ -57,23 +61,37 @@ def statements(client: TestClient) -> Iterator[list[str]]:
 
 
 def test_library_startup_does_not_fetch_one_work_per_asset(
-    client: TestClient, statements: list[str], tmp_path: Path,
+    client: TestClient,
+    statements: list[str],
+    tmp_path: Path,
 ) -> None:
     runtime: Runtime = app.state.runtime
     with runtime.database.session() as session:
-        session.execute(insert(MediaAsset), [
-            {
-                "id": f"a{i}", "work_id": f"w{i}", "library_id": "library",
-                "path": str(tmp_path / f"CODE-{i:03d}.mp4"), "size": 100,
-                "hints": {"mode": "code", "term": "Fixture", "code": f"CODE-{i:03d}", "family": "jav"},
-            }
-            for i in range(30)
-        ])
+        session.execute(
+            insert(MediaAsset),
+            [
+                {
+                    "id": f"a{i}",
+                    "work_id": f"w{i}",
+                    "library_id": "library",
+                    "path": str(tmp_path / f"CODE-{i:03d}.mp4"),
+                    "size": 100,
+                    "hints": {"mode": "code", "term": "Fixture", "code": f"CODE-{i:03d}", "family": "jav"},
+                }
+                for i in range(30)
+            ],
+        )
         old = tmp_path / "legacy.jpg"
         old.write_bytes(b"fixture")
-        session.execute(update(Work).where(Work.id == "w0").values(artwork=[
-            {"url": "https://example.com/a.jpg", "kind": "poster", "local_path": str(old)},
-        ]))
+        session.execute(
+            update(Work)
+            .where(Work.id == "w0")
+            .values(
+                artwork=[
+                    {"url": "https://example.com/a.jpg", "kind": "poster", "local_path": str(old)},
+                ]
+            )
+        )
     statements.clear()
     _repair_legacy_local_catalog(runtime.database, IdentityAliasRules())
     _migrate_cached_artwork(runtime.database, runtime.settings)
@@ -114,9 +132,13 @@ def test_search_includes_cast_beyond_card_preview_and_refreshes_on_commit(client
     assert client.get(endpoint, params={"q": "Seventh"}).json()["total"] == 0
     runtime: Runtime = app.state.runtime
     with runtime.database.session() as session:
-        session.execute(update(Work).where(Work.id == "w2").values(
-            actors=["A", "B", "C", "D", "E", "F", "Seventh"],
-        ))
+        session.execute(
+            update(Work)
+            .where(Work.id == "w2")
+            .values(
+                actors=["A", "B", "C", "D", "E", "F", "Seventh"],
+            )
+        )
     result = client.get(endpoint, params={"q": "Seventh"}).json()
     assert result["total"] == 1 and result["items"][0]["id"] == "w2"
     assert len(result["items"][0]["actors"]) == 6
@@ -126,9 +148,10 @@ def test_search_includes_cast_beyond_card_preview_and_refreshes_on_commit(client
 
 
 def test_search_and_related_only_load_card_data_for_the_current_page(
-    client: TestClient, statements: list[str],
+    client: TestClient,
+    statements: list[str],
 ) -> None:
-    query = {"q": "Fixture", "limit": 3, "offset": 4}
+    query: dict[str, str | int] = {"q": "Fixture", "limit": 3, "offset": 4}
     page = client.get("/api/works/search", params=query).json()
     assert page["total"] == 30 and len(page["items"]) == 3
     assert not any("works.artwork" in sql and "works.id IN" not in sql for sql in statements)
@@ -143,13 +166,20 @@ def test_search_and_related_only_load_card_data_for_the_current_page(
 
 
 def test_search_and_hydration_share_a_read_snapshot(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runtime: Runtime = app.state.runtime
     original = runtime.library_search.search_ranked
 
     def concurrent_edit(
-        session: Session, query: str, *, category: str | None, tags: tuple[str, ...], offset: int, limit: int,
+        session: Session,
+        query: str,
+        *,
+        category: str | None,
+        tags: tuple[str, ...],
+        offset: int,
+        limit: int,
     ) -> tuple[list[RankedHit], int]:
         ids, total = original(session, query, category=category, tags=tags, offset=offset, limit=limit)
         with runtime.database.session() as writer:
@@ -169,7 +199,12 @@ def test_rolled_back_index_cannot_mask_next_commit(client: TestClient) -> None:
     with runtime.database.session() as session:
         session.execute(update(Work).where(Work.id == "w0").values(title="Transient"))
         ids, _ = runtime.library_search.search(
-            session, "Transient", category=None, tags=(), limit=1, offset=0,
+            session,
+            "Transient",
+            category=None,
+            tags=(),
+            limit=1,
+            offset=0,
         )
         assert ids == ["w0"]
         session.rollback()
@@ -177,7 +212,12 @@ def test_rolled_back_index_cannot_mask_next_commit(client: TestClient) -> None:
         session.execute(update(Work).where(Work.id == "w0").values(title="Published"))
     with runtime.database.session() as session:
         ids, _ = runtime.library_search.search(
-            session, "Published", category=None, tags=(), limit=1, offset=0,
+            session,
+            "Published",
+            category=None,
+            tags=(),
+            limit=1,
+            offset=0,
         )
         assert ids == ["w0"]
 
@@ -191,20 +231,31 @@ def test_search_preserves_unicode_actor_names(client: TestClient) -> None:
 
 
 def test_search_returns_page_reasons_without_exposing_plot_or_stale_hits(
-    client: TestClient, statements: list[str],
+    client: TestClient,
+    statements: list[str],
 ) -> None:
     raw_title = "\uff21\uff22\uff23\u3000 Train"
     with app.state.runtime.database.session() as session:
-        session.execute(update(Work).where(Work.id == "w0").values(
-            title=raw_title, original_title="山\u200b海", directors=["陈木"],
-            plot="雨夜站台", original_plot="CODE-\uff10\uff10\uff11",
-        ))
+        session.execute(
+            update(Work)
+            .where(Work.id == "w0")
+            .values(
+                title=raw_title,
+                original_title="山\u200b海",
+                directors=["陈木"],
+                plot="雨夜站台",
+                original_plot="CODE-\uff10\uff10\uff11",
+            )
+        )
     statements.clear()
     client.get("/api/works/w0/related").raise_for_status()
     assert not any("works.plot" in sql or "works.original_plot" in sql for sql in statements)
     statements.clear()
     for query, reason in (
-        ("abc train", "title_exact"), ("山海", "title_exact"), ("陈木", "director"), ("雨夜站台", "plot"),
+        ("abc train", "title_exact"),
+        ("山海", "title_exact"),
+        ("陈木", "director"),
+        ("雨夜站台", "plot"),
     ):
         result = client.get("/api/works/search", params={"q": query}).json()
         assert result["total"] == 1 and result["match_reasons"] == {"w0": reason}
@@ -222,7 +273,9 @@ def test_search_returns_page_reasons_without_exposing_plot_or_stale_hits(
 
 
 def test_package_portraits_need_no_lazy_loads(
-    client: TestClient, statements: list[str], tmp_path: Path,
+    client: TestClient,
+    statements: list[str],
+    tmp_path: Path,
 ) -> None:
     for i in range(6):
         folder = tmp_path / "artwork" / f"w{i}"
@@ -234,22 +287,37 @@ def test_package_portraits_need_no_lazy_loads(
 
 def test_cached_ranking_uses_current_availability(client: TestClient, tmp_path: Path) -> None:
     ranking = CuratedList(
-        slug="most-awarded-videos", title="Fixture", kind="videos", locale="zh-hans",
-        base_url="https://example.com", revision="1", fetched_at=1.0, source_format="fixture",
+        slug="most-awarded-videos",
+        title="Fixture",
+        kind="videos",
+        locale="zh-hans",
+        base_url="https://example.com",
+        revision="1",
+        fetched_at=1.0,
+        source_format="fixture",
         videos=(CuratedVideoEntry(position=1, code="CODE-001", title="Film"),),
     )
     JavRankingIndexCache(tmp_path / "javranking").write_curated_list(ranking)
     path = "/api/javranking/lists/most-awarded-videos"
     assert client.get(path).json()["items"][0]["state"] == "catalog_only"
     with app.state.runtime.database.session() as session:
-        session.add(MediaAsset(
-            id="new", library_id="library", path=str(tmp_path / "movie.mp4"), size=1, work_id="w1",
-            hints={"mode": "text", "term": "Fixture"},
-        ))
+        session.add(
+            MediaAsset(
+                id="new",
+                library_id="library",
+                path=str(tmp_path / "movie.mp4"),
+                size=1,
+                work_id="w1",
+                hints={"mode": "text", "term": "Fixture"},
+            )
+        )
     assert client.get(path).json()["items"][0]["state"] == "in_library"
 
+
 def test_startup_only_repairs_active_legacy_assets(
-    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runtime: Runtime = app.state.runtime
     with runtime.database.session() as session:
@@ -260,11 +328,17 @@ def test_startup_only_repairs_active_legacy_assets(
             ("skipped", "w2", "unknown", "identified"),
             ("ignored", None, "jav", "ignored"),
         ):
-            session.add(MediaAsset(
-                id=key, library_id="library", path=str(tmp_path / (key + ".mp4")),
-                work_id=work_id, size=1, hints={"mode": "text", "term": key, "family": family},
-                state=state,
-            ))
+            session.add(
+                MediaAsset(
+                    id=key,
+                    library_id="library",
+                    path=str(tmp_path / (key + ".mp4")),
+                    work_id=work_id,
+                    size=1,
+                    hints={"mode": "text", "term": key, "family": family},
+                    state=state,
+                )
+            )
     repairs = set[str]()
 
     def capture(self: Repository, asset: MediaAsset, record: ProviderRecord) -> bool:

@@ -259,9 +259,13 @@ class EmbyNotifier:
         by_source: dict[str, list[NotificationChange]] = {}
         for (source, path), item in self._pending.items():
             if source != target:
-                by_source.setdefault(source, []).append(NotificationChange(
-                    path=path, operation=item.update_type, revision=item.revision,
-                ))
+                by_source.setdefault(source, []).append(
+                    NotificationChange(
+                        path=path,
+                        operation=item.update_type,
+                        revision=item.revision,
+                    )
+                )
         groups: list[NotificationGroup] = []
         for source, items in sorted(by_source.items()):
             # Keep each confirmation bounded and show every path it will move.
@@ -269,15 +273,24 @@ class EmbyNotifier:
             batch = items[:MAX_UPDATES_PER_CALL]
             conflicts = sum((target, item.path) in self._pending for item in batch)
             revision = json.dumps([source, target, [item.model_dump() for item in batch], conflicts])
-            label = "旧版未绑定" if source == _UNASSIGNED_TARGET else (
-                f"原服务器 {source[:10]}" if source else "未配置服务器"
+            label = (
+                "旧版未绑定"
+                if source == _UNASSIGNED_TARGET
+                else (f"原服务器 {source[:10]}" if source else "未配置服务器")
             )
-            groups.append(NotificationGroup(
-                source=source, label=label, token=hashlib.sha256(revision.encode()).hexdigest(),
-                total=len(items), changes=batch, conflicts=conflicts,
-            ))
+            groups.append(
+                NotificationGroup(
+                    source=source,
+                    label=label,
+                    token=hashlib.sha256(revision.encode()).hexdigest(),
+                    total=len(items),
+                    changes=batch,
+                    conflicts=conflicts,
+                )
+            )
         return NotificationReview(
-            destination=destination, ready=bool(destination and settings.enabled and settings.api_key),
+            destination=destination,
+            ready=bool(destination and settings.enabled and settings.api_key),
             groups=groups,
         )
 
@@ -300,7 +313,8 @@ class EmbyNotifier:
                 del replacements[group.source, item.path]
                 self._revision += 1
                 replacements[target, item.path] = PendingUpdate(
-                    update_type=item.operation, revision=self._revision,
+                    update_type=item.operation,
+                    revision=self._revision,
                 )
             if sum(key != _UNASSIGNED_TARGET for key, _ in replacements) > MAX_QUEUED_PATHS:
                 raise ValueError("当前通知队列已满。请待发送完成后重试")
@@ -319,7 +333,11 @@ class EmbyNotifier:
         return float(getattr(self._load_settings(), "notify_debounce_seconds", 5.0))
 
     def enqueue(
-        self, paths: list[str] | tuple[str, ...], update_type: str = "Modified", *, target: str | None = None,
+        self,
+        paths: list[str] | tuple[str, ...],
+        update_type: str = "Modified",
+        *,
+        target: str | None = None,
     ) -> None:
         if update_type not in _VALID_TYPES:
             raise ValueError(f"unsupported update type: {update_type}")
@@ -390,8 +408,11 @@ class EmbyNotifier:
     def _due_entries(self) -> list[tuple[tuple[str, str], PendingUpdate]]:
         wall = self._wall()
         target = notify_target(self._load_settings())
-        return [(key, item) for key, item in self._pending.items()
-                if key[0] == target and item.next_attempt <= wall]
+        return [
+            (key, item)
+            for key, item in self._pending.items()
+            if key[0] == target and item.next_attempt <= wall
+        ]
 
     async def flush(self) -> NotifyBatchResult:
         async with self._flush_lock:

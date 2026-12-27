@@ -98,8 +98,12 @@ class SubtitleCue:
 def webvtt_cues(text: str) -> Iterator[SubtitleCue]:
     """Read cue boundaries, ignoring style blocks, identifiers and inline VTT tags."""
     blocks = re.split(r"\n[ \t]*\n", text.strip())
-    if (not re.fullmatch(r"WEBVTT(?:[ \t].*)?", blocks[0])
-            or "-->" in blocks[0] or "\x00" in text or _HTML.search(text)):
+    if (
+        not re.fullmatch(r"WEBVTT(?:[ \t].*)?", blocks[0])
+        or "-->" in blocks[0]
+        or "\x00" in text
+        or _HTML.search(text)
+    ):
         raise ValueError("invalid WebVTT header or content")
     previous = -1
     for block in blocks[1:]:
@@ -115,7 +119,7 @@ def webvtt_cues(text: str) -> Iterator[SubtitleCue]:
         if start < previous or start >= end:
             raise ValueError("invalid WebVTT cue order")
         previous = start
-        body = " ".join(lines[index + 1:])
+        body = " ".join(lines[index + 1 :])
         yield SubtitleCue(start, end, html.unescape(re.sub(r"<[^<>\n]*>", "", body)))
     if previous < 0:
         raise ValueError("no WebVTT cues")

@@ -23,23 +23,22 @@ import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from shadow_mdc.config import Settings
-from shadow_mdc.http_clients import ExternalAsyncClient  # noqa: E402
-from shadow_mdc.services.seed_auto_offline import auto_offline_new_works
 from shadow_mdc.db.repository import Database, Repository
+from shadow_mdc.http_clients import ExternalAsyncClient
 from shadow_mdc.media.artwork import ArtworkStore
 from shadow_mdc.providers.base import ProviderRegistry
 from shadow_mdc.providers.fanza import FanzaProvider
 from shadow_mdc.providers.javdb import JavDBProvider
-from shadow_mdc.providers.javdb_api import build_javdb_app_api  # noqa: E402
+from shadow_mdc.providers.javdb_api import build_javdb_app_api
 from shadow_mdc.providers.sukebei import SukebeiClient
-from shadow_mdc.services.daily_hot_seed import merge_tags
+from shadow_mdc.services.daily_chart_seed import merge_tags
 from shadow_mdc.services.discover import DiscoverService
-from shadow_mdc.services.post_ingest import run_script_with_post_ingest  # noqa: E402
+from shadow_mdc.services.post_ingest import run_script_with_post_ingest
+from shadow_mdc.services.seed_auto_offline import auto_offline_new_works
 
 _BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -129,7 +128,10 @@ async def _run(arguments: argparse.Namespace) -> int:
                 settings=settings, database=database, discover=discover, work_ids=ids
             )
             if offline_stats is not None:
-                print("auto-offline: " + json.dumps(offline_stats.as_dict(), ensure_ascii=False), file=sys.stderr)
+                print(
+                    "auto-offline: " + json.dumps(offline_stats.as_dict(), ensure_ascii=False),
+                    file=sys.stderr,
+                )
     finally:
         await discover.aclose()
         await client.aclose()

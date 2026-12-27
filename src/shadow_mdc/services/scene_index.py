@@ -136,7 +136,8 @@ def _has_fts(db: sqlite3.Connection) -> bool:
 def _state(db: sqlite3.Connection) -> IndexState:
     rows = db.execute("SELECT id, partial FROM selected ORDER BY id").fetchall()
     # Count live SQLite pages instead of double-counting WAL copies or free pages.
-    live_pages = db.execute("PRAGMA page_count").fetchone()[0] - db.execute("PRAGMA freelist_count").fetchone()[0]
+    live_pages = db.execute("PRAGMA page_count").fetchone()[0]
+    live_pages -= db.execute("PRAGMA freelist_count").fetchone()[0]
     size = live_pages * db.execute("PRAGMA page_size").fetchone()[0]
     seconds = read_per_hour = index_per_hour = None
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='costs'").fetchone():
@@ -148,8 +149,13 @@ def _state(db: sqlite3.Connection) -> IndexState:
             read_per_hour = read * 3600 / seconds
             index_per_hour = size * 3600 / seconds
     return IndexState(
-        [row[0] for row in rows], [row[0] for row in rows if row[1]], _has_fts(db),
-        size, seconds, read_per_hour, index_per_hour,
+        [row[0] for row in rows],
+        [row[0] for row in rows if row[1]],
+        _has_fts(db),
+        size,
+        seconds,
+        read_per_hour,
+        index_per_hour,
     )
 
 
@@ -187,7 +193,8 @@ def _matching_lines(db: sqlite3.Connection, needle: str) -> Iterator[tuple[str, 
     else:
         predicate = "instr(lines.body, ?) > 0"
         term = needle
-    rows = db.execute(f"""
+    rows = db.execute(
+        f"""
         WITH candidates AS (
             SELECT lines.id, row_number() OVER (
                 PARTITION BY source ORDER BY start_ms, lines.id
@@ -196,9 +203,10 @@ def _matching_lines(db: sqlite3.Connection, needle: str) -> Iterator[tuple[str, 
         )
         SELECT source,raw,start_ms,end_ms FROM candidates JOIN lines USING(id)
         WHERE candidates.pos <= 6 ORDER BY source, start_ms, id
-    """, (term,))
-    for key, raw, start, end in rows:
-        yield key, raw, start, end
+    """,
+        (term,),
+    )
+    yield from rows
 
 
 def _excerpt(raw: str, needle: str) -> str:
@@ -213,8 +221,12 @@ def _excerpt(raw: str, needle: str) -> str:
 
 
 def _rank(
-    db: sqlite3.Connection, works: dict[str, Materials], visible: dict[str, Origin],
-    needle: str, image: Fingerprint | None, reference: str | None,
+    db: sqlite3.Connection,
+    works: dict[str, Materials],
+    visible: dict[str, Origin],
+    needle: str,
+    image: Fingerprint | None,
+    reference: str | None,
 ) -> list[SceneResult]:
     evidence: dict[str, list[SceneHit]] = defaultdict(list)
     names: dict[str, float] = {}
@@ -226,8 +238,15 @@ def _rank(
             if work.origins[0].key not in visible:
                 continue
             hit = score_work_fields(
-                needle, work_id=work.work_id, title=work.title, original_title=work.original,
-                primary_code=work.code, actors=work.actors, studio=None, series=None, tags=None,
+                needle,
+                work_id=work.work_id,
+                title=work.title,
+                original_title=work.original,
+                primary_code=work.code,
+                actors=work.actors,
+                studio=None,
+                series=None,
+                tags=None,
                 sources=work.providers,
             )
             if hit:
@@ -249,10 +268,21 @@ def _rank(
             origin = visible[key]
             wid = origin.work_id
             text[wid] = max(text.get(wid, 0), 2 if needle == normalize_query(raw) else 1)
-            evidence[wid].append(SceneHit(
-                origin.kind, _excerpt(raw, needle), origin.label, origin.asset_id, origin.version_id,
-                origin.content_revision, origin.track_id, origin.track_revision, start, end, origin_key=key,
-            ))
+            evidence[wid].append(
+                SceneHit(
+                    origin.kind,
+                    _excerpt(raw, needle),
+                    origin.label,
+                    origin.asset_id,
+                    origin.version_id,
+                    origin.content_revision,
+                    origin.track_id,
+                    origin.track_revision,
+                    start,
+                    end,
+                    origin_key=key,
+                )
+            )
     if image is not None or reference:
         frames = {
             key: Fingerprint(int(gradient, 16), colors)
@@ -269,10 +299,20 @@ def _rank(
             origin = visible[key]
             wid = origin.work_id
             visual.setdefault(wid, -distance)
-            evidence[wid].append(SceneHit(
-                "frame", "", origin.label, origin.asset_id, origin.version_id, origin.content_revision,
-                start_ms=origin.frame_ms, sample_url=origin.sample_url, frame_key=key, origin_key=key,
-            ))
+            evidence[wid].append(
+                SceneHit(
+                    "frame",
+                    "",
+                    origin.label,
+                    origin.asset_id,
+                    origin.version_id,
+                    origin.content_revision,
+                    start_ms=origin.frame_ms,
+                    sample_url=origin.sample_url,
+                    frame_key=key,
+                    origin_key=key,
+                )
+            )
     # Reciprocal rank fusion operates on independent work rankings. Ties get
     # identical rank, so a work with fifty similar frames receives one vote.
     combined: dict[str, float] = defaultdict(float)
@@ -294,9 +334,9 @@ def _rank(
     ordered = sorted(combined, key=lambda wid: (wid not in exact, -combined[wid], wid))
     references: dict[str, ReferenceFrame] = {}
     if not visual:
-        for item in visible.values():
-            if item.kind == "frame" and item.sample_url:
-                references.setdefault(item.work_id, ReferenceFrame(item.key, item.sample_url))
+        for origin in visible.values():
+            if origin.kind == "frame" and origin.sample_url:
+                references.setdefault(origin.work_id, ReferenceFrame(origin.key, origin.sample_url))
     results: list[SceneResult] = []
     for wid in ordered:
         work = works[wid]
@@ -309,10 +349,17 @@ def _rank(
                 first[group] = item
             else:
                 more.append(item)
-        results.append(SceneResult(
-            wid, work.title, work.code, [*first.values(), *more][:12], references.get(wid),
-            text_ranks.get(wid), image_ranks.get(wid),
-        ))
+        results.append(
+            SceneResult(
+                wid,
+                work.title,
+                work.code,
+                [*first.values(), *more][:12],
+                references.get(wid),
+                text_ranks.get(wid),
+                image_ranks.get(wid),
+            )
+        )
     return results
 
 
@@ -375,7 +422,13 @@ class SceneIndex:
                 except (ValueError, OSError):
                     skipped += 1
             return IndexUpdate(
-                _state(db), updated, skipped, frames, cues, read_bytes, round((monotonic() - started) * 1000),
+                _state(db),
+                updated,
+                skipped,
+                frames,
+                cues,
+                read_bytes,
+                round((monotonic() - started) * 1000),
             )
 
     def resolve(self, work_id: str, key: str, start: int, end: int | None) -> SceneHit | None:
@@ -390,20 +443,35 @@ class SceneIndex:
             if not source or not source.version_id or not source.content_revision:
                 return None
             if source.kind == "frame":
-                if end is not None or start != source.frame_ms or not db.execute(
-                    "SELECT 1 FROM images WHERE source=?", (key,),
-                ).fetchone():
+                if (
+                    end is not None
+                    or start != source.frame_ms
+                    or not db.execute(
+                        "SELECT 1 FROM images WHERE source=?",
+                        (key,),
+                    ).fetchone()
+                ):
                     return None
             elif source.kind == "subtitle":
                 if not db.execute(
-                    "SELECT 1 FROM lines WHERE source=? AND start_ms=? AND end_ms=?", (key, start, end),
+                    "SELECT 1 FROM lines WHERE source=? AND start_ms=? AND end_ms=?",
+                    (key, start, end),
                 ).fetchone():
                     return None
             else:
                 return None
             return SceneHit(
-                source.kind, "", source.label, source.asset_id, source.version_id, source.content_revision,
-                source.track_id, source.track_revision, start, end, origin_key=key,
+                source.kind,
+                "",
+                source.label,
+                source.asset_id,
+                source.version_id,
+                source.content_revision,
+                source.track_id,
+                source.track_revision,
+                start,
+                end,
+                origin_key=key,
             )
 
     def search(self, query: str, image: Fingerprint | None, reference: str | None) -> ScenePage:
@@ -412,24 +480,18 @@ class SceneIndex:
         if not needle and image is None and not reference:
             raise ValueError("请输入关键词或选择参考图")
         if not self.path.exists():
+            if reference:
+                raise ValueError("参考截图已失效。请重新建立索引")
             return ScenePage([], False)
         with self._open() as db:
             db.execute("BEGIN")
             state = _state(db)
             source_keys = "SELECT key FROM sources" if needle else "SELECT source FROM images"
             indexed = {row[0] for row in db.execute(source_keys)}
-            works: dict[str, Materials] = {}
+            works = self.sources.read_many(state.work_ids, frames_only=not needle)
             visible: dict[str, Origin] = {}
-            stale = False
-            for wid in state.work_ids:
-                try:
-                    work = self.sources.read(wid, frames_only=not needle)
-                except (OSError, ValueError):
-                    work = None
-                if not work:
-                    stale = True
-                    continue
-                works[wid] = work
+            stale = len(works) != len(state.work_ids)
+            for work in works.values():
                 for item in work.origins:
                     if not needle and item.kind != "frame":
                         continue
@@ -441,6 +503,8 @@ class SceneIndex:
             db.executemany("INSERT INTO visible VALUES (?)", ((key,) for key in visible))
             results = _rank(db, works, visible, needle, image, reference)
             return ScenePage(
-                results, stale or len(indexed) != len(visible),
-                bool(needle and (image or reference)), round((monotonic() - started) * 1000),
+                results,
+                stale or len(indexed) != len(visible),
+                bool(needle and any(result.image_rank is not None for result in results)),
+                round((monotonic() - started) * 1000),
             )

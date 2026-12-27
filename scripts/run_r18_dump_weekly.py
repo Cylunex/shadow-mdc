@@ -23,14 +23,13 @@ from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from shadow_mdc.config import Settings  # noqa: E402
-from shadow_mdc.db.repository import Database  # noqa: E402
-from shadow_mdc.services.r18_dump_download import R18DumpDownloadError  # noqa: E402
-from shadow_mdc.services.r18_dump_refresh import (  # noqa: E402
+from shadow_mdc.config import Settings
+from shadow_mdc.db.repository import Database
+from shadow_mdc.services.r18_dump_download import R18DumpDownloadError
+from shadow_mdc.services.r18_dump_refresh import (
     assert_enrich_did_not_grow_catalog,
     count_jav_catalog_gaps_from_database,
     enrich_existing_jav_from_dump,

@@ -8,6 +8,7 @@ import json
 import math
 import shutil
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -45,8 +46,17 @@ def content_revision(asset: MediaAsset) -> str | None:
     except OSError:
         return None
     fields = (
-        asset.id, asset.library_id, asset.path, asset.size, asset.modified_ns,
-        asset.duration_seconds, asset.oshash, stat.st_size, stat.st_mtime_ns, stat.st_dev, stat.st_ino,
+        asset.id,
+        asset.library_id,
+        asset.path,
+        asset.size,
+        asset.modified_ns,
+        asset.duration_seconds,
+        asset.oshash,
+        stat.st_size,
+        stat.st_mtime_ns,
+        stat.st_dev,
+        stat.st_ino,
         stat.st_ctime_ns,
     )
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
@@ -63,11 +73,16 @@ class Sample:
     timestamp_seconds: float | None = None
 
 
-def sample_gallery(work: Work, repo: Repository | None = None) -> list[Sample]:
+def sample_gallery(
+    work: Work,
+    repo: Repository | None = None,
+    *,
+    verified_assets: Mapping[str, tuple[MediaAsset, str]] | None = None,
+) -> list[Sample]:
     """Project URLs and local file indices together. Only verified frames can seek."""
     samples: list[Sample] = []
     index = 0
-    revisions: dict[str, tuple[MediaAsset | None, str | None]] = {}
+    revisions: dict[str, tuple[MediaAsset | None, str | None]] = dict(verified_assets or {})
     for item in work.artwork:
         if str(item.get("kind", "")).casefold() != "sample":
             continue
@@ -83,17 +98,18 @@ def sample_gallery(work: Work, repo: Repository | None = None) -> list[Sample]:
         url = f"/api/works/{work.id}/samples/{slot}"
         asset_id = item.get("asset_id")
         revision = item.get("content_revision")
-        if item.get("source") != "local-sample" or not revision or repo is None:
+        if item.get("source") != "local-sample" or not revision or (repo is None and verified_assets is None):
             samples.append(Sample(url, slot, Path(local)))
             continue
         if not isinstance(asset_id, str) or not isinstance(revision, str):
             continue
-        if asset_id not in revisions:
+        # Scene search supplies a bounded selection. Do not load extra cuts.
+        if verified_assets is None and repo is not None and asset_id not in revisions:
             asset = repo.get_asset(asset_id)
             current = content_revision(asset) if asset and asset.work_id == work.id else None
             revisions[asset_id] = (asset, current)
-        asset, current = revisions[asset_id]
-        if not asset or current != revision:
+        asset, current = revisions.get(asset_id, (None, None))
+        if not asset or asset.work_id != work.id or current != revision:
             continue
         sample_id = item.get("sample_id")
         if not isinstance(sample_id, str) or not sample_id.isalnum():
@@ -103,8 +119,10 @@ def sample_gallery(work: Work, repo: Repository | None = None) -> list[Sample]:
         stamp = item.get("timestamp_seconds")
         seconds = None
         if (
-            isinstance(stamp, int | float) and not isinstance(stamp, bool)
-            and math.isfinite(stamp) and stamp >= 0
+            isinstance(stamp, int | float)
+            and not isinstance(stamp, bool)
+            and math.isfinite(stamp)
+            and stamp >= 0
             and (asset.duration_seconds is None or stamp < asset.duration_seconds)
         ):
             seconds = float(stamp)
@@ -119,7 +137,9 @@ def sample_urls_for_work(work: Work, repo: Repository | None = None) -> list[str
 
 
 async def acquire_work_artwork(
-    repo: Repository, store: ArtworkStore, work: Work,
+    repo: Repository,
+    store: ArtworkStore,
+    work: Work,
 ) -> tuple[Work, ArtworkDownloadResult]:
     work_id = work.id
     snapshot = Work(id=work_id, artwork=[dict(item) for item in work.artwork])
@@ -132,11 +152,17 @@ async def acquire_work_artwork(
             raise ValueError("作品已被移除")
         original = {
             item.get("url"): item.get("local_path")
-            for item in snapshot.artwork if isinstance(item.get("url"), str)
+            for item in snapshot.artwork
+            if isinstance(item.get("url"), str)
         }
-        filtered = {url: path for url, path in local_paths.items() if any(
-            item.get("url") == url and item.get("local_path") == original.get(url) for item in latest.artwork
-        )}
+        filtered = {
+            url: path
+            for url, path in local_paths.items()
+            if any(
+                item.get("url") == url and item.get("local_path") == original.get(url)
+                for item in latest.artwork
+            )
+        }
         if filtered and "artwork" not in (latest.field_locks or []):
             repo.update_artwork_local_paths(latest, filtered)
         work = latest
@@ -235,13 +261,22 @@ async def enrich_work_samples(
 
     revision = content_revision(chosen)
     if revision is None or chosen.work_id != work_id:
-        return SampleEnrichResult(work_id, result.downloaded, result.cached, 0, sample_total,
-                                  errors=(*result.errors, "抽帧文件不可用或归属已变化"))
+        return SampleEnrichResult(
+            work_id,
+            result.downloaded,
+            result.cached,
+            0,
+            sample_total,
+            errors=(*result.errors, "抽帧文件不可用或归属已变化"),
+        )
     if local_only:
         captured = {
-            item.get("ratio") for item in work.artwork
-            if item.get("content_revision") == revision and isinstance(item.get("ratio"), int | float)
-            and isinstance(item.get("local_path"), str) and Path(str(item["local_path"])).is_file()
+            item.get("ratio")
+            for item in work.artwork
+            if item.get("content_revision") == revision
+            and isinstance(item.get("ratio"), int | float)
+            and isinstance(item.get("local_path"), str)
+            and Path(str(item["local_path"])).is_file()
         }
         ratios = tuple(ratio for ratio in ratios if ratio not in captured)
     samples_root = artwork_root / work_id / "samples"
@@ -289,13 +324,22 @@ async def enrich_work_samples(
     latest = repo.begin_work_update(work_id)
     current_asset = repo.get_asset(asset_id)
     if (
-        not latest or not current_asset or current_asset.work_id != work_id
-        or content_revision(current_asset) != revision or latest.artwork_locked
+        not latest
+        or not current_asset
+        or current_asset.work_id != work_id
+        or content_revision(current_asset) != revision
+        or latest.artwork_locked
     ):
         repo.rollback()
         shutil.rmtree(samples_dir, ignore_errors=True)
-        return SampleEnrichResult(work_id, result.downloaded, result.cached, 0, sample_total,
-                                  errors=(*result.errors, "抽帧期间文件内容、归属或作品锁已变化"))
+        return SampleEnrichResult(
+            work_id,
+            result.downloaded,
+            result.cached,
+            0,
+            sample_total,
+            errors=(*result.errors, "抽帧期间文件内容、归属或作品锁已变化"),
+        )
     current = sample_gallery(latest, repo)
     if local_only:
         positions = {sample.timestamp_seconds for sample in current if sample.revision == revision}
@@ -303,7 +347,7 @@ async def enrich_work_samples(
         have = len(positions)
     else:
         have = len(current)
-    payload = payload[:max(0, target_count - have)]
+    payload = payload[: max(0, target_count - have)]
     if payload:
         repo.set_sample_frames(latest, samples=payload)
     repo.commit()

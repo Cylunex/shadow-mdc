@@ -87,9 +87,14 @@ def load_manifest(data_dir: Path) -> list[CategoryCoverEntry]:
         tag = resolve_tag(str(item.get("tag_id") or item.get("label") or ""))
         if tag is None:
             continue
-        label = tag.name if tag.id in current_registry().ids else unicodedata.normalize(
-            "NFKC", str(item.get("label") or tag.name),
-        ).strip()
+        label = (
+            tag.name
+            if tag.id in current_registry().ids
+            else unicodedata.normalize(
+                "NFKC",
+                str(item.get("label") or tag.name),
+            ).strip()
+        )
         slug = str(item.get("slug") or slugify_label(label))
         if slug in seen:
             continue
@@ -183,15 +188,19 @@ def build_category_list(
         if count > 0 and identity not in by_id:
             label = library_names[identity]
             by_id[identity] = CategoryCoverEntry(
-                slug=slugify_label(label), label=label, image_file=None, tag_id=identity,
+                slug=slugify_label(label),
+                label=label,
+                image_file=None,
+                tag_id=identity,
             )
             ordered_ids.append(identity)
     for identity in list(ordered_ids):
         for ancestor in current_registry().ancestor_ids(identity)[1:]:
             tag = resolve_tag(ancestor)
             if tag is not None and ancestor not in by_id:
-                by_id[ancestor] = CategoryCoverEntry(slug=slugify_label(tag.name), label=tag.name,
-                                                    image_file=None, tag_id=ancestor)
+                by_id[ancestor] = CategoryCoverEntry(
+                    slug=slugify_label(tag.name), label=tag.name, image_file=None, tag_id=ancestor
+                )
                 ordered_ids.append(ancestor)
 
     results: list[CategoryOutData] = []
@@ -244,11 +253,7 @@ def resolve_cover_file(data_dir: Path, filename: str) -> Path | None:
     path = covers_dir(data_dir) / filename
     if not path.is_file():
         return None
-    referenced = {
-        entry.image_file
-        for entry in load_manifest(data_dir)
-        if entry.image_file
-    }
+    referenced = {entry.image_file for entry in load_manifest(data_dir) if entry.image_file}
     # When a manifest exists with covers, only serve referenced files.
     if referenced and filename not in referenced:
         return None

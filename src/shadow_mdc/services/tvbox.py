@@ -314,7 +314,10 @@ class _PendingRead:
 
 class SiteCatalog:
     def __init__(
-        self, site: SiteInput, categories: list[Category], proxy: httpx.URL | None = None,
+        self,
+        site: SiteInput,
+        categories: list[Category],
+        proxy: httpx.URL | None = None,
         revision: str = "",
     ) -> None:
         self.site = site
@@ -334,7 +337,9 @@ class SiteCatalog:
         if self.site.protocol_type == 0 and params.get("ac") == "detail":
             params["ac"] = "videolist"
         response = await download(
-            str(url.copy_merge_params(params)), allow_http=self.site.allow_http, proxy=self.proxy,
+            str(url.copy_merge_params(params)),
+            allow_http=self.site.allow_http,
+            proxy=self.proxy,
         )
         if self.site.protocol_type == 0:
             return normalize_xml(response.body)
@@ -409,9 +414,13 @@ class SiteCatalog:
                 hint = label if label and names.count(label) == 1 else f"{label}:{url.host}{url.path}"
                 season, number = _episode_numbers(title)
                 item = Episode(
-                    id=identity(row.vod_id, title, hint), title=title[:200], line=display,
-                    season=season, number=number,
-                    ambiguous_line=ambiguous, truncated_line=len(entries) > 500,
+                    id=identity(row.vod_id, title, hint),
+                    title=title[:200],
+                    line=display,
+                    season=season,
+                    number=number,
+                    ambiguous_line=ambiguous,
+                    truncated_line=len(entries) > 500,
                 )
                 tracks.append(Tracks(entry=item, url=str(url), headers=headers))
             lines.append(tracks[start:])
@@ -450,16 +459,22 @@ _VARIANT_LINE = re.compile(
 def _backups(tracks: list[Tracks], selected: Episode) -> list[Tracks]:
     # Never infer episode numbers from position, years, specials or version suffixes.
     if (
-        not selected.line or len(selected.title) >= 200 or selected.season == 0 or selected.number == 0
-        or selected.ambiguous_line or selected.truncated_line or _VARIANT_LINE.search(selected.line)
+        not selected.line
+        or len(selected.title) >= 200
+        or selected.season == 0
+        or selected.number == 0
+        or selected.ambiguous_line
+        or selected.truncated_line
+        or _VARIANT_LINE.search(selected.line)
     ):
         return []
     if selected.season is None and any(track.entry.season is not None for track in tracks):
         return []
     if selected.number is not None:
         matching = [
-            track for track in tracks if selected.season == track.entry.season
-            and selected.number == track.entry.number
+            track
+            for track in tracks
+            if selected.season == track.entry.season and selected.number == track.entry.number
         ]
     else:
         feature = selected.title == "正片"
@@ -467,16 +482,22 @@ def _backups(tracks: list[Tracks], selected: Episode) -> list[Tracks]:
             return []
         sizes = Counter(track.entry.line for track in tracks)
         matching = [
-            track for track in tracks if track.entry.title == selected.title
-            and (not feature or sizes[track.entry.line] == 1)
+            track
+            for track in tracks
+            if track.entry.title == selected.title and (not feature or sizes[track.entry.line] == 1)
         ]
     counts = Counter(track.entry.line for track in matching)
     if counts[selected.line] != 1:
         return []
     return [
-        track for track in matching if track.entry.line and track.entry.line != selected.line
-        and not track.entry.ambiguous_line and not track.entry.truncated_line
-        and counts[track.entry.line] == 1 and not _VARIANT_LINE.search(track.entry.line)
+        track
+        for track in matching
+        if track.entry.line
+        and track.entry.line != selected.line
+        and not track.entry.ambiguous_line
+        and not track.entry.truncated_line
+        and counts[track.entry.line] == 1
+        and not _VARIANT_LINE.search(track.entry.line)
     ][:2]
 
 
@@ -569,10 +590,15 @@ async def _discover(
                 ancestors = ancestors | {source}
             if source and inline.lstrip("\ufeff \r\n\t").startswith(("<rss", "<?xml")):
                 normalize_xml(inline.encode("utf-8"))
-                branches[origin] = [SiteInput(
-                    name=httpx.URL(source).host, endpoint=source, allow_http=allow_http, protocol_type=0,
-                    inferred_cms=True,
-                )]
+                branches[origin] = [
+                    SiteInput(
+                        name=httpx.URL(source).host,
+                        endpoint=source,
+                        allow_http=allow_http,
+                        protocol_type=0,
+                        inferred_cms=True,
+                    )
+                ]
                 continue
             parsed = config_json(inline)
         except TvBoxError as exc:
@@ -582,12 +608,17 @@ async def _discover(
         if _rejected_envelope(parsed):
             warn("上游拒绝了配置请求")
             continue
-        if source and not any(field in parsed for field in ("sites", "urls", "storeHouse")) and (
-            isinstance(parsed.get("class"), list) or isinstance(parsed.get("list"), list)
+        if (
+            source
+            and not any(field in parsed for field in ("sites", "urls", "storeHouse"))
+            and (isinstance(parsed.get("class"), list) or isinstance(parsed.get("list"), list))
         ):
             branches[origin] = [
                 SiteInput(
-                    name=httpx.URL(source).host, endpoint=source, allow_http=allow_http, inferred_cms=True,
+                    name=httpx.URL(source).host,
+                    endpoint=source,
+                    allow_http=allow_http,
+                    inferred_cms=True,
                 )
             ]
             continue
@@ -651,10 +682,16 @@ async def _discover(
                 warn("站点地址无效")
                 continue
             name = str(row.get("name") or row.get("key") or httpx.URL(endpoint).host)
-            branches[origin].append(SiteInput(
-                name=name[:200], endpoint=endpoint, allow_http=allow_http, protocol_type=int(row["type"]),
-                searchable=str(row.get("searchable", 1)).strip().lower() not in ("0", "false", "no", "off"),
-            ))
+            branches[origin].append(
+                SiteInput(
+                    name=name[:200],
+                    endpoint=endpoint,
+                    allow_http=allow_http,
+                    protocol_type=int(row["type"]),
+                    searchable=str(row.get("searchable", 1)).strip().lower()
+                    not in ("0", "false", "no", "off"),
+                )
+            )
         lives = parsed.get("lives")
         if isinstance(lives, list):
             result.skipped += len(lives)
@@ -788,7 +825,10 @@ class TvBoxService:
                     if transfer.format != RELAY_TRANSFER_FORMAT:
                         transfer = prepare_transfer(transfer)
                     result = await self.import_config(
-                        None, relay_config(transfer, allow_http), allow_http, generation=generation,
+                        None,
+                        relay_config(transfer, allow_http),
+                        allow_http,
+                        generation=generation,
                     )
                     if result.status == "failed":
                         return result
@@ -796,7 +836,9 @@ class TvBoxService:
                         archive_transfer, self.database, transfer, allow_http
                     )
                     return result
-            return await self.import_config(url, content, allow_http, base_url=base_url, generation=generation)
+            return await self.import_config(
+                url, content, allow_http, base_url=base_url, generation=generation
+            )
         except TvBoxError as exc:
             return ImportResult(warnings=[str(exc)])
         except Exception as exc:
@@ -826,7 +868,8 @@ class TvBoxService:
             result = [SiteStatus.model_validate(site) for site in session.scalars(query)]
             reports = (
                 {report.site_id: report for report in session.scalars(select(TvBoxSiteProbe))}
-                if all_sites else {}
+                if all_sites
+                else {}
             )
             stale = {key for ids in session.scalars(select(TvBoxPackSnapshot.stale)) for key in ids}
             for status in result:
@@ -860,8 +903,10 @@ class TvBoxService:
                 searchable=site_id not in browse_only_ids(session),
             )
             return SiteCatalog(
-                source, [Category.model_validate(c) for c in revision.categories],
-                self.proxy_routes.get(site_id), revision.id,
+                source,
+                [Category.model_validate(c) for c in revision.categories],
+                self.proxy_routes.get(site_id),
+                revision.id,
             )
 
     async def _check(self, source: SiteInput, trace: _Trace | None = None) -> list[Category]:
@@ -920,14 +965,17 @@ class TvBoxService:
                     with trace_media() as media:
                         try:
                             mime = await playback_mime(
-                                track.url, allow_http=source.allow_http, headers=track.headers, proxy=proxy,
+                                track.url,
+                                allow_http=source.allow_http,
+                                headers=track.headers,
+                                proxy=proxy,
                             )
                         except TvBoxError as exc:
                             trace.failed(" · ".join([*media.steps[-5:], str(exc)]))
                             continue
-                    trace.passed(" · ".join(media.steps) or (
-                        "MP4 文件头" if mime == "video/mp4" else "HLS 清单与分片"
-                    ))
+                    trace.passed(
+                        " · ".join(media.steps) or ("MP4 文件头" if mime == "video/mp4" else "HLS 清单与分片")
+                    )
                     return categories
             failed = [step.note for step in trace.steps.values() if step.state == "failed"]
             raise TvBoxError(failed[-1] if failed else "抽样影片未找到通过测试的线路")
@@ -968,9 +1016,13 @@ class TvBoxService:
             session.flush()
         site.checked_at = utc_now()
         site.failure = checked.failure
-        session.merge(TvBoxSiteProbe(
-            site_id=site_id, stages=[step.model_dump() for step in checked.stages], withdrawn=False,
-        ))
+        session.merge(
+            TvBoxSiteProbe(
+                site_id=site_id,
+                stages=[step.model_dump() for step in checked.stages],
+                withdrawn=False,
+            )
+        )
         if (
             checked.categories
             and site.active_revision == checked.baseline
@@ -1036,7 +1088,8 @@ class TvBoxService:
             # A generic {"list": []} response may be an error envelope. Only a successful
             # catalog probe can establish that the manifest changed to a direct CMS.
             unverified = {
-                identity(probe.source.endpoint) for probe in checked
+                identity(probe.source.endpoint)
+                for probe in checked
                 if probe.source.inferred_cms and probe.failure
             }
             if unverified:
@@ -1078,10 +1131,16 @@ class TvBoxService:
                         for key, old_ids in snapshot.origins.items():
                             origins[key] = list(dict.fromkeys(old_ids + origins.get(key, [])))
                 pack.site_ids = ids
-                session.merge(TvBoxPackSnapshot(
-                    pack_id=pack_id, status=result.status, warnings=result.warnings,
-                    origins=origins, browse_only=sorted(blocked), stale=stale,
-                ))
+                session.merge(
+                    TvBoxPackSnapshot(
+                        pack_id=pack_id,
+                        status=result.status,
+                        warnings=result.warnings,
+                        origins=origins,
+                        browse_only=sorted(blocked),
+                        stale=stale,
+                    )
+                )
                 self._withdraw_members(session, pack_id, set(previous) - set(ids), result)
                 restrictions = browse_only_ids(session)
                 for status in result.sites:
@@ -1091,7 +1150,10 @@ class TvBoxService:
 
     @staticmethod
     def _withdraw_members(
-        session: Session, pack_id: str, removed: set[str], result: ImportResult,
+        session: Session,
+        pack_id: str,
+        removed: set[str],
+        result: ImportResult,
     ) -> None:
         if not removed:
             return
@@ -1308,7 +1370,10 @@ class TvBoxService:
         return self._catalog(site_id).categories
 
     async def _read(
-        self, catalog: SiteCatalog, scope: str, **params: str | int,
+        self,
+        catalog: SiteCatalog,
+        scope: str,
+        **params: str | int,
     ) -> JsonRecord:
         async def fetch() -> JsonRecord:
             async with self._requests:
@@ -1319,7 +1384,11 @@ class TvBoxService:
                 return await catalog.fetch(**params)
 
         key = identity(
-            scope, catalog.revision, catalog.site.endpoint, str(catalog.proxy), json.dumps(params),
+            scope,
+            catalog.revision,
+            catalog.site.endpoint,
+            str(catalog.proxy),
+            json.dumps(params),
         )
         read = self._pending.get(key)
         if read is None or read.task.done():
@@ -1338,7 +1407,13 @@ class TvBoxService:
                     await asyncio.gather(read.task, return_exceptions=True)
 
     async def page(
-        self, site_id: str, category: str | None, query: str, page: int, *, scope: str = "",
+        self,
+        site_id: str,
+        category: str | None,
+        query: str,
+        page: int,
+        *,
+        scope: str = "",
     ) -> Page:
         catalog = self._catalog(site_id)
         params: dict[str, str | int] = {"ac": "detail", "pg": page}
@@ -1380,8 +1455,9 @@ class TvBoxService:
         accepted = {row.vod_id: row for row in rows if row.vod_id not in previous and current.accepts(row)}
         count = _integer(payload.get("pagecount"))
         more = page < MAX_PAGE and (page < count if count > 0 else bool(rows) and not repeated)
-        return Page(items=[self.card(site_id, row) for row in accepted.values()],
-                    next_page=page + 1 if more else None)
+        return Page(
+            items=[self.card(site_id, row) for row in accepted.values()], next_page=page + 1 if more else None
+        )
 
     @staticmethod
     def _search_scope(scope: str, site_ids: set[str] | None) -> str:
@@ -1403,13 +1479,18 @@ class TvBoxService:
                 self._retries.popitem(last=False)
             reason = "查询超时" if isinstance(exc, TimeoutError) else str(exc)
             return Page(
-                items=[], failures=[site.name],
+                items=[],
+                failures=[site.name],
                 retries=[SearchRetry(site_id=site.id, name=site.name, token=token)],
                 sources=[SearchSite(site_id=site.id, name=site.name, state="failed", reason=reason[:120])],
             )
 
     async def retry_search(
-        self, token: str, *, site_ids: set[str] | None = None, scope: str = "",
+        self,
+        token: str,
+        *,
+        site_ids: set[str] | None = None,
+        scope: str = "",
     ) -> Page:
         request = self._retries.get(token)
         if not request or request.scope != self._search_scope(scope, site_ids):
@@ -1417,14 +1498,20 @@ class TvBoxService:
         self._retries.pop(token)
         current = next((site for site in self.sites() if site.id == request.site.id), None)
         if (
-            request.deadline <= monotonic() or not current or not current.searchable
+            request.deadline <= monotonic()
+            or not current
+            or not current.searchable
             or current.active_revision != request.site.active_revision
         ):
             raise LookupError("重试已过期或站点已变更。请重新搜索")
         return await self._search_site(request)
 
     def _search_requests(
-        self, query: str, page: int, site_ids: set[str] | None, scope: str,
+        self,
+        query: str,
+        page: int,
+        site_ids: set[str] | None,
+        scope: str,
     ) -> list[_SearchRequest]:
         scope = self._search_scope(scope, site_ids)
         sites: list[SiteStatus] = []
@@ -1437,8 +1524,11 @@ class TvBoxService:
             except LookupError:
                 continue
             route = (
-                catalog.site.protocol_type, catalog.endpoint(), catalog.site.allow_http,
-                catalog.proxy, frozenset(catalog.allowed),
+                catalog.site.protocol_type,
+                catalog.endpoint(),
+                catalog.site.allow_http,
+                catalog.proxy,
+                frozenset(catalog.allowed),
             )
             if route not in seen:
                 seen.add(route)
@@ -1450,12 +1540,20 @@ class TvBoxService:
         return [_SearchRequest(site, query, page, scope, deadline) for site in sites]
 
     async def search_updates(
-        self, query: str, page: int, *, site_ids: set[str] | None, scope: str,
+        self,
+        query: str,
+        page: int,
+        *,
+        site_ids: set[str] | None,
+        scope: str,
     ) -> AsyncIterator[bytes]:
         requests = self._search_requests(query, page, site_ids, scope)
-        initial = Page(items=[], sources=[
-            SearchSite(site_id=req.site.id, name=req.site.name, state="pending") for req in requests
-        ])
+        initial = Page(
+            items=[],
+            sources=[
+                SearchSite(site_id=req.site.id, name=req.site.name, state="pending") for req in requests
+            ],
+        )
         yield (initial.model_dump_json() + "\n").encode()
         tasks = [asyncio.create_task(self._search_site(req)) for req in requests]
         try:
@@ -1469,7 +1567,12 @@ class TvBoxService:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def search(
-        self, query: str, page: int, *, site_ids: set[str] | None = None, scope: str = "",
+        self,
+        query: str,
+        page: int,
+        *,
+        site_ids: set[str] | None = None,
+        scope: str = "",
     ) -> Page:
         requests = self._search_requests(query, page, site_ids, scope)
         results = await asyncio.gather(*(self._search_site(req) for req in requests))
@@ -1497,7 +1600,12 @@ class TvBoxService:
         ).model_copy(update={"overview": HTMLParser(row.vod_content).text(separator=" ", strip=True)[:4000]})
 
     async def resolve(
-        self, site_id: str, item_id: str, episode_id: str, *, policy: PlaybackPolicy = "auto",
+        self,
+        site_id: str,
+        item_id: str,
+        episode_id: str,
+        *,
+        policy: PlaybackPolicy = "auto",
         playlist_id: str | None = None,
     ) -> Playback:
         catalog = self._catalog(site_id)
@@ -1515,7 +1623,9 @@ class TvBoxService:
                             with trace_media() as media:
                                 async with asyncio.timeout(7 if index < len(backups) else 16):
                                     mime = await playback_mime(
-                                        track.url, allow_http=catalog.site.allow_http, headers=track.headers,
+                                        track.url,
+                                        allow_http=catalog.site.allow_http,
+                                        headers=track.headers,
                                         proxy=catalog.proxy,
                                     )
                         except (TvBoxError, TimeoutError):
@@ -1524,8 +1634,12 @@ class TvBoxService:
                         if current.revision != catalog.revision or not current.accepts(row):
                             raise LookupError("分类已变更")
                         return Playback(
-                            url=track.url, mime_type=mime, headers=track.headers, chosen=track.entry,
-                            actual_source_id=track.entry.id, requested_episode_id=episode_id,
+                            url=track.url,
+                            mime_type=mime,
+                            headers=track.headers,
+                            chosen=track.entry,
+                            actual_source_id=track.entry.id,
+                            requested_episode_id=episode_id,
                             fallback_reason="probe_failed" if track is not selected else None,
                             fallback_variants=media.fallback_variants,
                         )
@@ -1534,8 +1648,14 @@ class TvBoxService:
         raise TvBoxError("这集暂时没有可播放的线路")
 
     async def watch(
-        self, site_id: str, item_id: str, episode_id: str, *, stream_prefix: str,
-        policy: PlaybackPolicy = "auto", playlist_id: str | None = None,
+        self,
+        site_id: str,
+        item_id: str,
+        episode_id: str,
+        *,
+        stream_prefix: str,
+        policy: PlaybackPolicy = "auto",
+        playlist_id: str | None = None,
     ) -> Playback:
         stream = await self.resolve(site_id, item_id, episode_id, policy=policy, playlist_id=playlist_id)
         site = self._catalog(site_id).site
@@ -1583,12 +1703,16 @@ class TvBoxService:
             try:
                 response = await download(
                     urljoin(catalog.site.endpoint, poster),
-                    allow_http=catalog.site.allow_http, proxy=catalog.proxy,
+                    allow_http=catalog.site.allow_http,
+                    proxy=catalog.proxy,
                 )
             except TvBoxError as exc:
                 logger.warning(
                     "TVBox poster fetch failed site=%s proxy=%s error=%s cause=%s",
-                    site_id, catalog.proxy is not None, exc, type(exc.__cause__).__name__,
+                    site_id,
+                    catalog.proxy is not None,
+                    exc,
+                    type(exc.__cause__).__name__,
                 )
                 raise
             if category not in self._catalog(site_id).allowed:

@@ -89,9 +89,14 @@ def test_import_and_play_without_relay(tmp_path: Path, monkeypatch: pytest.Monke
         sites = client.get(prefix + "/sites", headers=headers).json()["items"]
         assert len(sites) == 1
         skill_headers = {"Authorization": "Bearer REPLACE_OPERATOR_TOKEN", "X-Catalog-Owner": "test-owner"}
-        receipt = client.post("/api/skill/v1/call", headers=skill_headers, json={
-            "name": "tvbox.status", "arguments": {"job_id": job_id},
-        }).json()
+        receipt = client.post(
+            "/api/skill/v1/call",
+            headers=skill_headers,
+            json={
+                "name": "tvbox.status",
+                "arguments": {"job_id": job_id},
+            },
+        ).json()
         assert receipt["ok"] and receipt["result"]["result"] == result
         site_id = sites[0]["id"]
         assert client.post(f"{prefix}/imports", headers=headers, json={}).status_code in (404, 405)
@@ -141,8 +146,10 @@ def test_import_and_play_without_relay(tmp_path: Path, monkeypatch: pytest.Monke
         assert locked.status_code == 502
         for swipe, auth in (("/api/media/v1/swipe", headers), ("/api/swipe/v1", {})):
             swipe_pick = {
-                "site": f"tvbox:{site_id}", "ticket": item["id"],
-                "selection": {"id": backup["id"]}, "policy": "auto",
+                "site": f"tvbox:{site_id}",
+                "ticket": item["id"],
+                "selection": {"id": backup["id"]},
+                "policy": "auto",
             }
             reply = client.post(swipe + "/resolve", headers=auth, json=swipe_pick).raise_for_status().json()
             assert reply["chosen"]["id"] == reply["actual_source_id"] == episode_id

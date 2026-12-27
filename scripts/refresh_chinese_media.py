@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import shutil
 import sqlite3
 import sys
 import unicodedata
@@ -19,23 +18,23 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from PIL import Image
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from actor_avatars import (  # noqa: E402
+from scripts.actor_avatars import (
     detect_image_ext,
     image_filename,
-    is_designed_identicon,
-    is_solid_placeholder,
     normalize_name,
     notes_indicate_real_photo,
     theporndb_token_from_env,
 )
+from shadow_mdc.http_clients import ExternalClient
+from shadow_mdc.portraits import is_placeholder
+from shadow_mdc.reference_models import catalog_rules
+from shadow_mdc.runtime_data import data_directories
 
-from shadow_mdc.http_clients import ExternalClient  # noqa: E402
-from shadow_mdc.reference_models import catalog_rules  # noqa: E402
-from shadow_mdc.runtime_data import data_directories  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
 
 ACTORS_PATH = data_directories()[0] / "non-jav-actors.json"
 WORKS_PATH = data_directories()[0] / "non-jav-works.json"
@@ -46,8 +45,7 @@ DB_PATH = data_directories()[0] / "shadow-mdc.db"
 _USER_AGENT = "ShadowMDC/0.1 (https://github.com/Cylunex/shadow-mdc; chinese-media-refresh)"
 
 # Common Mandarin pinyin syllables for romanization variants.
-_PINYIN_SYLLABLES = frozenset(
-    """
+_PINYIN_TEXT = """
 a ai an ang ao ba bai ban bang bao bei ben beng bi bian biao bie bin bing bo bu
 ca cai can cang cao ce cen ceng cha chai chan chang chao che chen cheng chi chong
 chou chu chua chuai chuan chuang chui chun chuo ci cong cou cu cuan cui cun cuo
@@ -69,8 +67,8 @@ wan wang wei wen weng wo wu xi xia xian xiang xiao xie xin xing xiong xiu xu xua
 xue xun ya yan yang yao ye yi yin ying yo yong you yu yuan yue yun za zai zan zang
 zao ze zei zen zeng zha zhai zhan zhang zhao zhe zhei zhen zheng zhi zhong zhou zhu
 zhua zhuai zhuan zhuang zhui zhun zhuo zi zong zou zu zuan zui zun zuo
-""".split()
-)
+"""
+_PINYIN_SYLLABLES = frozenset(_PINYIN_TEXT.split())
 
 _STUDIO_NAME_MARKERS = catalog_rules().studio_name_markers
 
@@ -127,11 +125,7 @@ def romanization_variants(name: str, aliases: list[str]) -> list[str]:
             parts.append(token)
         if changed:
             _push(" ".join(parts))
-    return [
-        item
-        for item in ordered
-        if sum(ch.isalpha() and ch.isascii() for ch in item) >= 4
-    ]
+    return [item for item in ordered if sum(ch.isalpha() and ch.isascii() for ch in item) >= 4]
 
 
 def _download_image(client: httpx.Client, url: str) -> bytes | None:
@@ -239,22 +233,15 @@ def _slugify(value: str) -> str:
 
 
 def _is_real_image_file(path: Path) -> bool:
-    if not path.is_file() or path.stat().st_size < 2500:
-        return False
-    if is_solid_placeholder(path) or is_designed_identicon(path):
-        return False
-    # Reject tiny square avatar-copies used as fake posters (256x256).
     try:
-        from PIL import Image
-    except ImportError:
-        return path.stat().st_size >= 8000
-    with Image.open(path) as image:
-        width, height = image.size
-    if width == 256 and height == 256:
+        size = path.stat().st_size
+        if size < 2500 or is_placeholder(path):
+            return False
+        with Image.open(path) as image:
+            width, height = image.size
+    except (OSError, ValueError):
         return False
-    if path.stat().st_size < 8000 and max(width, height) < 400:
-        return False
-    return True
+    return (width, height) != (256, 256) and (size >= 8000 or max(width, height) >= 400)
 
 
 def _build_actor_index(actors: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -271,9 +258,7 @@ def _build_actor_index(actors: list[dict[str, Any]]) -> dict[str, dict[str, Any]
     return index
 
 
-def _exact_actor_match(
-    index: dict[str, dict[str, Any]], candidate: str
-) -> dict[str, Any] | None:
+def _exact_actor_match(index: dict[str, dict[str, Any]], candidate: str) -> dict[str, Any] | None:
     return index.get(collapse_key(candidate))
 
 
@@ -303,9 +288,7 @@ def fetch_site_scenes(
     return scenes
 
 
-def fetch_performer_by_name(
-    client: httpx.Client, query: str
-) -> dict[str, Any] | None:
+def fetch_performer_by_name(client: httpx.Client, query: str) -> dict[str, Any] | None:
     try:
         response = client.get(
             "https://api.theporndb.net/performers",
@@ -384,13 +367,9 @@ def upsert_chinese_actor(
                 index[key] = actor
         return actor
 
-    merged_aliases = list(
-        dict.fromkeys([*(existing.get("aliases") or []), *aliases, preferred_name])
-    )
+    merged_aliases = list(dict.fromkeys([*(existing.get("aliases") or []), *aliases, preferred_name]))
     # Keep primary Chinese name when present.
-    if existing["name"] != preferred_name and any(
-        "\u4e00" <= ch <= "\u9fff" for ch in existing["name"]
-    ):
+    if existing["name"] != preferred_name and any("\u4e00" <= ch <= "\u9fff" for ch in existing["name"]):
         if preferred_name not in merged_aliases:
             merged_aliases.append(preferred_name)
     elif any("\u4e00" <= ch <= "\u9fff" for ch in preferred_name) and not any(
@@ -405,12 +384,8 @@ def upsert_chinese_actor(
     cats = list(dict.fromkeys([*(existing.get("categories") or []), "China"]))
     existing["categories"] = cats
     if image_file and (
-        not existing.get("image_file")
-        or not notes_indicate_real_photo(str(existing.get("notes") or ""))
+        not existing.get("image_file") or not notes_indicate_real_photo(str(existing.get("notes") or ""))
     ):
-        existing["image_file"] = image_file
-        existing["notes"] = notes
-    elif image_file and not existing.get("image_file"):
         existing["image_file"] = image_file
         existing["notes"] = notes
     for key in {collapse_key(str(existing["name"])), *[collapse_key(a) for a in existing["aliases"]]}:
@@ -429,6 +404,7 @@ def chinese_display_name(tpdb_name: str, index: dict[str, dict[str, Any]]) -> st
 def ensure_work_entry(
     works: list[dict[str, Any]],
     *,
+    by_id: dict[str, dict[str, Any]],
     work_id: str,
     title: str,
     original_title: str | None,
@@ -439,14 +415,13 @@ def ensure_work_entry(
     year: int | None,
     plot: str | None,
 ) -> dict[str, Any]:
-    for item in works:
-        if item.get("id") == work_id:
-            # Refresh actors/tags lightly.
-            item["actors"] = list(dict.fromkeys([*actors, *(item.get("actors") or [])]))
-            item["tags"] = list(dict.fromkeys([*tags, *(item.get("tags") or [])]))
-            if code and not item.get("code"):
-                item["code"] = code
-            return item
+    item = by_id.get(work_id)
+    if item is not None:
+        item["actors"] = list(dict.fromkeys([*actors, *(item.get("actors") or [])]))
+        item["tags"] = list(dict.fromkeys([*tags, *(item.get("tags") or [])]))
+        if code and not item.get("code"):
+            item["code"] = code
+        return item
     entry = {
         "id": work_id,
         "title": title,
@@ -463,6 +438,7 @@ def ensure_work_entry(
         "aliases": [],
     }
     works.append(entry)
+    by_id[work_id] = entry
     return entry
 
 
@@ -494,9 +470,7 @@ def db_seed_identity_map(connection: sqlite3.Connection) -> dict[str, str]:
 def db_upsert_work_artwork(
     connection: sqlite3.Connection, work_id: str, poster_path: Path, seed_id: str
 ) -> None:
-    row = connection.execute(
-        "SELECT artwork FROM works WHERE id = ?", (work_id,)
-    ).fetchone()
+    row = connection.execute("SELECT artwork FROM works WHERE id = ?", (work_id,)).fetchone()
     if row is None:
         return
     try:
@@ -504,9 +478,7 @@ def db_upsert_work_artwork(
     except json.JSONDecodeError:
         artwork = []
     retained = [
-        item
-        for item in artwork
-        if isinstance(item, dict) and item.get("kind") not in {"poster", "thumb"}
+        item for item in artwork if isinstance(item, dict) and item.get("kind") not in {"poster", "thumb"}
     ]
     artwork = [
         {
@@ -535,15 +507,18 @@ def main() -> None:
     works_doc = json.loads(WORKS_PATH.read_text(encoding="utf-8"))
     actors: list[dict[str, Any]] = list(actors_doc.get("actors") or [])
     works: list[dict[str, Any]] = list(works_doc.get("works") or [])
-    existing_ids = {str(item.get("id")) for item in works if isinstance(item, dict)}
+    works_by_id: dict[str, dict[str, Any]] = {}
+    for work_row in works:
+        works_by_id.setdefault(str(work_row.get("id")), work_row)
     for seed in CURATED_PLATFORM_SEEDS:
         seed_id = seed.id
-        if seed_id not in existing_ids:
-            works.append(seed.model_dump())
-            existing_ids.add(seed_id)
+        if seed_id not in works_by_id:
+            works_by_id[seed_id] = seed.model_dump()
+            works.append(works_by_id[seed_id])
             print(f"curated seed added {seed_id}", flush=True)
+    index = _build_actor_index(actors)
     for actor_name, groups in catalog_rules().platform_actors:
-        if _exact_actor_match(_build_actor_index(actors), actor_name) is None:
+        if _exact_actor_match(index, actor_name) is None:
             actors.append(
                 {
                     "name": actor_name,
@@ -557,12 +532,10 @@ def main() -> None:
                     "x_handle": None,
                 }
             )
-    index = _build_actor_index(actors)
+            index[collapse_key(actor_name)] = actors[-1]
 
     before_actors_with_img = sum(
-        1
-        for actor in actors
-        if "China" in (actor.get("categories") or []) and actor.get("image_file")
+        1 for actor in actors if "China" in (actor.get("categories") or []) and actor.get("image_file")
     )
     before_china_works = sum(
         1 for work in works if work.get("category") == "China" or work.get("family") == "chinese"
@@ -591,16 +564,20 @@ def main() -> None:
         # --- Pass 1: site scenes → works + posters + performer portraits ---
         for site, studio, group in _CHINESE_SITES:
             print(f"fetch site={site}", flush=True)
-            scenes = fetch_site_scenes(client, site, pages=16 if site == "modelmediaasia" else (6 if site.startswith("swag") or site.startswith("teamskeet") else 4))
+            scenes = fetch_site_scenes(
+                client,
+                site,
+                pages=16
+                if site == "modelmediaasia"
+                else (6 if site.startswith("swag") or site.startswith("teamskeet") else 4),
+            )
             print(f"  scenes={len(scenes)}", flush=True)
             for scene in scenes:
                 stats["scenes_seen"] += 1
                 title = str(scene.get("title") or "").strip()
                 if not title:
                     continue
-                external = (
-                    str(scene.get("id") or scene.get("_id") or scene.get("slug") or "").strip()
-                )
+                external = str(scene.get("id") or scene.get("_id") or scene.get("slug") or "").strip()
                 if not external:
                     continue
                 code = None
@@ -641,15 +618,15 @@ def main() -> None:
                     actor = upsert_chinese_actor(
                         actors,
                         index,
-                        preferred_name=display if any("\u4e00" <= ch <= "\u9fff" for ch in display) else (
-                            existing["name"] if existing else display
-                        ),
+                        preferred_name=display
+                        if any("\u4e00" <= ch <= "\u9fff" for ch in display)
+                        else (existing["name"] if existing else display),
                         aliases=aliases,
                         groups=[group, "madou"] if group == "madou" else [group, "blogger"],
                         image_file=image_file,
-                        notes=notes if image_file else (
-                            str((existing or {}).get("notes") or "Awaiting portrait; may use work cover.")
-                        ),
+                        notes=notes
+                        if image_file
+                        else (str((existing or {}).get("notes") or "Awaiting portrait; may use work cover.")),
                     )
                     if len(actors) > before_count:
                         stats["actors_added"] += 1
@@ -664,9 +641,10 @@ def main() -> None:
                 if isinstance(date_value, str) and len(date_value) >= 4 and date_value[:4].isdigit():
                     year = int(date_value[:4])
 
-                existed_ids = {item["id"] for item in works}
+                is_new = work_id not in works_by_id
                 ensure_work_entry(
                     works,
+                    by_id=works_by_id,
                     work_id=work_id,
                     title=title,
                     original_title=title,
@@ -675,10 +653,9 @@ def main() -> None:
                     actors=local_actor_names,
                     tags=["theporndb", site, "chinese", group],
                     year=year,
-                    plot=str(scene.get("description") or scene.get("details") or "")[:500]
-                    or None,
+                    plot=str(scene.get("description") or scene.get("details") or "")[:500] or None,
                 )
-                if work_id not in existed_ids:
+                if is_new:
                     stats["works_added"] += 1
 
                 poster_url = _scene_poster_url(scene)
@@ -692,26 +669,20 @@ def main() -> None:
                 # and let later seed_non_jav_works adopt it.
                 work_uuid = identity_map.get(work_id)
                 poster_key = work_uuid or work_id
-                poster_path = write_work_poster(
-                    poster_key, content, source=f"theporndb:{site}:{external}"
-                )
+                poster_path = write_work_poster(poster_key, content, source=f"theporndb:{site}:{external}")
                 stats["posters_downloaded"] += 1
                 if work_uuid:
                     db_upsert_work_artwork(connection, work_uuid, poster_path, work_id)
 
                 # Attach poster as avatar for performers still missing a portrait.
                 for actor_name in local_actor_names:
-                    actor = _exact_actor_match(index, actor_name)
-                    if actor is None or actor.get("image_file"):
+                    poster_actor = _exact_actor_match(index, actor_name)
+                    if poster_actor is None or poster_actor.get("image_file"):
                         continue
-                    if _looks_studio_name(str(actor["name"])) and group == "madou":
-                        # Brand rows can still use a classic cover.
-                        pass
-                    filename = save_actor_image(str(actor["name"]), content)
-                    actor["image_file"] = filename
-                    actor["notes"] = (
-                        "Work cover/screenshot from ThePornDB Chinese scene "
-                        "(no dedicated portrait found)."
+                    filename = save_actor_image(str(poster_actor["name"]), content)
+                    poster_actor["image_file"] = filename
+                    poster_actor["notes"] = (
+                        "Work cover/screenshot from ThePornDB Chinese scene (no dedicated portrait found)."
                     )
                     stats["avatars_from_posters"] += 1
 
@@ -722,22 +693,15 @@ def main() -> None:
                 continue
             if actor.get("image_file"):
                 current = IMAGE_DIR / str(actor["image_file"])
-                if _is_real_image_file(current) and notes_indicate_real_photo(
-                    str(actor.get("notes") or "")
-                ):
-                    continue
                 if _is_real_image_file(current):
                     continue
             if _looks_studio_name(str(actor["name"])):
                 continue
-            queries = romanization_variants(
-                str(actor["name"]), list(actor.get("aliases") or [])
-            )
+            queries = romanization_variants(str(actor["name"]), list(actor.get("aliases") or []))
             if not queries:
                 continue
             wanted = {
-                collapse_key(item)
-                for item in (str(actor["name"]), *(actor.get("aliases") or []), *queries)
+                collapse_key(item) for item in (str(actor["name"]), *(actor.get("aliases") or []), *queries)
             }
             found_url = None
             for query in queries[:6]:
@@ -766,9 +730,7 @@ def main() -> None:
         # --- Pass 3: replace placeholder posters on curated China seed works ---
         print("pass3: replace curated China placeholder posters", flush=True)
         china_seed_works = [
-            work
-            for work in works
-            if work.get("category") == "China" or work.get("family") == "chinese"
+            work for work in works if work.get("category") == "China" or work.get("family") == "chinese"
         ]
         for work in china_seed_works:
             seed_id = str(work["id"])
@@ -784,23 +746,23 @@ def main() -> None:
                 continue
             # Search TPDB by primary actor romanization / title keywords.
             actor_names = list(work.get("actors") or [])
-            queries: list[str] = []
+            queries = []
+            actor_keys = {collapse_key(str(n)) for n in actor_names}
             for actor_name in actor_names:
-                actor = _exact_actor_match(index, str(actor_name))
-                if actor is None:
+                poster_actor = _exact_actor_match(index, str(actor_name))
+                if poster_actor is None:
                     queries.extend(romanization_variants(str(actor_name), []))
                 else:
-                    queries.extend(
-                        romanization_variants(
-                            str(actor["name"]), list(actor.get("aliases") or [])
-                        )
-                    )
+                    aliases = list(poster_actor.get("aliases") or [])
+                    actor_keys.update(collapse_key(str(alias)) for alias in aliases)
+                    queries.extend(romanization_variants(str(poster_actor["name"]), aliases))
             if work.get("code"):
                 queries.insert(0, str(work["code"]))
             queries.append(str(work.get("title") or ""))
             scene_hit = None
-            for query in queries[:8]:
-                query = " ".join(str(query).split())
+            actor_keys.discard("")
+            unique_queries = dict.fromkeys(" ".join(q.split()) for q in queries)
+            for query in list(unique_queries)[:8]:
                 if len(query) < 3:
                     continue
                 try:
@@ -819,10 +781,10 @@ def main() -> None:
                 for row in rows:
                     if not isinstance(row, dict):
                         continue
-                    site = row.get("site") or {}
+                    scene_site = row.get("site") or {}
                     site_name = ""
-                    if isinstance(site, dict):
-                        site_name = str(site.get("name") or site.get("short_name") or "")
+                    if isinstance(scene_site, dict):
+                        site_name = str(scene_site.get("name") or scene_site.get("short_name") or "")
                     # Prefer Chinese-ish sites when possible.
                     if site_name and not any(
                         marker in site_name.casefold()
@@ -838,15 +800,7 @@ def main() -> None:
                     ):
                         # still allow if performer matches
                         perf_keys = {collapse_key(n) for n in _scene_performer_names(row)}
-                        actor_keys = {collapse_key(n) for n in actor_names}
-                        actor_keys |= {
-                            collapse_key(a)
-                            for n in actor_names
-                            for a in (
-                                (_exact_actor_match(index, str(n)) or {}).get("aliases") or []
-                            )
-                        }
-                        if not (perf_keys & {k for k in actor_keys if k}):
+                        if not perf_keys.intersection(actor_keys):
                             continue
                     if _scene_poster_url(row):
                         scene_hit = row
@@ -854,8 +808,6 @@ def main() -> None:
                 if scene_hit is not None:
                     break
             if scene_hit is None:
-                # Fallback: copy a real actor portrait as temporary cover only if portrait
-                # itself is a real photo (not already a cover loop). Prefer skipping.
                 continue
             url = _scene_poster_url(scene_hit)
             content = _download_image(client, url) if url else None
@@ -870,23 +822,21 @@ def main() -> None:
                 db_upsert_work_artwork(connection, work_uuid, poster_path, seed_id)
 
             for actor_name in actor_names:
-                actor = _exact_actor_match(index, str(actor_name))
-                if actor is None or actor.get("image_file"):
+                poster_actor = _exact_actor_match(index, str(actor_name))
+                if poster_actor is None or poster_actor.get("image_file"):
                     continue
-                filename = save_actor_image(str(actor["name"]), content)
-                actor["image_file"] = filename
-                actor["notes"] = (
-                    "Work cover/screenshot from ThePornDB (no dedicated portrait found)."
-                )
+                filename = save_actor_image(str(poster_actor["name"]), content)
+                poster_actor["image_file"] = filename
+                poster_actor["notes"] = "Work cover/screenshot from ThePornDB (no dedicated portrait found)."
                 stats["avatars_from_posters"] += 1
 
         # --- Pass 4: configured blogger scene searches ---
         for blogger, query in catalog_rules().blogger_searches:
-            actor = _exact_actor_match(index, blogger)
-            if actor is None:
+            poster_actor = _exact_actor_match(index, blogger)
+            if poster_actor is None:
                 continue
-            if actor.get("image_file") and _is_real_image_file(
-                IMAGE_DIR / str(actor["image_file"])
+            if poster_actor.get("image_file") and _is_real_image_file(
+                IMAGE_DIR / str(poster_actor["image_file"])
             ):
                 continue
             try:
@@ -906,11 +856,9 @@ def main() -> None:
                 content = _download_image(client, url) if url else None
                 if content is None:
                     continue
-                filename = save_actor_image(str(actor["name"]), content)
-                actor["image_file"] = filename
-                actor["notes"] = (
-                    "Work cover/screenshot from ThePornDB configured blogger scene."
-                )
+                filename = save_actor_image(str(poster_actor["name"]), content)
+                poster_actor["image_file"] = filename
+                poster_actor["notes"] = "Work cover/screenshot from ThePornDB configured blogger scene."
                 stats["avatars_from_posters"] += 1
                 break
 
@@ -932,19 +880,13 @@ def main() -> None:
     actors_doc["source"] = "avtor.txt+real-portraits+tpdb-chinese-refresh"
     works_doc["works"] = works
     works_doc["source"] = "curated-non-jav-seed+tpdb-chinese-refresh"
-    ACTORS_PATH.write_text(
-        json.dumps(actors_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    WORKS_PATH.write_text(
-        json.dumps(works_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    ACTORS_PATH.write_text(json.dumps(actors_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    WORKS_PATH.write_text(json.dumps(works_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     connection.commit()
     connection.close()
 
     after_actors_with_img = sum(
-        1
-        for actor in actors
-        if "China" in (actor.get("categories") or []) and actor.get("image_file")
+        1 for actor in actors if "China" in (actor.get("categories") or []) and actor.get("image_file")
     )
     after_china_works = sum(
         1 for work in works if work.get("category") == "China" or work.get("family") == "chinese"

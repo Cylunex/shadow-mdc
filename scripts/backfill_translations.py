@@ -13,15 +13,17 @@ import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+from sqlalchemy import select
+from sqlalchemy.orm import load_only
 
-from shadow_mdc.config import Settings  # noqa: E402
-from shadow_mdc.http_clients import ExternalAsyncClient  # noqa: E402
-from shadow_mdc.db.models import Work  # noqa: E402
-from shadow_mdc.db.repository import Database  # noqa: E402
-from shadow_mdc.services.post_ingest import (  # noqa: E402
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from shadow_mdc.config import Settings
+from shadow_mdc.db.models import Work
+from shadow_mdc.db.repository import Database
+from shadow_mdc.http_clients import ExternalAsyncClient
+from shadow_mdc.services.post_ingest import (
     build_work_translator,
     translate_pending_works,
     work_needs_translation,
@@ -29,7 +31,6 @@ from shadow_mdc.services.post_ingest import (  # noqa: E402
 
 
 async def _run(args: argparse.Namespace) -> int:
-    from sqlalchemy import select
 
     settings = Settings()
     updates = {}
@@ -41,16 +42,21 @@ async def _run(args: argparse.Namespace) -> int:
         settings = settings.model_copy(update=updates)
     database = Database(settings.database_url)
     checkpoint = args.checkpoint or settings.data_dir / "jobs" / "translation-backfill.json"
-    if args.reset:
-        checkpoint.unlink(missing_ok=True)
     if args.dry_run:
+        statement = (
+            select(Work)
+            .options(load_only(Work.title, Work.plot, Work.field_sources, Work.field_locks, Work.family))
+            .execution_options(yield_per=500)
+        )
         with database.session() as session:
-            pending = sum(1 for w in session.scalars(select(Work)) if work_needs_translation(w))
+            pending = sum(1 for work in session.scalars(statement) if work_needs_translation(work))
         print(json.dumps({"pending": pending, "dry_run": True}))
         return 0
     if not settings.translation_enabled:
         print(json.dumps({"error": "translation disabled"}))
         return 1
+    if args.reset:
+        checkpoint.unlink(missing_ok=True)
     async with ExternalAsyncClient(
         timeout=settings.request_timeout_seconds, follow_redirects=True, proxy=settings.proxy_url
     ) as client:

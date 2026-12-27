@@ -224,10 +224,13 @@ def enrich_existing_jav_from_dump(
         if codes:
             statement = statement.where(func.upper(Work.primary_code).in_(codes))
         if year is not None:
-            statement = statement.order_by(case(
-                (func.strftime("%Y", Work.release_date) == str(year), 0),
-                (Work.release_date.is_(None), 1), else_=2,
-            ))
+            statement = statement.order_by(
+                case(
+                    (func.strftime("%Y", Work.release_date) == str(year), 0),
+                    (Work.release_date.is_(None), 1),
+                    else_=2,
+                )
+            )
         statement = statement.order_by(Work.created_at.desc(), Work.id)
         # Freeze the original selection across commits; reload each target before writing.
         targets: list[tuple[str, str]] = []
@@ -252,8 +255,11 @@ def enrich_existing_jav_from_dump(
                 continue
             outcome.matched += 1
             current = session.get(Work, work_id, populate_existing=True)
-            if (current is None or current.primary_code != raw_code
-                    or current.family != ContentFamily.JAV.value):
+            if (
+                current is None
+                or current.primary_code != raw_code
+                or current.family != ContentFamily.JAV.value
+            ):
                 outcome.skipped += 1
                 continue
             outcome.apply_match(repo, current, record, dry_run=dry_run)
@@ -261,8 +267,12 @@ def enrich_existing_jav_from_dump(
                 session.commit()
     logger.info(
         "r18 dump enrich success candidates=%s matched=%s planned=%s updated=%s skipped=%s conflicts=%s",
-        outcome.candidates, outcome.matched, outcome.planned, outcome.updated,
-        outcome.skipped, outcome.conflicts,
+        outcome.candidates,
+        outcome.matched,
+        outcome.planned,
+        outcome.updated,
+        outcome.skipped,
+        outcome.conflicts,
     )
     return outcome
 

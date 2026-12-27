@@ -228,7 +228,8 @@ async def test_actor_image_cache_releases_locks_and_dedups_concurrent_failures(
 
 
 def test_capture_sample_frames_uses_jpg_temp_extension(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import shutil
 
@@ -239,7 +240,10 @@ def test_capture_sample_frames_uses_jpg_temp_extension(
     seen_outputs: list[Path] = []
 
     def fake_run(
-        executable: str, source_path: Path, temporary: Path, timestamp: float,
+        executable: str,
+        source_path: Path,
+        temporary: Path,
+        timestamp: float,
     ) -> None:
         seen_outputs.append(temporary)
         temporary.write_bytes(b"\xff\xd8\xff\xd9")

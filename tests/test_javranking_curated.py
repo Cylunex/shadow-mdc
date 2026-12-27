@@ -139,13 +139,9 @@ async def test_base_url_fallback_and_curated_cache(tmp_path: Path) -> None:
             raise httpx.ConnectError("dns failed", request=request)
         hits["top"] += 1
         if path.endswith("search-index-manifest.json"):
-            return httpx.Response(
-                200, text=manifest_payload, headers={"content-type": "application/json"}
-            )
+            return httpx.Response(200, text=manifest_payload, headers={"content-type": "application/json"})
         if path.endswith("search-index.json"):
-            return httpx.Response(
-                200, text=index_payload, headers={"content-type": "application/json"}
-            )
+            return httpx.Response(200, text=index_payload, headers={"content-type": "application/json"})
         if path.endswith("most-awarded-videos.md"):
             return httpx.Response(200, text=md, headers={"content-type": "text/markdown"})
         return httpx.Response(404, text="missing")

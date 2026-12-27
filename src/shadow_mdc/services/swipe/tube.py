@@ -145,8 +145,11 @@ class Tube:
 
     async def detail(self, client: httpx.AsyncClient, site: str, key: str, prefix: str) -> Detail:
         account, owner, item = self.cards[key]
-        if (account != playback_account.get() or owner != site
-                or not any(entry.id == site for entry in await self.sites(client))):
+        if (
+            account != playback_account.get()
+            or owner != site
+            or not any(entry.id == site for entry in await self.sites(client))
+        ):
             raise LookupError
         card = item.card(site, key, prefix)
         return Detail(**card.model_dump(), episodes=[Episode(id="main", title="正片")])

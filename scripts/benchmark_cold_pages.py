@@ -80,10 +80,14 @@ def benchmark(work_count: int, repeats: int) -> None:
                     data_dir=root,
                 )
             queries = 0
-            runtime.non_jav_actor_store.save(NonJavActorCatalog(actors=tuple(
-                NonJavActorProfile(name=f"Actor {i}", match_names=(f"Actor {i}",))
-                for i in range(actor_count)
-            )))
+            runtime.non_jav_actor_store.save(
+                NonJavActorCatalog(
+                    actors=tuple(
+                        NonJavActorProfile(name=f"Actor {i}", match_names=(f"Actor {i}",))
+                        for i in range(actor_count)
+                    )
+                )
+            )
 
             def counted(*args: object) -> None:
                 nonlocal queries

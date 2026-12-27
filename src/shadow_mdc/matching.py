@@ -54,17 +54,23 @@ def _duration_similarity(expected: float, actual: int) -> float:
 def score_candidate(hints: IdentityHints, record: ProviderRecord) -> ScoredCandidate:
     evidence: list[MatchEvidence] = []
 
-    if (hints.code and record.code and not is_format_equivalent(hints.code, record.code)
-            and not is_format_equivalent(hints.possible_volume_code, record.code)):
+    if (
+        hints.code
+        and record.code
+        and not is_format_equivalent(hints.code, record.code)
+        and not is_format_equivalent(hints.possible_volume_code, record.code)
+    ):
         return ScoredCandidate(
             record=record,
             score=0,
             decision=MatchDecision.REJECT,
-            evidence=(MatchEvidence(
-                kind="code_conflict",
-                contribution=0,
-                detail=f"expected={hints.code}; received={record.code}",
-            ),),
+            evidence=(
+                MatchEvidence(
+                    kind="code_conflict",
+                    contribution=0,
+                    detail=f"expected={hints.code}; received={record.code}",
+                ),
+            ),
         )
 
     for algorithm, value in hints.fingerprints.items():
@@ -89,9 +95,14 @@ def score_candidate(hints: IdentityHints, record: ProviderRecord) -> ScoredCandi
         )
     if known_external:
         return ScoredCandidate(
-            record=record, score=0, decision=MatchDecision.REJECT,
-            evidence=(MatchEvidence(kind="external_id_conflict", contribution=0,
-                                    detail="different ID for requested provider"),),
+            record=record,
+            score=0,
+            decision=MatchDecision.REJECT,
+            evidence=(
+                MatchEvidence(
+                    kind="external_id_conflict", contribution=0, detail="different ID for requested provider"
+                ),
+            ),
         )
 
     if (
@@ -106,17 +117,27 @@ def score_candidate(hints: IdentityHints, record: ProviderRecord) -> ScoredCandi
 
     if hints.ambiguous_move:
         return ScoredCandidate(
-            record=record, score=0.6, decision=MatchDecision.REVIEW,
-            evidence=(MatchEvidence(kind="ambiguous_move", contribution=0.6,
-                                    detail="cannot establish a unique previous asset"),),
+            record=record,
+            score=0.6,
+            decision=MatchDecision.REVIEW,
+            evidence=(
+                MatchEvidence(
+                    kind="ambiguous_move", contribution=0.6, detail="cannot establish a unique previous asset"
+                ),
+            ),
         )
     if hints.possible_volume_code:
         return ScoredCandidate(
-            record=record, score=0.6, decision=MatchDecision.REVIEW,
-            evidence=(MatchEvidence(
-                kind="ambiguous_edition", contribution=0.6,
-                detail=f"edition={hints.code}; possible volume of {hints.possible_volume_code}",
-            ),),
+            record=record,
+            score=0.6,
+            decision=MatchDecision.REVIEW,
+            evidence=(
+                MatchEvidence(
+                    kind="ambiguous_edition",
+                    contribution=0.6,
+                    detail=f"edition={hints.code}; possible volume of {hints.possible_volume_code}",
+                ),
+            ),
         )
 
     score = 0.0
@@ -214,7 +235,9 @@ def _conflicting_codes(a: ProviderRecord, b: ProviderRecord) -> bool:
     if different_studios and re.fullmatch(r"\d{6}-\d{2,4}", normalize_code(a.code)):
         return True
     return bool(
-        different_studios and a.runtime_seconds and b.runtime_seconds
+        different_studios
+        and a.runtime_seconds
+        and b.runtime_seconds
         and abs(a.runtime_seconds - b.runtime_seconds)
         > max(300, 0.25 * max(a.runtime_seconds, b.runtime_seconds))
         and _title_similarity(a.title, b.title) < 0.5
@@ -228,17 +251,26 @@ def rank_candidates(hints: IdentityHints, records: Iterable[ProviderRecord]) -> 
         # Hold the entire group, including an otherwise plausible third source.
         # A single explicit identity can select one, without merging its rivals.
         explicit = [
-            item for item in accepted
+            item
+            for item in accepted
             if any(e.kind in {"external_id", "fingerprint", "source_url"} for e in item.evidence)
         ]
-        conflict = MatchEvidence(kind="identity_conflict", contribution=0,
-                                 detail="incompatible sources for the same catalogue number")
+        conflict = MatchEvidence(
+            kind="identity_conflict",
+            contribution=0,
+            detail="incompatible sources for the same catalogue number",
+        )
         scored = [
-            item.model_copy(update={
-                "decision": MatchDecision.REVIEW, "score": min(item.score, 0.8),
-                "evidence": (*item.evidence, conflict),
-            }) if item.decision is MatchDecision.ACCEPT and not (len(explicit) == 1 and item is explicit[0])
-            else item for item in scored
+            item.model_copy(
+                update={
+                    "decision": MatchDecision.REVIEW,
+                    "score": min(item.score, 0.8),
+                    "evidence": (*item.evidence, conflict),
+                }
+            )
+            if item.decision is MatchDecision.ACCEPT and not (len(explicit) == 1 and item is explicit[0])
+            else item
+            for item in scored
         ]
     return sorted(
         scored,

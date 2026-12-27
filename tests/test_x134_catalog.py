@@ -48,12 +48,8 @@ def test_parse_video_detail_og_without_stream_url() -> None:
 
 
 def test_merge_and_codes_prefer_details() -> None:
-    popular = parse_list_html(
-        (FIXTURES / "popular.html").read_text(encoding="utf-8"), list_name="popular"
-    )
-    featured = parse_list_html(
-        (FIXTURES / "featured.html").read_text(encoding="utf-8"), list_name="featured"
-    )
+    popular = parse_list_html((FIXTURES / "popular.html").read_text(encoding="utf-8"), list_name="popular")
+    featured = parse_list_html((FIXTURES / "featured.html").read_text(encoding="utf-8"), list_name="featured")
     merged = merge_refs(popular, featured)
     assert merged
     detail = parse_video_detail_html(

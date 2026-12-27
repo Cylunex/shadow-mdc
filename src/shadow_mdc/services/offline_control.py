@@ -121,9 +121,7 @@ class OfflineRecoveryController:
             )
             if candidate is None:
                 raise OfflineControlError("没有可切换的磁力", status_code=409)
-            state = begin_switch(
-                state, reason=SWITCH_REASON_MANUAL, next_magnet=candidate, manual=True
-            )
+            state = begin_switch(state, reason=SWITCH_REASON_MANUAL, next_magnet=candidate, manual=True)
             repo.update_pan_offline_task(task, recovery_json=state.to_dict())
             task_id = task.id
         return await self.advance(task_id)

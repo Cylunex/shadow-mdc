@@ -9,7 +9,10 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", memoryStorage());
   vi.stubGlobal("crypto", { getRandomValues });
 });
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 it("creates and persists a UUID on LAN HTTP without randomUUID", async () => {
   const { catalogOwner } = await import("./CatalogManagement");
@@ -28,13 +31,18 @@ it("preserves the existing preference namespace without generating another ID", 
   expect(catalogOwner()).toBe("existing-owner");
 });
 
-it.each(["getItem", "setItem"] as const)("keeps a stable HTTP owner when storage %s fails", async method => {
-  vi.spyOn(localStorage, method).mockImplementation(() => { throw new Error("Storage blocked"); });
-  const { catalogOwner } = await import("./CatalogManagement");
-  const owner = catalogOwner();
-  expect(owner).toMatch(uuidPattern);
-  expect(catalogOwner()).toBe(owner);
-});
+it.each(["getItem", "setItem"] as const)(
+  "keeps a stable HTTP owner when storage %s fails",
+  async (method) => {
+    vi.spyOn(localStorage, method).mockImplementation(() => {
+      throw new Error("Storage blocked");
+    });
+    const { catalogOwner } = await import("./CatalogManagement");
+    const owner = catalogOwner();
+    expect(owner).toMatch(uuidPattern);
+    expect(catalogOwner()).toBe(owner);
+  },
+);
 
 it("uses the native UUID API when available", async () => {
   const randomUUID = vi.fn(() => "native-owner");

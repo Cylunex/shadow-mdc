@@ -37,9 +37,15 @@ def test_duplicate_cast_names_preserve_first_position_and_source_credits(databas
     credits = ("Alice", "\uff21lice", "alice", "Bob")
     with database.session() as session:
         repo = Repository(session)
-        work = repo.upsert_provider_record(ProviderRecord(
-            provider="fixture", external_id="one", title="One", actors=credits,
-        ), overwrite=True)
+        work = repo.upsert_provider_record(
+            ProviderRecord(
+                provider="fixture",
+                external_id="one",
+                title="One",
+                actors=credits,
+            ),
+            overwrite=True,
+        )
         assert work.actors == list(credits)
         positions = select(Actor.name, WorkActor.position).join(WorkActor).order_by(WorkActor.position)
         assert session.execute(positions).tuples().all() == [("Alice", 0), ("Bob", 3)]
@@ -51,8 +57,12 @@ def test_duplicate_cast_names_preserve_first_position_and_source_credits(databas
 def test_provider_writes_batch_cast_and_identities(database: Database, statements: list[str]) -> None:
     credits = tuple(f"Person {i}" for i in range(100))
     record = ProviderRecord(
-        provider="fixture", external_id="one", title="One", code="CAT-123",
-        source_url="https://example.com/one", actors=credits,
+        provider="fixture",
+        external_id="one",
+        title="One",
+        code="CAT-123",
+        source_url="https://example.com/one",
+        actors=credits,
         fingerprints={f"kind-{i}": f"hash-{i}" for i in range(20)},
     )
     with database.session() as session:
@@ -80,14 +90,26 @@ def test_identity_conflicts_keep_original_owner_and_raw_values(database: Databas
     url = "https://example.com/shared"
     with database.session() as session:
         repo = Repository(session)
-        first = repo.upsert_provider_record(ProviderRecord(
-            provider="fixture", external_id="one", title="One", source_url=url,
-            fingerprints={"a": "HASH-1"},
-        ), overwrite=True)
-        second = repo.upsert_provider_record(ProviderRecord(
-            provider="fixture", external_id="two", title="Two", source_url=url,
-            fingerprints={"a": "hash1", "b": "hash1"},
-        ), overwrite=True)
+        first = repo.upsert_provider_record(
+            ProviderRecord(
+                provider="fixture",
+                external_id="one",
+                title="One",
+                source_url=url,
+                fingerprints={"a": "HASH-1"},
+            ),
+            overwrite=True,
+        )
+        second = repo.upsert_provider_record(
+            ProviderRecord(
+                provider="fixture",
+                external_id="two",
+                title="Two",
+                source_url=url,
+                fingerprints={"a": "hash1", "b": "hash1"},
+            ),
+            overwrite=True,
+        )
         assert first.id != second.id
         assert {(x.provider, x.kind, x.value) for x in repo.identities_for_work(first.id)} == {
             ("fixture", IdentityKind.PROVIDER_ID, "one"),
@@ -102,7 +124,9 @@ def test_identity_conflicts_keep_original_owner_and_raw_values(database: Databas
 
 def test_large_batches_stay_within_sqlite_bind_limit(database: Database, statements: list[str]) -> None:
     record = ProviderRecord(
-        provider="fixture", external_id="large", title="Large cast",
+        provider="fixture",
+        external_id="large",
+        title="Large cast",
         actors=tuple(f"Actor {i}" for i in range(1001)),
         fingerprints={f"kind-{i}": f"hash-{i}" for i in range(600)},
     )
@@ -118,8 +142,7 @@ def test_startup_sync_batches_new_actors_across_works(database: Database, statem
     with database.session() as session:
         session.execute(text("PRAGMA foreign_keys=ON"))
         session.add_all(
-            Work(id=str(i), title="Fixture", actors=["Shared", "SHARED", f"Guest {i}"])
-            for i in range(100)
+            Work(id=str(i), title="Fixture", actors=["Shared", "SHARED", f"Guest {i}"]) for i in range(100)
         )
         session.flush()
         repo = Repository(session)

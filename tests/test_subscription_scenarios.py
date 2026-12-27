@@ -25,10 +25,15 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
         with app.state.runtime.database.session() as session:
             for key, name in (("target", "Current"), ("unrelated", "Former")):
                 session.add(Actor(id=key, name=name, normalized_name=name.lower()))
-                session.add(Work(
-                    id=key, title=key, actors=[name], primary_code=f"ABC-{len(name):03d}",
-                    release_date=date(2026, 9, 12) if key == "target" else date(2026, 9, 20),
-                ))
+                session.add(
+                    Work(
+                        id=key,
+                        title=key,
+                        actors=[name],
+                        primary_code=f"ABC-{len(name):03d}",
+                        release_date=date(2026, 9, 12) if key == "target" else date(2026, 9, 20),
+                    )
+                )
                 session.flush()
                 session.add(WorkActor(work_id=key, actor_id=key))
         yield test_client
@@ -50,7 +55,8 @@ def test_want_is_idempotent_and_consistent_across_views(client: TestClient) -> N
 
 
 def test_subscription_scan_prefers_actor_id_and_only_reads_matching_credits(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path = "/api/library-prefs/subscriptions"
     queries: list[str] = []
@@ -64,9 +70,14 @@ def test_subscription_scan_prefers_actor_id_and_only_reads_matching_credits(
     try:
         assert client.post(path + "/scan").json()["queued"] == 0
         assert not queries
-        response = client.put(path, json={
-            "actor_key": "target", "actor_name": "Former", "start_date": "2026-09-30",
-        })
+        response = client.put(
+            path,
+            json={
+                "actor_key": "target",
+                "actor_name": "Former",
+                "start_date": "2026-09-30",
+            },
+        )
         assert response.status_code == 200
         queries.clear()
         assert client.post(path + "/scan").json()["queued"] == 1
@@ -81,18 +92,27 @@ def test_subscription_scan_prefers_actor_id_and_only_reads_matching_credits(
 
 
 async def test_watcher_cannot_resurrect_removed_subscription_during_cursor_init(
-    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runtime = app.state.runtime
     store = runtime.library_prefs_store
-    store.upsert_subscription(ActorSubscription(
-        actor_key="target", actor_name="Current", start_date=date(2026, 9, 30),
-    ))
+    store.upsert_subscription(
+        ActorSubscription(
+            actor_key="target",
+            actor_name="Current",
+            start_date=date(2026, 9, 30),
+        )
+    )
     pan = Mock()
     pan.config_store.load.return_value.subscription_auto_offline = True
     pan.status.return_value = {"connected": False}
     service = SubscriptionWatchService(
-        database=runtime.database, pan=pan, discover=Mock(), library_prefs_store=store,
+        database=runtime.database,
+        pan=pan,
+        discover=Mock(),
+        library_prefs_store=store,
         state_store=SubscriptionWatchStateStore(tmp_path / "watch.json"),
     )
     touched: list[str] = []
@@ -119,9 +139,14 @@ def test_legacy_subscription_falls_back_to_normalized_name_and_keeps_cast_limit(
     client: TestClient,
 ) -> None:
     store = app.state.runtime.library_prefs_store
-    store.upsert_subscription(ActorSubscription(
-        actor_key="legacy", actor_name="CURRENT", start_date=date(2026, 9, 1), max_cast=1,
-    ))
+    store.upsert_subscription(
+        ActorSubscription(
+            actor_key="legacy",
+            actor_name="CURRENT",
+            start_date=date(2026, 9, 1),
+            max_cast=1,
+        )
+    )
     with app.state.runtime.database.session() as session:
         session.add(Work(id="group", title="Several", actors=["Current", "Second"]))
         session.flush()
@@ -132,9 +157,13 @@ def test_legacy_subscription_falls_back_to_normalized_name_and_keeps_cast_limit(
 
 def test_code_and_title_with_same_text_remain_distinct_after_rescan(client: TestClient) -> None:
     store = app.state.runtime.library_prefs_store
-    store.upsert_subscription(ActorSubscription(
-        actor_key="target", actor_name="Current", start_date=date(2026, 9, 1),
-    ))
+    store.upsert_subscription(
+        ActorSubscription(
+            actor_key="target",
+            actor_name="Current",
+            start_date=date(2026, 9, 1),
+        )
+    )
     with app.state.runtime.database.session() as session:
         session.add(Work(id="untagged", title="ABC-007", actors=["Current"]))
         session.flush()

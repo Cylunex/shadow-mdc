@@ -182,9 +182,7 @@ class PanOfflinePoller:
         if isinstance(payload, dict):
             bindings = payload.get("walk_sources")
             if isinstance(bindings, dict):
-                self._walk_sources = {
-                    key: value for key, value in bindings.items() if isinstance(value, str)
-                }
+                self._walk_sources = {key: value for key, value in bindings.items() if isinstance(value, str)}
             self.maintenance.last_reconcile_at = payload.get("last_reconcile_at")
             self.maintenance.last_reconcile = payload.get("last_reconcile") or {}
             self.maintenance.last_rewrite_at = payload.get("last_rewrite_at")
@@ -337,7 +335,9 @@ class PanOfflinePoller:
 
     def _pin_walk(self, task_id: str, source: SourceFingerprint) -> bool:
         """Persist ownership only. Neither backend supplies a stable directory snapshot version."""
-        identity = json.dumps([source.backend, source.account_scope or source.account_id, source.directory_id])
+        identity = json.dumps(
+            [source.backend, source.account_scope or source.account_id, source.directory_id]
+        )
         key = hashlib.sha256(identity.encode()).hexdigest()
         if task_id in self._walk_sources:
             return self._walk_sources[task_id] == key
@@ -362,12 +362,21 @@ class PanOfflinePoller:
                 message = "网盘来源已变更。请切回原账号和挂载目录后重试"
                 for key in paused:
                     row = repo.get_pan_offline_task(key)
-                    if row and row.status == "running" and row.error != message and not load_recovery(row).action:
+                    if (
+                        row
+                        and row.status == "running"
+                        and row.error != message
+                        and not load_recovery(row).action
+                    ):
                         repo.update_pan_offline_task(row, error=message)
         return allowed
 
     def _defer_directory(
-        self, task_id: str, work_id: str, source: SourceFingerprint, reason: str,
+        self,
+        task_id: str,
+        work_id: str,
+        source: SourceFingerprint,
+        reason: str,
     ) -> None:
         """Preserve existing paths and recovery decisions until a full walk succeeds."""
         if self._pan.source_fingerprint() != source:
@@ -383,7 +392,9 @@ class PanOfflinePoller:
             ):
                 return
             repo.update_pan_offline_task(
-                row, status="running", progress=min(row.progress, 99.0),
+                row,
+                status="running",
+                progress=min(row.progress, 99.0),
                 error=f"目录尚未核实。将在下次轮询重新读取 ({reason})",
             )
 
@@ -615,8 +626,12 @@ class PanOfflinePoller:
         with self._database.session() as session:
             repo = Repository(session)
             row = repo.get_pan_offline_task(completion.task_id)
-            if (row is not None and row.work_id == completion.work_id and row.status == "running"
-                    and not load_recovery(row).action):
+            if (
+                row is not None
+                and row.work_id == completion.work_id
+                and row.status == "running"
+                and not load_recovery(row).action
+            ):
                 repo.update_pan_offline_task(
                     row,
                     status="done",
@@ -713,8 +728,12 @@ class PanOfflinePoller:
                     state.stalled = False
                     state.reason = None
                     repo.update_pan_offline_task(
-                        row, status="running", progress=0.0, remote_task_id=task.id or None,
-                        error=None, recovery_json=state.to_dict(),
+                        row,
+                        status="running",
+                        progress=0.0,
+                        remote_task_id=task.id or None,
+                        error=None,
+                        recovery_json=state.to_dict(),
                     )
                     finished.append((task_id, target, url, None))
                     continue
@@ -818,10 +837,15 @@ class PanOfflinePoller:
                 info = {}
             sign = info.get("sign")
             entry = (
-                OpenListEntry(name=verified_name, path=path, is_dir=bool(info.get("is_dir")),
-                              size=info.get("size") if isinstance(info.get("size"), int) else None,
-                              sign=sign if isinstance(sign, str) else None)
-                if info.get("name") == verified_name else None
+                OpenListEntry(
+                    name=verified_name,
+                    path=path,
+                    is_dir=bool(info.get("is_dir")),
+                    size=info.get("size") if isinstance(info.get("size"), int) else None,
+                    sign=sign if isinstance(sign, str) else None,
+                )
+                if info.get("name") == verified_name
+                else None
             )
         else:
             if target not in listings:
@@ -835,8 +859,11 @@ class PanOfflinePoller:
                 self._defer_directory(task_id, work_id, source, "OpenList 目录读取失败")
                 return
             entry = await service.find_result(
-                target, work_code=work_code, display_name=magnet_display_name(url),
-                since=since, entries=entries,
+                target,
+                work_code=work_code,
+                display_name=magnet_display_name(url),
+                since=since,
+                entries=entries,
             )
         if source != self._pan.source_fingerprint():
             return
@@ -952,7 +979,9 @@ class PanOfflinePoller:
                 state.archive_result = archive
                 current = repo.get_work(row.work_id) if row.work_id and row.work_id == work_id else None
                 if (
-                    current and row.info_hash and not current.primary_code
+                    current
+                    and row.info_hash
+                    and not current.primary_code
                     and current.title == f"magnet-{row.info_hash[:12].lower()}"
                     and "title" not in (current.field_locks or [])
                     and (current.field_sources or {}).get("title") == "magnet-ingest"
@@ -1012,7 +1041,10 @@ class PanOfflinePoller:
             self.maintenance.running = "rewrite"
             try:
                 result = await asyncio.to_thread(
-                    rewrite_strm_tree, Path(cfg.strm_output_root), cfg, previous_settings=previous_settings,
+                    rewrite_strm_tree,
+                    Path(cfg.strm_output_root),
+                    cfg,
+                    previous_settings=previous_settings,
                 )
             finally:
                 self.maintenance.running = None
@@ -1047,11 +1079,18 @@ class PanOfflinePoller:
             try:
                 if old_root:
                     result = await asyncio.to_thread(
-                        migrate_strm_tree, Path(old_root), new_root, cfg, previous_settings=old_settings,
+                        migrate_strm_tree,
+                        Path(old_root),
+                        new_root,
+                        cfg,
+                        previous_settings=old_settings,
                     )
                 else:
                     rewrite = await asyncio.to_thread(
-                        rewrite_strm_tree, new_root, cfg, previous_settings=old_settings,
+                        rewrite_strm_tree,
+                        new_root,
+                        cfg,
+                        previous_settings=old_settings,
                     )
                     result = MigrateResult(new_root=new_root, rewrite=rewrite)
             finally:
@@ -1088,7 +1127,6 @@ class PanOfflinePoller:
         }
         self._save_state()
         return result
-
 
     async def rematerialize(self, previous_settings: PanSettings | None = None) -> RematerializeResult:
         """Apply current ``strm_layout_template`` to managed export folders."""
@@ -1133,12 +1171,8 @@ class PanOfflinePoller:
             moves = {str(source): str(target) for source, target in result.moved}
             with self._database.session() as session:
                 Repository(session).rebase_pan_offline_strm_paths(moves)
-            self._notifier.enqueue(
-                [map_to_emby_path(source, cfg) for source, _ in result.moved], "Deleted"
-            )
-            self._notifier.enqueue(
-                [map_to_emby_path(target, cfg) for _, target in result.moved], "Created"
-            )
+            self._notifier.enqueue([map_to_emby_path(source, cfg) for source, _ in result.moved], "Deleted")
+            self._notifier.enqueue([map_to_emby_path(target, cfg) for _, target in result.moved], "Created")
         if result.modified:
             self._notifier.enqueue([map_to_emby_path(path, cfg) for path in result.modified], "Modified")
         now = datetime.now(UTC).isoformat()
@@ -1154,7 +1188,6 @@ class PanOfflinePoller:
         }
         self._save_state()
         return result
-
 
     def queue_obsolete_codes(self, codes: list[str] | tuple[str, ...]) -> int:
         """Remember codes whose Emby export dirs should be removed if absent from DB."""
@@ -1189,7 +1222,10 @@ class PanOfflinePoller:
             self.maintenance.running = "obsolete-exports"
             try:
                 result = await asyncio.to_thread(
-                    self.obsolete_exports.drain, settings=cfg, code_exists=code_exists, notify_bound=notify,
+                    self.obsolete_exports.drain,
+                    settings=cfg,
+                    code_exists=code_exists,
+                    notify_bound=notify,
                     target=target,
                 )
             finally:
@@ -1244,12 +1280,14 @@ class PanOfflinePoller:
         async with self._maintenance_lock:
             self.maintenance.running = "reconcile"
             try:
+
                 async def check_source(file_id: str) -> bool | None:
                     status = await exists(file_id)
                     return status if self._pan.source_fingerprint() == source else None
 
                 result = await reconcile_deleted(
-                    Path(cfg.strm_output_root), check_source,
+                    Path(cfg.strm_output_root),
+                    check_source,
                     source_scope=export_source_scope(source),
                     source_is_current=lambda: self._pan.source_fingerprint() == source,
                 )
@@ -1273,7 +1311,8 @@ class PanOfflinePoller:
         }
         if result.deferred:
             logger.warning(
-                "STRM reconcile deferred cleanup of %d possibly missing export folders", result.deferred,
+                "STRM reconcile deferred cleanup of %d possibly missing export folders",
+                result.deferred,
             )
         self._save_state()
         return result

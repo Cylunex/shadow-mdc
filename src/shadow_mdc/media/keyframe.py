@@ -93,7 +93,8 @@ class Transfer:
                         or reply.getheader("Content-Encoding", "identity") != "identity"
                         or not reply.headers.get_content_type().startswith(
                             ("application/zip", "application/x-zip", "application/octet-stream", "binary/")
-                            if self.archive else ("video/", "application/octet-stream", "binary/")
+                            if self.archive
+                            else ("video/", "application/octet-stream", "binary/")
                         )
                     ):
                         raise Stop("invalid_range")

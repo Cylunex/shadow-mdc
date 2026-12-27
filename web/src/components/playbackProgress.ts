@@ -28,13 +28,23 @@ function readPositions(): Position[] {
     if (!Array.isArray(parsed)) return [];
     const now = Date.now();
     const cutoff = now - MAX_AGE;
-    const valid = parsed.filter((item): item is Position =>
-      item !== null && typeof item === "object"
-      && typeof item.key === "string" && item.key.length > 0 && !URL_PARTS.test(item.key)
-      && typeof item.seconds === "number" && Number.isFinite(item.seconds) && item.seconds >= 0
-      && typeof item.updatedAt === "number" && Number.isFinite(item.updatedAt)
-      && item.updatedAt >= cutoff && item.updatedAt <= now,
-    ).slice(-MAX_ENTRIES);
+    const valid = parsed
+      .filter(
+        (item): item is Position =>
+          item !== null &&
+          typeof item === "object" &&
+          typeof item.key === "string" &&
+          item.key.length > 0 &&
+          !URL_PARTS.test(item.key) &&
+          typeof item.seconds === "number" &&
+          Number.isFinite(item.seconds) &&
+          item.seconds >= 0 &&
+          typeof item.updatedAt === "number" &&
+          Number.isFinite(item.updatedAt) &&
+          item.updatedAt >= cutoff &&
+          item.updatedAt <= now,
+      )
+      .slice(-MAX_ENTRIES);
     const positions = new Map<string, Position>();
     for (const item of valid) {
       const key = canonicalKey(item.key);
@@ -56,8 +66,10 @@ export function workPositions(): Map<string, WorkPosition> {
     if (!item.key.startsWith("work:") || item.seconds < 5) continue;
     const id = item.key.slice(5).split(":version:")[0];
     if (!id) continue;
-    const fraction = typeof item.duration === "number" && Number.isFinite(item.duration) && item.duration > item.seconds
-      ? item.seconds / item.duration : undefined;
+    const fraction =
+      typeof item.duration === "number" && Number.isFinite(item.duration) && item.duration > item.seconds
+        ? item.seconds / item.duration
+        : undefined;
     positions.set(id, { seconds: item.seconds, fraction });
   }
   return positions;
@@ -66,7 +78,9 @@ export function workPositions(): Map<string, WorkPosition> {
 export function playbackTime(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   return [Math.floor(minutes / 60) || null, minutes % 60, Math.floor(seconds % 60)]
-    .filter(part => part !== null).map(part => String(part).padStart(2, "0")).join(":");
+    .filter((part) => part !== null)
+    .map((part) => String(part).padStart(2, "0"))
+    .join(":");
 }
 
 function storePosition(key: string, seconds: number, duration?: number): void {
@@ -81,21 +95,25 @@ function storePosition(key: string, seconds: number, duration?: number): void {
 
 /** Match only a version still available for this exact work, never a signed URL. */
 export function mostRecentVersion(
-  key: string | undefined, versions: (string | null | undefined)[], since = 0,
+  key: string | undefined,
+  versions: (string | null | undefined)[],
+  since = 0,
 ): string | undefined {
   if (!key || !versions.some(Boolean)) return;
-  const keys = new Map(versions.filter(Boolean).map(version => [key + ":version:" + version, version]));
+  const keys = new Map(versions.filter(Boolean).map((version) => [key + ":version:" + version, version]));
   let latest: Position | undefined;
   for (const item of readPositions()) {
     if (item.seconds < 5 || item.updatedAt < since || !keys.has(item.key)) continue;
     if (!latest || item.updatedAt >= latest.updatedAt) latest = item;
   }
-  return latest ? keys.get(latest.key) ?? undefined : undefined;
+  return latest ? (keys.get(latest.key) ?? undefined) : undefined;
 }
 
 /** Bind before attaching a source; dispose before clearing it to avoid saving reset events. */
 export function trackPlaybackProgress(
-  video: HTMLVideoElement, key?: string, sourcePosition: number | null = null,
+  video: HTMLVideoElement,
+  key?: string,
+  sourcePosition: number | null = null,
   onPositionUnavailable?: () => void,
 ): () => void {
   if (key && URL_PARTS.test(key)) key = undefined;
@@ -122,20 +140,34 @@ export function trackPlaybackProgress(
       try {
         video.currentTime = resumeAt;
         return;
-      } catch { /* Keep history until there is a valid playback position. */ }
+      } catch {
+        /* Keep history until there is a valid playback position. */
+      }
     }
     if (transferring) {
       unavailable = true;
       onPositionUnavailable?.();
     }
   };
-  const onMetadata = () => { ready = true; restore(); };
+  const onMetadata = () => {
+    ready = true;
+    restore();
+  };
   // Automatic seeked, pause or teardown events while previewing must leave history intact.
   const onPlaying = () => {
     if (!pending && ready && !unavailable) recordProgress = true;
   };
   const save = (force: boolean, seek = false) => {
-    if (!key || writers.get(key) !== writer || !recordProgress || !ready || pending || completed || video.seeking) return;
+    if (
+      !key ||
+      writers.get(key) !== writer ||
+      !recordProgress ||
+      !ready ||
+      pending ||
+      completed ||
+      video.seeking
+    )
+      return;
     const seconds = video.currentTime;
     const duration = video.duration;
     if (!Number.isFinite(seconds) || seconds < 0 || !Number.isFinite(duration) || duration <= 0) return;
@@ -162,7 +194,9 @@ export function trackPlaybackProgress(
     if (key && writers.get(key) === writer && ready && recordProgress) storePosition(key, 0);
     lastSaved = 0;
   };
-  const onVisibility = () => { if (document.visibilityState === "hidden") save(true); };
+  const onVisibility = () => {
+    if (document.visibilityState === "hidden") save(true);
+  };
   video.addEventListener("loadedmetadata", onMetadata);
   video.addEventListener("playing", onPlaying);
   video.addEventListener("durationchange", restore);

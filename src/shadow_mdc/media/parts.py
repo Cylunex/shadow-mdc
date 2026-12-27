@@ -2,8 +2,9 @@ import os
 import re
 import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 
 VIDEO_EXTENSIONS = frozenset(
@@ -84,7 +85,7 @@ def _subtitle_name(subtitle: Path) -> tuple[str, str]:
     match = _SUBTITLE_TAGS.search(subtitle.stem)
     if match is None:
         return subtitle.stem, ""
-    return subtitle.stem[:match.start()], match.group()
+    return subtitle.stem[: match.start()], match.group()
 
 
 def subtitle_media_stem(subtitle: Path) -> str:
@@ -99,7 +100,8 @@ def subtitle_matches_stem(subtitle: Path, stem: str) -> bool:
 def media_stem_is_ambiguous(siblings: Sequence[Path], stem: str) -> bool:
     folded = _fold_name(stem)
     matches = sum(
-        1 for peer in siblings
+        1
+        for peer in siblings
         if peer.suffix.casefold() in MEDIA_EXTENSIONS
         and _fold_name(peer.stem) == folded
         and (peer.is_symlink() or peer.is_file())
@@ -108,7 +110,9 @@ def media_stem_is_ambiguous(siblings: Sequence[Path], stem: str) -> bool:
 
 
 def subtitle_satisfies_chinese_backfill(
-    subtitle: Path, stem: str, siblings: Sequence[Path] = (),
+    subtitle: Path,
+    stem: str,
+    siblings: Sequence[Path] = (),
 ) -> bool:
     """Keep matching Chinese, bilingual and language-unspecified sidecars."""
     tail = _exact_subtitle_tail(subtitle, stem)
@@ -128,7 +132,7 @@ def _exact_subtitle_tail(subtitle: Path, stem: str) -> str | None:
     if _fold_name(subtitle.stem) == _fold_name(stem):
         return ""
     for separator in re.finditer(r"[. _-]", subtitle.stem):
-        base, tail = subtitle.stem[:separator.start()], subtitle.stem[separator.start():]
+        base, tail = subtitle.stem[: separator.start()], subtitle.stem[separator.start() :]
         if _fold_name(base) == _fold_name(stem) and _SUBTITLE_TAGS.fullmatch(tail):
             return tail
     return None
@@ -172,40 +176,66 @@ def _exact_owner(subtitle: Path, stems: dict[str, list[Path]]) -> list[Path]:
     return []
 
 
-def pair_subtitles(media: Sequence[Path], code: str | None) -> dict[Path, tuple[Path, ...]]:
-    """Read each directory once per work. Non-selected videos still reserve their names."""
+@dataclass(frozen=True)
+class SubtitleDirectory:
+    """One directory snapshot. Only filename ownership is independent of the work code."""
+
+    videos: frozenset[Path]
+    candidates: tuple[Path, ...]
+
+    @classmethod
+    def read(cls, folder: Path) -> "SubtitleDirectory":
+        videos: set[Path] = set()
+        candidates: list[Path] = []
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                path = folder / entry.name
+                ext = path.suffix.casefold()
+                if ext in MEDIA_EXTENSIONS and (entry.is_symlink() or entry.is_file()):
+                    videos.add(path)
+                elif ext in SUBTITLE_EXTENSIONS and entry.is_file(follow_symlinks=False):
+                    candidates.append(path)
+        candidates.sort(key=lambda item: (item.name.casefold(), item.name))
+        return cls(frozenset(videos), tuple(candidates))
+
+    @cached_property
+    def owners(self) -> dict[Path, list[Path]]:
+        stems: dict[str, list[Path]] = defaultdict(list)
+        for video in self.videos:
+            stems[_fold_name(video.stem)].append(video)
+        return {path: _exact_owner(path, stems) for path in self.candidates}
+
+
+def pair_subtitles(
+    media: Sequence[Path],
+    code: str | None,
+    *,
+    read_directory: Callable[[Path], SubtitleDirectory] = SubtitleDirectory.read,
+) -> dict[Path, tuple[Path, ...]]:
+    """Non-selected videos still reserve their names, even when sharing a snapshot."""
     by_folder: dict[Path, set[Path]] = defaultdict(set)
     for path in media:
         by_folder[path.parent].add(path)
     result: dict[Path, list[Path]] = {path: [] for path in media}
     for folder, selected in by_folder.items():
-        videos = set(selected)  # Also allow checking a destination before a move.
-        candidates: list[Path] = []
         try:
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    path = folder / entry.name
-                    ext = path.suffix.casefold()
-                    if ext in MEDIA_EXTENSIONS and (entry.is_symlink() or entry.is_file()):
-                        videos.add(path)
-                    elif ext in SUBTITLE_EXTENSIONS and entry.is_file(follow_symlinks=False):
-                        candidates.append(path)
+            directory = read_directory(folder)
         except OSError:
             continue
-        if not candidates:
+        if not directory.candidates:
             continue
-        stems: dict[str, list[Path]] = defaultdict(list)
+        if not selected.issubset(directory.videos):
+            # Also allow checking a destination before a move.
+            directory = SubtitleDirectory(directory.videos.union(selected), directory.candidates)
         parts: dict[int, list[Path]] = defaultdict(list)
-        for video in videos:
-            stems[_fold_name(video.stem)].append(video)
-            if code:
-                part = detect_media_part(video, code)
-                parts[part.index if part else 0].append(video)
-        for subtitle in sorted(candidates, key=lambda item: (item.name.casefold(), item.name)):
-            owners = _exact_owner(subtitle, stems)
+        for subtitle, owners in directory.owners.items():
             if not owners and code:
                 number = _code_part(subtitle_media_stem(subtitle), code)
                 if number is not None:
+                    if not parts:
+                        for video in directory.videos:
+                            part = detect_media_part(video, code)
+                            parts[part.index if part else 0].append(video)
                     owners = parts.get(number, [])
             if len(owners) == 1 and owners[0] in selected:
                 result[owners[0]].append(subtitle)
@@ -305,7 +335,6 @@ def parse_letter_volume(stem: str) -> LetterVolume | None:
     prefix = name[:-1]
     base = prefix.rstrip("-_. ")
     return LetterVolume(prefix=prefix, letter=letter, base=base)
-
 
 
 def _directory_catalogue_code(directory_name: str) -> str | None:
@@ -418,7 +447,7 @@ def volume_merge_identity_blocks(directory_code: str, existing_code: str | None,
 def _sidecar_part(stem: str) -> tuple[str, int] | None:
     match = _EXPLICIT_PART.search(stem)
     if match and match.start() and len(match["number"]) <= 4:
-        return stem[:match.start()], int(match["number"])
+        return stem[: match.start()], int(match["number"])
     return None
 
 
@@ -453,7 +482,12 @@ class SidecarDirectory:
 
     @classmethod
     def from_names(
-        cls, directory: Path, media: Sequence[str], sidecars: Sequence[str], *, linked_media: bool = False,
+        cls,
+        directory: Path,
+        media: Sequence[str],
+        sidecars: Sequence[str],
+        *,
+        linked_media: bool = False,
     ) -> "SidecarDirectory":
         filenames: dict[str, str | None] = {}
         for name in sidecars:

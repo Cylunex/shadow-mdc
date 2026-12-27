@@ -24,6 +24,7 @@ _BTIH = re.compile(r"(?i)urn:btih:([a-fA-F0-9]{40}|[a-zA-Z2-7]{32})")
 _MAGNET_HREF = re.compile(r"(?i)magnet:\?[^\s\"'<>]+")
 _SIZE_LABEL = re.compile(r"(?i)(\d+(?:\.\d+)?)\s*(GiB|GB|MiB|MB|KiB|KB|TiB|TB)\b")
 
+
 class MagnetLink(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -289,9 +290,11 @@ def magnet_sort_key(
 
     return (
         _code_match_rank(name, expected_code),
-        int(bool(re.search(r"(?i)(?<![a-z0-9])ltx(?![a-z])", name or ""))
+        int(
+            bool(re.search(r"(?i)(?<![a-z0-9])ltx(?![a-z])", name or ""))
             and not _SAMPLE_NAME.search(name or "")
-            and not (size_bytes is not None and 0 < size_bytes < _TINY_RELEASE_BYTES)),
+            and not (size_bytes is not None and 0 < size_bytes < _TINY_RELEASE_BYTES)
+        ),
         magnet_quality_score(name=name, size_bytes=size_bytes, has_subtitle=has_subtitle, hd=hd),
         size_bytes or 0,
     )

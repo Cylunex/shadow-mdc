@@ -58,17 +58,27 @@ async def test_fanza_keeps_graphql_identity_and_enriches_with_html() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         if "graphql" in str(request.url):
             import json
+
             content_id = json.loads(request.content)["variables"]["id"]
-            return httpx.Response(200, json={"data": {"ppvContent": {
-                "id": content_id, "title": "GraphQL title",
-            }}}, request=request)
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "ppvContent": {
+                            "id": content_id,
+                            "title": "GraphQL title",
+                        }
+                    }
+                },
+                request=request,
+            )
         return httpx.Response(200, text=_fixture("fanza_detail.html"), request=request)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         records = await FanzaProvider(client, "https://fixture.test").search(
             IdentityHints(term="IPX-219", mode=QueryMode.CODE, code="IPX-219"),
         )
-    record, = records
+    (record,) = records
     assert record.title == "GraphQL title"
     assert record.rating == pytest.approx(4.52) and record.rating_count == 128
     assert record.reviews and any(art.kind == "sample" for art in record.artwork)

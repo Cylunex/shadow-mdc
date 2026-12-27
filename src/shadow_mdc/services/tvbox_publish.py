@@ -88,9 +88,15 @@ class TvBoxPublishing:
         with self.database.session() as session:
             groups = [GroupView.model_validate(row) for row in session.scalars(select(TvBoxGroup))]
             if active_only:
-                visible = set(session.scalars(select(TvBoxSite.id).where(
-                    TvBoxSite.enabled, ~TvBoxSite.hidden, TvBoxSite.active_revision.is_not(None),
-                )))
+                visible = set(
+                    session.scalars(
+                        select(TvBoxSite.id).where(
+                            TvBoxSite.enabled,
+                            ~TvBoxSite.hidden,
+                            TvBoxSite.active_revision.is_not(None),
+                        )
+                    )
+                )
                 for group in groups:
                     group.site_ids = [key for key in group.site_ids if key in visible]
                     group.site_aliases = {k: v for k, v in group.site_aliases.items() if k in visible}
@@ -179,7 +185,10 @@ class TvBoxPublishing:
             ):
                 continue
             sites[row.id] = PublishedSite(
-                key=row.id, name=row.name, type=row.protocol_type, api=row.endpoint,
+                key=row.id,
+                name=row.name,
+                type=row.protocol_type,
+                api=row.endpoint,
                 searchable=int(row.id not in restricted),
             )
         groups = [

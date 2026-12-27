@@ -3,7 +3,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from shadow_mdc.media.local_playback import local_subtitles
-from shadow_mdc.media.parts import detect_media_part, find_subtitles, pair_subtitles, subtitle_destination
+from shadow_mdc.media.parts import (
+    SubtitleDirectory,
+    detect_media_part,
+    find_subtitles,
+    pair_subtitles,
+    subtitle_destination,
+)
 
 
 def test_detects_explicit_and_numbered_jav_parts_without_splitting_no_code_series(
@@ -136,6 +142,23 @@ def test_code_fallback_does_not_claim_unlabelled_sibling_version(tmp_path: Path)
     (tmp_path / "ABC-123.zh.srt").touch()
     assert find_subtitles(media, "ABC-123") == ()
     assert find_subtitles(tmp_path / "video.mp4", "ABC-123") == ()
+
+
+def test_shared_subtitle_snapshot_keeps_code_fallback_per_work(tmp_path: Path) -> None:
+    video = tmp_path / "Film.mp4"
+    track = tmp_path / "ABC-123.zh.srt"
+    video.touch()
+    track.touch()
+    snapshot = SubtitleDirectory.read(tmp_path)
+
+    def read(folder: Path) -> SubtitleDirectory:
+        assert folder == tmp_path
+        return snapshot
+
+    assert pair_subtitles([video], "ABC-123", read_directory=read)[video] == (track,)
+    assert not pair_subtitles([video], "DEF-456", read_directory=read)[video]
+    (tmp_path / "ABC-123.mp4").touch()
+    assert not find_subtitles(video, "ABC-123")
 
 
 def test_pair_subtitles_indexes_each_directory_once_and_accounts_for_other_versions(tmp_path: Path) -> None:

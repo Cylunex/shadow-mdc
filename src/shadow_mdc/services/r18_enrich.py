@@ -20,7 +20,12 @@ class R18EnrichOutcome:
     protected: dict[str, int] = field(default_factory=dict)
 
     def apply_match(
-        self, repo: Repository, work: Work, record: ProviderRecord, *, dry_run: bool,
+        self,
+        repo: Repository,
+        work: Work,
+        record: ProviderRecord,
+        *,
+        dry_run: bool,
     ) -> None:
         """Count only fields actually offered by an identity-compatible source."""
         if not repo.can_merge_provider_record(work, record):

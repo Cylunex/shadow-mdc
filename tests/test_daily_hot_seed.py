@@ -71,9 +71,7 @@ def test_select_seed_targets_skips_library_and_existing() -> None:
             projected.append(item.model_copy(update={"state": "in_library"}))
         else:
             projected.append(item)
-    selected, skipped = select_seed_targets(
-        projected, limit=2, existing_codes={"EXIST-003"}
-    )
+    selected, skipped = select_seed_targets(projected, limit=2, existing_codes={"EXIST-003"})
     assert [c.code for c in selected] == ["KEEP-001", "KEEP-004"]
     reasons = {s.code: s.reason for s in skipped}
     assert reasons["LIB-002"] == "already_in_library"
@@ -132,15 +130,9 @@ async def test_collect_buzz_mentions_degrades_gracefully(tmp_path: Path) -> None
         "sukebei.nyaa.si/?f=0&c=2_2&q=&s=seeders": (FIXTURES / "sukebei_seeders.html").read_text(
             encoding="utf-8"
         ),
-        "sukebei.nyaa.si/?f=0&c=2_2&q=&s=id": (FIXTURES / "sukebei_recent.html").read_text(
-            encoding="utf-8"
-        ),
-        "freejavbt.com/rank/censored/day": (FIXTURES / "freejavbt_day.html").read_text(
-            encoding="utf-8"
-        ),
-        "freejavbt.com/rank/censored/week": (FIXTURES / "freejavbt_day.html").read_text(
-            encoding="utf-8"
-        ),
+        "sukebei.nyaa.si/?f=0&c=2_2&q=&s=id": (FIXTURES / "sukebei_recent.html").read_text(encoding="utf-8"),
+        "freejavbt.com/rank/censored/day": (FIXTURES / "freejavbt_day.html").read_text(encoding="utf-8"),
+        "freejavbt.com/rank/censored/week": (FIXTURES / "freejavbt_day.html").read_text(encoding="utf-8"),
         "javdb.com": "<html><body></body></html>",
         "javlibrary.com": "<html><title>Just a moment...</title></html>",
     }

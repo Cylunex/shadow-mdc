@@ -9,7 +9,7 @@ from pathlib import Path
 from shadow_mdc.config import Settings
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.services.jav_vr_yearly_seed import load_jav_vr_yearly_seed, seed_jav_vr_yearly_top
-from shadow_mdc.services.post_ingest import run_script_with_post_ingest  # noqa: E402
+from shadow_mdc.services.post_ingest import run_script_with_post_ingest
 
 
 def main() -> None:
@@ -36,10 +36,7 @@ def main() -> None:
     catalog = load_jav_vr_yearly_seed(seed_path)
     work_count = len({w.code for y in catalog.years for w in y.works})
     per_year = ", ".join(f"{y.year}:{len(y.works)}" for y in catalog.years)
-    print(
-        f"loading {seed_path}: years={len(catalog.years)} ({per_year}) "
-        f"unique_works={work_count}"
-    )
+    print(f"loading {seed_path}: years={len(catalog.years)} ({per_year}) unique_works={work_count}")
 
     database = Database(settings.database_url)
     database.initialize()

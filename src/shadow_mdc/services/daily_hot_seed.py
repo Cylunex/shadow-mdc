@@ -212,9 +212,7 @@ def score_mentions(mentions: Sequence[CodeMention]) -> list[HotCandidate]:
         bucket.sources.add(mention.source)
         if mention.engagement > bucket.max_engagement:
             bucket.max_engagement = mention.engagement
-        if mention.title_hint and (
-            not bucket.title_hint or len(mention.title_hint) > len(bucket.title_hint)
-        ):
+        if mention.title_hint and (not bucket.title_hint or len(mention.title_hint) > len(bucket.title_hint)):
             bucket.title_hint = mention.title_hint
 
     candidates: list[HotCandidate] = []
@@ -352,14 +350,14 @@ def parse_x_mirror_html(html: str, *, source: str = "x_twitter") -> list[CodeMen
     mentions: list[CodeMention] = []
     for blob in blobs:
         for code in extract_codes_from_text(blob):
-            mentions.append(
-                CodeMention(code=code, source=source, weight=weight, title_hint=blob[:160])
-            )
+            mentions.append(CodeMention(code=code, source=source, weight=weight, title_hint=blob[:160]))
     return mentions
 
 
 def parse_reddit_hot_json(
-    payload: str | Mapping[str, object], *, source: str = "reddit",
+    payload: str | Mapping[str, object],
+    *,
+    source: str = "reddit",
 ) -> list[CodeMention]:
     data = json.loads(payload) if isinstance(payload, str) else payload
     if not isinstance(data, Mapping):
@@ -473,7 +471,10 @@ def parse_freejavbt_rank_html(html: str, *, source: str) -> list[CodeMention]:
 
 
 def parse_javdb_latest_html(
-    html: str, *, source: str = "javdb_latest", base_url: str = "https://javdb.com",
+    html: str,
+    *,
+    source: str = "javdb_latest",
+    base_url: str = "https://javdb.com",
 ) -> list[CodeMention]:
     weight = int(SOURCE_WEIGHTS.get(source, 1))
     root = HTMLParser(html)
@@ -518,7 +519,9 @@ def parse_javdb_latest_html(
 
 
 def parse_javlibrary_mostwanted_html(
-    html: str, *, source: str = "javlibrary_mostwanted",
+    html: str,
+    *,
+    source: str = "javlibrary_mostwanted",
 ) -> list[CodeMention]:
     if _is_antibot_html(html):
         raise RuntimeError("JavLibrary returned antibot/captcha page")
@@ -726,9 +729,7 @@ async def seed_daily_hot(
         existing_codes.add(candidate.code)
         projected.append(candidate.model_copy(update={"state": state}))
 
-    targets, skipped = select_seed_targets(
-        projected, limit=limit, existing_codes=existing_codes
-    )
+    targets, skipped = select_seed_targets(projected, limit=limit, existing_codes=existing_codes)
 
     seeded: list[SeededWorkSummary] = []
     failures: list[SeedFailure] = []

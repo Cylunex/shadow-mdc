@@ -204,9 +204,16 @@ def score_hits(hits: Sequence[_RawHit]) -> list[VrCandidate]:
         points = float(hit.weight) * list_rank_points(hit.rank_hint)
         if bucket is None:
             buckets[key] = _VrBucket(
-                key=key, provider=hit.provider, external_id=hit.external_id,
-                source_url=hit.source_url, code=hit.code, title=hit.title,
-                thumb_url=hit.thumb_url, score=points, sources={hit.source}, actresses=hit.actresses,
+                key=key,
+                provider=hit.provider,
+                external_id=hit.external_id,
+                source_url=hit.source_url,
+                code=hit.code,
+                title=hit.title,
+                thumb_url=hit.thumb_url,
+                score=points,
+                sources={hit.source},
+                actresses=hit.actresses,
             )
             continue
         bucket.score += points
@@ -299,9 +306,7 @@ def select_seed_targets(
     return selected, skipped
 
 
-def persist_run_log(
-    data_dir: Path, result: WeeklyVrSeedResult, *, filename: str | None = None
-) -> Path:
+def persist_run_log(data_dir: Path, result: WeeklyVrSeedResult, *, filename: str | None = None) -> Path:
     root = data_dir / "weekly-vr-runs"
     root.mkdir(parents=True, exist_ok=True)
     path = root / (filename or f"{result.run_date}.json")
@@ -370,11 +375,7 @@ def parse_deovr_trending_html(html: str, *, source: str = "deovr_trending") -> l
         if href.startswith("http") and "deovr.com/" not in href.casefold():
             continue
         heading = article.css_first("h2, h3, h4, .title")
-        title = (
-            heading.text(strip=True)
-            if heading is not None
-            else (link.text(strip=True) or "")
-        )
+        title = heading.text(strip=True) if heading is not None else (link.text(strip=True) or "")
         if not title:
             continue
         path = href if href.startswith("/") else f"/{href.rstrip('/').split('/')[-1]}"
@@ -508,9 +509,7 @@ async def collect_vr_hits(
                 items = await fanza.fetch_ranking(list_name, limit=40, floor="VR")
                 batch = fanza_items_to_hits(items, source=source)
                 hits.extend(batch)
-                statuses.append(
-                    SourceStatus(source=source, ok=True, items=len(batch), detail="ok")
-                )
+                statuses.append(SourceStatus(source=source, ok=True, items=len(batch), detail="ok"))
             except Exception as exc:
                 statuses.append(
                     SourceStatus(
@@ -576,9 +575,7 @@ async def seed_weekly_vr(
     else:
         fetch = fetch_text
 
-    raw_hits, source_statuses = await collect_vr_hits(
-        fanza=fanza, fetch=fetch, prefer_weekly=prefer_weekly
-    )
+    raw_hits, source_statuses = await collect_vr_hits(fanza=fanza, fetch=fetch, prefer_weekly=prefer_weekly)
     considered = score_hits(raw_hits)
 
     projected: list[VrCandidate] = []
@@ -597,9 +594,7 @@ async def seed_weekly_vr(
         existing_keys.add(candidate.key.strip().upper())
         projected.append(candidate.model_copy(update={"state": state}))
 
-    targets, skipped = select_seed_targets(
-        projected, limit=limit, existing_keys=existing_keys
-    )
+    targets, skipped = select_seed_targets(projected, limit=limit, existing_keys=existing_keys)
 
     seeded: list[SeededWorkSummary] = []
     failures: list[SeedFailure] = []
@@ -654,12 +649,8 @@ async def seed_weekly_vr(
                             source_url=candidate.source_url,
                             code=candidate.code,
                             title=work.title,
-                            family=ContentFamily.JAV
-                            if candidate.code
-                            else ContentFamily.UNKNOWN,
-                            category=MediaCategory.JAPAN
-                            if candidate.code
-                            else MediaCategory.OTHER,
+                            family=ContentFamily.JAV if candidate.code else ContentFamily.UNKNOWN,
+                            category=MediaCategory.JAPAN if candidate.code else MediaCategory.OTHER,
                             artwork=(Artwork.model_validate({"url": candidate.thumb_url, "kind": "poster"}),),
                             tags=tuple(updated_tags),
                         )

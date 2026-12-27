@@ -15,7 +15,15 @@ from sqlalchemy import text
 
 from .catalog_management import playlist_owner
 from .services.scene_images import IMAGE_BYTES, fingerprint_query
-from .services.scene_index import MAX_BATCH, MAX_WORKS, IndexState, IndexUpdate, SceneHit, SceneIndex, ScenePage
+from .services.scene_index import (
+    MAX_BATCH,
+    MAX_WORKS,
+    IndexState,
+    IndexUpdate,
+    SceneHit,
+    SceneIndex,
+    ScenePage,
+)
 from .services.scene_sources import LocalSources
 
 if TYPE_CHECKING:
@@ -25,7 +33,8 @@ if TYPE_CHECKING:
 class WorkSelection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     work_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
-        min_length=1, max_length=MAX_WORKS,
+        min_length=1,
+        max_length=MAX_WORKS,
     )
 
 
@@ -45,7 +54,8 @@ class ScenePoint(BaseModel):
 
 
 def build_scene_router(
-    runtime: Callable[[Request], Runtime], playable: Collection[str],
+    runtime: Callable[[Request], Runtime],
+    playable: Collection[str],
 ) -> APIRouter:
     router = APIRouter(prefix="/api/local-search", tags=["local-search"])
     writer = Lock()
@@ -59,7 +69,9 @@ def build_scene_router(
         # The device namespace is a preference, not a credential. Never persist
         # the authorization header, a query image, or the full path of a movie.
         with rt.database.session() as session:
-            library = session.execute(text("SELECT library FROM mdc_library_revisions WHERE id=1")).scalar_one()
+            library = session.execute(
+                text("SELECT library FROM mdc_library_revisions WHERE id=1")
+            ).scalar_one()
         scope = "\0".join((str(library), request.headers.get("authorization", ""), owner))
         key = hashlib.sha256(scope.encode()).hexdigest()
         directory = rt.settings.data_dir / "local-search-v1"

@@ -18,64 +18,26 @@ import argparse
 import asyncio
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
-import httpx
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from scripts._catalog_jobs import catalog_client, sync_nas
 from shadow_mdc.config import Settings
-from shadow_mdc.http_clients import ExternalAsyncClient  # noqa: E402
-from shadow_mdc.services.seed_auto_offline import auto_offline_new_works
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.providers.base import ProviderRegistry
 from shadow_mdc.providers.fanza import FanzaProvider
 from shadow_mdc.providers.javdb import JavDBProvider
-from shadow_mdc.providers.javdb_api import build_javdb_app_api  # noqa: E402
+from shadow_mdc.providers.javdb_api import build_javdb_app_api
 from shadow_mdc.services.discover import DiscoverService
+from shadow_mdc.services.post_ingest import run_script_with_post_ingest
+from shadow_mdc.services.seed_auto_offline import auto_offline_new_works
 from shadow_mdc.services.weekly_vr_seed import seed_weekly_vr
-from shadow_mdc.services.post_ingest import run_script_with_post_ingest  # noqa: E402
-
-_BROWSER_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/128.0.0.0 Safari/537.36"
-)
-
-
-def _http_client(settings: Settings, *, max_connections: int) -> httpx.AsyncClient:
-    return ExternalAsyncClient(
-        timeout=settings.request_timeout_seconds,
-        follow_redirects=True,
-        headers={
-            "User-Agent": _BROWSER_UA,
-            "Accept-Language": "ja,zh-CN;q=0.9,en-US;q=0.8,en;q=0.7",
-        },
-        proxy=settings.proxy_url,
-        limits=httpx.Limits(
-            max_connections=max_connections,
-            max_keepalive_connections=0,
-        ),
-    )
-
-
-def _maybe_sync_nas(*, data_dir: Path, dry_run: bool) -> int:
-    script = ROOT / "scripts" / "sync_catalog_to_nas.sh"
-    if not script.is_file():
-        print(f"sync script missing: {script}", file=sys.stderr)
-        return 2
-    env = os.environ.copy()
-    env["SOURCE_DATA_DIR"] = str(data_dir)
-    cmd = [str(script)]
-    if dry_run:
-        cmd.append("--dry-run")
-    print(f"==> post-seed NAS sync: {' '.join(cmd)}")
-    completed = subprocess.run(cmd, cwd=str(ROOT), env=env, check=False)
-    return int(completed.returncode)
 
 
 async def _run(arguments: argparse.Namespace) -> int:
@@ -92,7 +54,7 @@ async def _run(arguments: argparse.Namespace) -> int:
     database = Database(settings.database_url)
     database.initialize()
 
-    client = _http_client(settings, max_connections=settings.provider_concurrency + 2)
+    client = catalog_client(settings, max_connections=settings.provider_concurrency + 2)
     javdb = JavDBProvider(client, settings.javdb_base_url, settings.request_retries)
     fanza = FanzaProvider(client, settings.fanza_base_url, settings.request_retries)
     providers = ProviderRegistry(
@@ -161,8 +123,7 @@ async def _run(arguments: argparse.Namespace) -> int:
         ],
         "skipped": len(result.skipped),
         "failures": [
-            {"key": f.key, "code": f.code, "title": f.title, "error": f.error}
-            for f in result.failures
+            {"key": f.key, "code": f.code, "title": f.title, "error": f.error} for f in result.failures
         ],
         "run_log_path": result.run_log_path,
     }
@@ -196,7 +157,7 @@ async def _run(arguments: argparse.Namespace) -> int:
         elif not result.seeded:
             print("skipping --sync-nas because nothing was seeded")
         else:
-            sync_rc = _maybe_sync_nas(data_dir=settings.data_dir, dry_run=False)
+            sync_rc = sync_nas(data_dir=settings.data_dir, dry_run=False)
 
     if sync_rc != 0:
         return sync_rc

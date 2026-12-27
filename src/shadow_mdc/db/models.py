@@ -109,7 +109,8 @@ class Work(Base):
     @property
     def artwork_locked(self) -> bool:
         return "artwork" in (self.field_locks or []) or (self.field_sources or {}).get("artwork") in {
-            "manual", "local-manual",
+            "manual",
+            "local-manual",
         }
 
     @hybrid_property
@@ -138,7 +139,9 @@ class Work(Base):
             for key in _COVER_LOCATIONS
         ]
         return exists(
-            select(1).select_from(artwork).where(
+            select(1)
+            .select_from(artwork)
+            .where(
                 func.lower(func.coalesce(func.json_extract(item, "$.kind"), "")) != "sample",
                 or_(*locations),
             )
@@ -165,7 +168,6 @@ class WorkMagnet(Base):
     hd: Mapped[bool] = mapped_column(default=False)
     files_count: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
-
 
 
 class Actor(Base):
@@ -314,6 +316,7 @@ class TaskRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+
 class JobCheckpoint(Base):
     """Resumable cursor for long-running background jobs (one row per job key)."""
 
@@ -357,7 +360,6 @@ class OrganizeJournalRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     undo_summary: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
-
 
 
 class Collection(Base):
@@ -463,7 +465,8 @@ class WorkClassification(Base):
     __tablename__ = "work_classifications"
     work_id: Mapped[str] = mapped_column(ForeignKey("works.id", ondelete="CASCADE"), primary_key=True)
     term_id: Mapped[str] = mapped_column(
-        ForeignKey("catalog_classification_terms.id", ondelete="RESTRICT"), primary_key=True,
+        ForeignKey("catalog_classification_terms.id", ondelete="RESTRICT"),
+        primary_key=True,
     )
     __table_args__ = (Index("ix_work_classifications_term_work", "term_id", "work_id"),)
 

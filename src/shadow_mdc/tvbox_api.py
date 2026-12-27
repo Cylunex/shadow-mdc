@@ -77,7 +77,8 @@ def build_tvbox_router(runtime: Callable[[Request], "Runtime"], *, management: b
 
     def read_scope(request: Request) -> str:
         return identity(
-            stream_prefix, request.headers.get("authorization", ""),
+            stream_prefix,
+            request.headers.get("authorization", ""),
             request.headers.get("x-catalog-owner", ""),
         )
 
@@ -102,7 +103,11 @@ def build_tvbox_router(runtime: Callable[[Request], "Runtime"], *, management: b
     ) -> Page:
         try:
             return await runtime(request).tvbox.page(
-                site_id, category, q.strip(), page, scope=read_scope(request),
+                site_id,
+                category,
+                q.strip(),
+                page,
+                scope=read_scope(request),
             )
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from exc
@@ -145,7 +150,8 @@ def build_tvbox_router(runtime: Callable[[Request], "Runtime"], *, management: b
     async def retry_search(request: Request, data: SearchRetryRequest) -> Page:
         try:
             return await runtime(request).tvbox.retry_search(
-                data.token, site_ids=search_members(request, data.group_id),
+                data.token,
+                site_ids=search_members(request, data.group_id),
                 scope=identity(read_scope(request), data.group_id or ""),
             )
         except LookupError as exc:
@@ -181,7 +187,10 @@ def build_tvbox_router(runtime: Callable[[Request], "Runtime"], *, management: b
         try:
             response.headers["Cache-Control"] = "private, no-store"
             return await runtime(request).tvbox.resolve(
-                site_id, item_id, selection.episode_id, policy=selection.policy,
+                site_id,
+                item_id,
+                selection.episode_id,
+                policy=selection.policy,
                 playlist_id=selection.playlist_id,
             )
         except LookupError as exc:
@@ -196,7 +205,11 @@ def build_tvbox_router(runtime: Callable[[Request], "Runtime"], *, management: b
         response.headers["Cache-Control"] = "private, no-store"
         try:
             return await runtime(request).tvbox.watch(
-                site_id, item_id, selection.episode_id, stream_prefix=stream_prefix, policy=selection.policy,
+                site_id,
+                item_id,
+                selection.episode_id,
+                stream_prefix=stream_prefix,
+                policy=selection.policy,
                 playlist_id=selection.playlist_id,
             )
         except LookupError as exc:

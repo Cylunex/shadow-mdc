@@ -64,10 +64,13 @@ def source_names(field_sources: object) -> tuple[str, ...]:
     """Index source labels, excluding URL and file-valued provenance."""
     if not isinstance(field_sources, dict):
         return ()
-    return tuple(dict.fromkeys(
-        value.strip() for value in field_sources.values()
-        if isinstance(value, str) and re.fullmatch(r"[\w .·-]{1,100}", value) and value.strip()
-    ))
+    return tuple(
+        dict.fromkeys(
+            value.strip()
+            for value in field_sources.values()
+            if isinstance(value, str) and re.fullmatch(r"[\w .·-]{1,100}", value) and value.strip()
+        )
+    )
 
 
 def _score_prepared_work_fields(
@@ -221,7 +224,6 @@ def rank_work_dicts(
     return page, total
 
 
-
 @dataclass(frozen=True, slots=True)
 class _Entry:
     id: str
@@ -287,8 +289,18 @@ class LibrarySearchIndex:
             return frozenset(normalize_tags(tags))
 
         statement = select(
-            Work.id, Work.title, Work.original_title, Work.primary_code, Work.actors, Work.studio,
-            Work.series, Work.category, Work.tags, Work.label, Work.family, Work.release_date,
+            Work.id,
+            Work.title,
+            Work.original_title,
+            Work.primary_code,
+            Work.actors,
+            Work.studio,
+            Work.series,
+            Work.category,
+            Work.tags,
+            Work.label,
+            Work.family,
+            Work.release_date,
             Work.directors,
         ).order_by(Work.created_at.desc(), Work.id.desc())
         entries: dict[str, _Entry] = {}
@@ -296,32 +308,61 @@ class LibrarySearchIndex:
             tags = tuple(row.tags or ())
             # Search every credit and genre, even those beyond the preview card limits.
             chips = display_chips(
-                category=row.category, family=row.family, studio=row.studio, series=row.series,
-                label=row.label, tags=tags, max_genres=max(12, len(tags)), max_total=max(16, len(tags) + 5),
+                category=row.category,
+                family=row.family,
+                studio=row.studio,
+                series=row.series,
+                label=row.label,
+                tags=tags,
+                max_genres=max(12, len(tags)),
+                max_total=max(16, len(tags) + 5),
             )
             entries[row.id] = _Entry(
-                id=row.id, title=normalize_query(row.title),
+                id=row.id,
+                title=normalize_query(row.title),
                 original_title=normalize_query(row.original_title or ""),
-                code_forms=_code_forms(row.primary_code), actors=_normalized_terms(row.actors),
+                code_forms=_code_forms(row.primary_code),
+                actors=_normalized_terms(row.actors),
                 directors=_normalized_terms(row.directors),
-                studio=normalize_query(row.studio or ""), series=normalize_query(row.series or ""),
-                category=row.category, tags=tags, chips=_normalized_terms(tuple(chips) or tags),
-                genres=genres(tags), release_order=-row.release_date.toordinal() if row.release_date else 0,
+                studio=normalize_query(row.studio or ""),
+                series=normalize_query(row.series or ""),
+                category=row.category,
+                tags=tags,
+                chips=_normalized_terms(tuple(chips) or tags),
+                genres=genres(tags),
+                release_order=-row.release_date.toordinal() if row.release_date else 0,
             )
         return entries
 
     def search(
-        self, session: Session, query: str, *, category: str | None, tags: tuple[str, ...],
-        offset: int, limit: int,
+        self,
+        session: Session,
+        query: str,
+        *,
+        category: str | None,
+        tags: tuple[str, ...],
+        offset: int,
+        limit: int,
     ) -> tuple[list[str], int]:
         hits, total = self.search_ranked(
-            session, query, category=category, tags=tags, offset=offset, limit=limit,
+            session,
+            query,
+            category=category,
+            tags=tags,
+            offset=offset,
+            limit=limit,
         )
         return [hit.work_id for hit in hits], total
 
     def search_ranked(
-        self, session: Session, query: str, *, category: str | None, tags: tuple[str, ...],
-        offset: int, limit: int,
+        self,
+        session: Session,
+        query: str,
+        *,
+        category: str | None,
+        tags: tuple[str, ...],
+        offset: int,
+        limit: int,
     ) -> tuple[list[RankedHit], int]:
         prepared = _prepare_query(query)
         if prepared is None:
@@ -337,10 +378,17 @@ class LibrarySearchIndex:
             if category and category != "all" and category != entry.category:
                 continue
             hit = _score_prepared_work_fields(
-                prepared, work_id=entry.id, title=entry.title, original_title=entry.original_title,
-                code_forms=entry.code_forms, actors=entry.actors, studio=entry.studio,
-                series=entry.series, tags=entry.chips,
-                directors=entry.directors, plots=plots.get(entry.id, ()),
+                prepared,
+                work_id=entry.id,
+                title=entry.title,
+                original_title=entry.original_title,
+                code_forms=entry.code_forms,
+                actors=entry.actors,
+                studio=entry.studio,
+                series=entry.series,
+                tags=entry.chips,
+                directors=entry.directors,
+                plots=plots.get(entry.id, ()),
                 sources=providers.get(entry.id, ()),
             )
             if hit is None or (tags and not work_matches_tags(entry.tags, tags)):
@@ -350,10 +398,13 @@ class LibrarySearchIndex:
             if len(group) < offset + limit:
                 group.append(hit)
         ordered = [key for score in sorted(groups, reverse=True) for key in groups[score]]
-        return ordered[offset:offset + limit], total
+        return ordered[offset : offset + limit], total
 
     def related(
-        self, session: Session, work_id: str, limit: int,
+        self,
+        session: Session,
+        work_id: str,
+        limit: int,
     ) -> tuple[list[str], list[str]] | None:
         entries = self._projection(session).entries
         work = entries.get(work_id)
@@ -367,9 +418,12 @@ class LibrarySearchIndex:
             matches = (
                 (-count, row.release_order, row.title, row.id)
                 for row in entries.values()
-                if row.id != work_id and (count := len(
-                    actors.intersection(row.actors) if by_actor else genres.intersection(row.genres)
-                ))
+                if row.id != work_id
+                and (
+                    count := len(
+                        actors.intersection(row.actors) if by_actor else genres.intersection(row.genres)
+                    )
+                )
             )
             return [match[3] for match in heapq.nsmallest(limit, matches, key=lambda item: item[:3])]
 

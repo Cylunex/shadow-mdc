@@ -8,18 +8,33 @@
   gap: 14px;
   min-width: 0;
 }
-.local-scenes header, .local-scenes .scene-actions {
+.local-scenes header,
+.local-scenes .scene-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
 }
-.local-scenes header { justify-content: space-between; }
-.local-scenes h2, .local-scenes p { margin: 0; }
-.local-scenes h2 { font-size: 17px; }
-.local-scenes summary { cursor: pointer; }
-.local-scenes small { color: var(--muted); line-height: 1.6; }
-.local-scenes details > p { margin-top: 8px; }
+.local-scenes header {
+  justify-content: space-between;
+}
+.local-scenes h2,
+.local-scenes p {
+  margin: 0;
+}
+.local-scenes h2 {
+  font-size: 17px;
+}
+.local-scenes summary {
+  cursor: pointer;
+}
+.local-scenes small {
+  color: var(--muted);
+  line-height: 1.6;
+}
+.local-scenes details > p {
+  margin-top: 8px;
+}
 .local-scenes fieldset {
   display: grid;
   min-width: 0;
@@ -49,7 +64,10 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.local-scenes input[type="search"] { flex: 1 1 210px; min-width: 0; }
+.local-scenes input[type="search"] {
+  flex: 1 1 210px;
+  min-width: 0;
+}
 .local-scenes .scene-results {
   display: grid;
   gap: 12px;
@@ -58,7 +76,10 @@
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
 }
-.local-scenes .scene-results article { border-top: 1px solid #284148; padding-top: 10px; }
+.local-scenes .scene-results article {
+  border-top: 1px solid #284148;
+  padding-top: 10px;
+}
 .local-scenes .scene-hit {
   display: flex;
   flex-wrap: wrap;
@@ -66,13 +87,24 @@
   align-items: center;
   padding: 8px;
 }
-.local-scenes .scene-hit > div:first-of-type { flex: 1 1 210px; min-width: 0; }
-.local-scenes .scene-hit img, .local-scenes .scene-actions img {
+.local-scenes .scene-hit > div:first-of-type {
+  flex: 1 1 210px;
+  min-width: 0;
+}
+.local-scenes .scene-hit img,
+.local-scenes .scene-actions img {
   width: 128px;
   aspect-ratio: 16/9;
   object-fit: contain;
   border-radius: 6px;
   background: #080e10;
 }
-.local-scenes .scene-player { width: min(100%, 1100px); max-height: 100%; overflow-y: auto; }
-.local-scenes .scene-player > .scene-actions { justify-content: center; margin-top: 10px; }
+.local-scenes .scene-player {
+  width: min(100%, 1100px);
+  max-height: 100%;
+  overflow-y: auto;
+}
+.local-scenes .scene-player > .scene-actions {
+  justify-content: center;
+  margin-top: 10px;
+}

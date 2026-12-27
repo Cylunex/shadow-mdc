@@ -38,7 +38,11 @@ class ReceiptPlan:
 
 
 def plan_receipt(
-    task: PanOfflineTask, code: str | None, cfg: PanSettings, scope: str, rules: MediaPathFilter,
+    task: PanOfflineTask,
+    code: str | None,
+    cfg: PanSettings,
+    scope: str,
+    rules: MediaPathFilter,
 ) -> ReceiptPlan | None:
     """Require agreement between the receipt, manifest, source, and a surviving coded video."""
     if not task.strm_path or not cfg.strm_output_root or task.status not in ("done", "completed"):
@@ -80,8 +84,11 @@ def plan_receipt(
     for entry in entries:
         if not entry.is_openlist or not entry.name.endswith(".strm") or entry.remote_path != entry.file_id:
             return None
-        if (".." in Path(entry.file_id).parts or not task.remote_path
-                or not Path(entry.file_id).is_relative_to(task.remote_path)):
+        if (
+            ".." in Path(entry.file_id).parts
+            or not task.remote_path
+            or not Path(entry.file_id).is_relative_to(task.remote_path)
+        ):
             return None
         video = Path(entry.file_id).name
         if excluded_video(entry.file_id, rules):
@@ -103,12 +110,24 @@ def plan_receipt(
         if version == 2 and managed.get(entry.name) != actual:
             return None
     return ReceiptPlan(
-        task.id, task.work_id, code, original, directory / matching[0], digest, tuple(ads), order,
+        task.id,
+        task.work_id,
+        code,
+        original,
+        directory / matching[0],
+        digest,
+        tuple(ads),
+        order,
     )
 
 
 def apply_receipt(
-    plan: ReceiptPlan, repo: Repository, cfg: PanSettings, scope: str, rules: MediaPathFilter, backup: Path,
+    plan: ReceiptPlan,
+    repo: Repository,
+    cfg: PanSettings,
+    scope: str,
+    rules: MediaPathFilter,
+    backup: Path,
 ) -> bool:
     """Offline maintenance only. Revalidate after planning and preserve all affected files."""
     task = repo.get_pan_offline_task(plan.task_id)
@@ -134,10 +153,19 @@ def apply_receipt(
             os.fsync(dest.fileno())
         if not _digest_file(path) or _digest_file(path) != _digest_file(saved / name):
             raise OSError("Export backup verification failed")
-    write_text(saved / "receipt.json", json.dumps({
-        "original": str(plan.original), "primary": str(plan.primary),
-        "work_id": plan.work_id, "files": plan.quarantine, "manifest": plan.manifest_digest,
-    }, ensure_ascii=False))
+    write_text(
+        saved / "receipt.json",
+        json.dumps(
+            {
+                "original": str(plan.original),
+                "primary": str(plan.primary),
+                "work_id": plan.work_id,
+                "files": plan.quarantine,
+                "manifest": plan.manifest_digest,
+            },
+            ensure_ascii=False,
+        ),
+    )
     if plan_receipt(task, work.primary_code, cfg, scope, rules) != plan:
         return False
     data["entries"] = [by_name[name] for name in plan.order]

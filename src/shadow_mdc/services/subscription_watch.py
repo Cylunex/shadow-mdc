@@ -153,7 +153,8 @@ def _watch_credits(repo: Repository, subscriptions: Iterable[ActorSubscription])
 def _eligible(sub: ActorSubscription, credits: _Credits) -> Iterable[SubscriptionCredit]:
     start = sub.effective_start_date()
     return (
-        work for work in credits.get(sub.actor_key, ())
+        work
+        for work in credits.get(sub.actor_key, ())
         if (work.release_date is None or work.release_date >= start)
         and cast_within_limit(work.cast_count, sub.max_cast)
     )
@@ -179,13 +180,19 @@ def scan_subscription_queue(store: LibraryPrefsStore, repo: Repository) -> tuple
             seen = dict.fromkeys([*sub.seen_work_ids, *queued[sub.actor_key]])
             # A pruned legacy queue has only textual clues. Migrate unique
             # catalogue numbers once, never a title or ambiguous code.
-            legacy = {
-                subscription_item_key(code=code, title=None)
-                for code in sub.seen_codes if not code.startswith("t:")
-            } if not sub.seen_work_ids else set()
+            legacy = (
+                {
+                    subscription_item_key(code=code, title=None)
+                    for code in sub.seen_codes
+                    if not code.startswith("t:")
+                }
+                if not sub.seen_work_ids
+                else set()
+            )
             counts = Counter(
                 subscription_item_key(code=work.code, title=None)
-                for work in credits.get(sub.actor_key, ()) if legacy and work.code
+                for work in credits.get(sub.actor_key, ())
+                if legacy and work.code
             )
             for work in _eligible(sub, credits):
                 updates[sub.actor_key, work.work_id] = work
@@ -195,19 +202,30 @@ def scan_subscription_queue(store: LibraryPrefsStore, repo: Repository) -> tuple
                 key = subscription_item_key(code=work.code, title=None)
                 if key in legacy and counts[key] == 1:
                     continue
-                incoming.append(SubscriptionQueueItem(
-                    id=new_queue_id(), actor_key=sub.actor_key, actor_name=sub.actor_name,
-                    work_id=work.work_id, code=work.code, title=work.title,
-                    release_date=work.release_date, cast_count=work.cast_count,
-                ))
+                incoming.append(
+                    SubscriptionQueueItem(
+                        id=new_queue_id(),
+                        actor_key=sub.actor_key,
+                        actor_name=sub.actor_name,
+                        work_id=work.work_id,
+                        code=work.code,
+                        title=work.title,
+                        release_date=work.release_date,
+                        cast_count=work.cast_count,
+                    )
+                )
             subscriptions.append(sub.model_copy(update={"seen_work_ids": list(seen)}))
         existing = []
         for item in prefs.queue:
             if item.work_id and (credit := updates.get((item.actor_key, item.work_id))):
-                item = item.model_copy(update={
-                    "code": credit.code, "title": credit.title, "release_date": credit.release_date,
-                    "cast_count": credit.cast_count,
-                })
+                item = item.model_copy(
+                    update={
+                        "code": credit.code,
+                        "title": credit.title,
+                        "release_date": credit.release_date,
+                        "cast_count": credit.cast_count,
+                    }
+                )
             existing.append(item)
         queue = merge_queue_items(existing, incoming)
         return prefs.model_copy(update={"queue": queue, "subscriptions": subscriptions})
@@ -216,7 +234,10 @@ def scan_subscription_queue(store: LibraryPrefsStore, repo: Repository) -> tuple
 
 
 def collect_watch_work_ids(
-    prefs: LibraryPrefs, repo: Repository, *, credits: _Credits | None = None,
+    prefs: LibraryPrefs,
+    repo: Repository,
+    *,
+    credits: _Credits | None = None,
 ) -> list[str]:
     """A dismissal suppresses this actor's match only. Explicit wants and accepts win."""
 
@@ -236,14 +257,18 @@ def collect_watch_work_ids(
     if credits is None:
         credits = _watch_credits(repo, enabled)
     for sub in enabled:
-        targets.update(work.work_id for work in _eligible(sub, credits)
-                       if (sub.actor_key, work.work_id) not in dismissed)
+        targets.update(
+            work.work_id for work in _eligible(sub, credits) if (sub.actor_key, work.work_id) not in dismissed
+        )
 
     return sorted(targets)
 
 
 def ensure_subscription_cursors(
-    prefs: LibraryPrefs, repo: Repository, *, credits: _Credits | None = None,
+    prefs: LibraryPrefs,
+    repo: Repository,
+    *,
+    credits: _Credits | None = None,
 ) -> tuple[LibraryPrefs, bool]:
     """Initialise cursors for subscriptions that predate cursor support."""
 
@@ -329,7 +354,8 @@ class SubscriptionWatchService:
             # A subscription may be edited or removed while the catalog query runs.
             # Only initialize cursors for actors included in this exact read.
             names = {
-                sub.actor_key: sub.actor_name for sub in prefs.subscriptions
+                sub.actor_key: sub.actor_name
+                for sub in prefs.subscriptions
                 if sub.enabled or not sub.cursor_initialized
             }
             credits = repo.subscription_credits(names)
@@ -538,7 +564,11 @@ class SubscriptionWatchService:
             repo = Repository(session)
             try:
                 result = await enqueue_work_offline(
-                    repo, self._pan, work_id, magnet_id=best.id, retain_work_task=True,
+                    repo,
+                    self._pan,
+                    work_id,
+                    magnet_id=best.id,
+                    retain_work_task=True,
                 )
             except OfflineEnqueueError as exc:
                 stats.errors.append(f"{work_id}: {exc.message}")

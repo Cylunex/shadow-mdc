@@ -139,7 +139,9 @@ def test_portrait_preview_and_failed_download_do_not_write(tmp_path: Path, dry_r
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         resolver = GfriendsActorImageResolver(
-            filetree_url="https://example.test/index.json", cache_path=cache, client=client,
+            filetree_url="https://example.test/index.json",
+            cache_path=cache,
+            client=client,
             cdn_base_url="https://example.test",
         )
         with database.session() as session:
@@ -147,8 +149,12 @@ def test_portrait_preview_and_failed_download_do_not_write(tmp_path: Path, dry_r
             session.add(actor)
             session.flush()
             stats = fill_actor_images_from_gfriends(
-                Repository(session), resolver, actor_images_dir=images_dir, dry_run=dry_run,
-                http_client=client, name_map=ActressNameMap.from_mapping({"yua mikami": "三上悠亜"}),
+                Repository(session),
+                resolver,
+                actor_images_dir=images_dir,
+                dry_run=dry_run,
+                http_client=client,
+                name_map=ActressNameMap.from_mapping({"yua mikami": "三上悠亜"}),
             )
             session.flush()
             session.refresh(actor)

@@ -147,8 +147,13 @@ class ObsoleteExportQueue:
             self._save()
 
     def _drain_code(
-        self, code: str, root: Path, settings: PanSettings, target: str,
-        notify: Callable[[Sequence[str], str], None] | None, result: ObsoleteExportDrainResult,
+        self,
+        code: str,
+        root: Path,
+        settings: PanSettings,
+        target: str,
+        notify: Callable[[Sequence[str], str], None] | None,
+        result: ObsoleteExportDrainResult,
         notify_bound: Callable[[Sequence[str], str, str], None] | None,
     ) -> None:
         with self._lock:
@@ -157,7 +162,9 @@ class ObsoleteExportQueue:
         if intent is not None:
             # Completed deletions can be handed to a queue that retains their
             # original server binding. A different server never authorizes a delete.
-            if intent.root != str(root) or (intent.target != target and not (intent.removed and notify_bound)):
+            if intent.root != str(root) or (
+                intent.target != target and not (intent.removed and notify_bound)
+            ):
                 raise ValueError("pending cleanup belongs to a different server or export root")
             if not intent.removed and not root.is_dir():
                 raise OSError("export root unavailable")
@@ -181,9 +188,15 @@ class ObsoleteExportQueue:
                 sidecars[str(sidecar)] = revision
                 for path in planned:
                     paths.setdefault(str(path), map_to_emby_path(path, settings))
-                self._record(code, prepared.model_copy(update={
-                    "paths": dict(paths), "sidecars": dict(sidecars),
-                }))
+                self._record(
+                    code,
+                    prepared.model_copy(
+                        update={
+                            "paths": dict(paths),
+                            "sidecars": dict(sidecars),
+                        }
+                    ),
+                )
                 return True
 
             removed = remove_export_dirs_for_code(root, code, before_delete=checkpoint)
@@ -228,8 +241,7 @@ class ObsoleteExportQueue:
         intents = payload.get("intents")
         if isinstance(intents, dict):
             self._intents = {
-                code: _CleanupIntent.model_validate(item)
-                for code, item in intents.items() if code in codes
+                code: _CleanupIntent.model_validate(item) for code, item in intents.items() if code in codes
             }
         if codes:
             logger.info("obsolete exports: resumed %d pending code(s)", len(codes))
@@ -238,7 +250,8 @@ class ObsoleteExportQueue:
         if self._state_path is None:
             return
         payload = {
-            "version": 2, "codes": list(self._codes),
+            "version": 2,
+            "codes": list(self._codes),
             "intents": {code: intent.model_dump() for code, intent in self._intents.items()},
         }
         write_text(self._state_path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")

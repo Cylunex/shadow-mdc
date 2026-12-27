@@ -26,7 +26,8 @@ def organize_template() -> str:
 
 @pytest.fixture
 def organize(
-    tmp_path: Path, organize_template: str,
+    tmp_path: Path,
+    organize_template: str,
 ) -> Iterator[Callable[[OrganizeJournal, OutputMode], None]]:
     source = tmp_path / "source"
     source.mkdir()
@@ -38,7 +39,10 @@ def organize(
     with database.session() as session:
         repo = Repository(session)
         library = repo.create_library(
-            name="test", root_path=str(source), recursive=True, organize_template=organize_template,
+            name="test",
+            root_path=str(source),
+            recursive=True,
+            organize_template=organize_template,
         )
         assert Scanner(repo).scan(library).queued == 1
         asset = repo.list_assets()[0]
@@ -47,11 +51,22 @@ def organize(
 
         def execute(journal: OrganizeJournal, mode: OutputMode) -> None:
             plan = organizer.plan(
-                asset=asset, work=work, library=library, mode=mode, target_root=str(target),
+                asset=asset,
+                work=work,
+                library=library,
+                mode=mode,
+                target_root=str(target),
             )
             organizer.execute(
-                asset=asset, work=work, library=library, identities=[], mode=mode, target_root=str(target),
-                token=plan.token, nfo_policy=NfoPolicy.REPLACE, journal=journal,
+                asset=asset,
+                work=work,
+                library=library,
+                identities=[],
+                mode=mode,
+                target_root=str(target),
+                token=plan.token,
+                nfo_policy=NfoPolicy.REPLACE,
+                journal=journal,
             )
 
         yield execute
@@ -63,7 +78,8 @@ def _saved_entries(journal: OrganizeJournal) -> list[JournalEntry]:
 
 @pytest.mark.parametrize("organize_template", ["movie.nfo", "Movie.NFO"])
 def test_media_named_like_nfo_is_rejected_before_move(
-    tmp_path: Path, organize: Callable[[OrganizeJournal, OutputMode], None],
+    tmp_path: Path,
+    organize: Callable[[OrganizeJournal, OutputMode], None],
 ) -> None:
     journal = OrganizeJournal()
     with pytest.raises(FileExistsError):
@@ -74,7 +90,8 @@ def test_media_named_like_nfo_is_rejected_before_move(
 
 
 def test_nfo_symlink_cannot_redirect_a_write_into_the_media(
-    tmp_path: Path, organize: Callable[[OrganizeJournal, OutputMode], None],
+    tmp_path: Path,
+    organize: Callable[[OrganizeJournal, OutputMode], None],
 ) -> None:
     source = tmp_path / "source" / "ABC-123.strm"
     before = source.read_bytes()
@@ -86,7 +103,9 @@ def test_nfo_symlink_cannot_redirect_a_write_into_the_media(
 
 @pytest.mark.parametrize("existing", [True, False])
 def test_undo_keeps_same_size_manual_nfo_edits(
-    tmp_path: Path, organize: Callable[[OrganizeJournal, OutputMode], None], existing: bool,
+    tmp_path: Path,
+    organize: Callable[[OrganizeJournal, OutputMode], None],
+    existing: bool,
 ) -> None:
     nfo = tmp_path / "source" / "movie.nfo"
     if existing:
@@ -105,7 +124,8 @@ def test_undo_keeps_same_size_manual_nfo_edits(
 
 
 def test_undo_preserves_nfo_link_and_exact_original_bytes(
-    tmp_path: Path, organize: Callable[[OrganizeJournal, OutputMode], None],
+    tmp_path: Path,
+    organize: Callable[[OrganizeJournal, OutputMode], None],
 ) -> None:
     real = tmp_path / "source" / "notes.xml"
     backup = b"\xef\xbb\xbf<movie>\r\n</movie>\r\n"
@@ -121,7 +141,9 @@ def test_undo_preserves_nfo_link_and_exact_original_bytes(
 
 @pytest.mark.parametrize("invalid", [b"\xff", b"x" * (512 * 1024 + 1)], ids=["encoding", "size"])
 def test_unrecoverable_nfo_blocks_before_media_move(
-    tmp_path: Path, organize: Callable[[OrganizeJournal, OutputMode], None], invalid: bytes,
+    tmp_path: Path,
+    organize: Callable[[OrganizeJournal, OutputMode], None],
+    invalid: bytes,
 ) -> None:
     nfo = tmp_path / "target" / "movie.nfo"
     nfo.write_bytes(invalid)
@@ -134,7 +156,8 @@ def test_unrecoverable_nfo_blocks_before_media_move(
 
 
 def test_failed_nfo_write_leaves_only_completed_moves_for_undo(
-    tmp_path: Path, organize: Callable[[OrganizeJournal, OutputMode], None],
+    tmp_path: Path,
+    organize: Callable[[OrganizeJournal, OutputMode], None],
 ) -> None:
     nfo = tmp_path / "target" / "movie.nfo"
     nfo.write_bytes(b"before")
@@ -173,7 +196,8 @@ def test_undo_refuses_changed_files_and_retargeted_link(tmp_path: Path) -> None:
 
 
 def test_shared_nfo_has_one_undo_step_and_skips_identical_writes(
-    tmp_path: Path, organize: Callable[[OrganizeJournal, OutputMode], None],
+    tmp_path: Path,
+    organize: Callable[[OrganizeJournal, OutputMode], None],
 ) -> None:
     nfo = tmp_path / "source" / "movie.nfo"
     nfo.write_bytes(b"original")
@@ -192,7 +216,8 @@ def test_shared_nfo_has_one_undo_step_and_skips_identical_writes(
 
 
 def test_nfo_edited_during_media_copy_is_never_overwritten(
-    tmp_path: Path, organize: Callable[[OrganizeJournal, OutputMode], None],
+    tmp_path: Path,
+    organize: Callable[[OrganizeJournal, OutputMode], None],
 ) -> None:
     nfo = tmp_path / "target" / "movie.nfo"
     nfo.write_bytes(b"before")
@@ -229,7 +254,8 @@ def test_large_media_undo_detects_replacement_without_reading_contents(tmp_path:
 
 
 def test_copy_never_replaces_file_created_during_transfer(
-    tmp_path: Path, organize: Callable[[OrganizeJournal, OutputMode], None],
+    tmp_path: Path,
+    organize: Callable[[OrganizeJournal, OutputMode], None],
 ) -> None:
     destination = tmp_path / "target" / "ABC-123.strm"
     journal = OrganizeJournal()
@@ -250,7 +276,8 @@ def test_copy_never_replaces_file_created_during_transfer(
 
 
 def test_partial_copy_leaves_no_target_or_undo_entry(
-    tmp_path: Path, organize: Callable[[OrganizeJournal, OutputMode], None],
+    tmp_path: Path,
+    organize: Callable[[OrganizeJournal, OutputMode], None],
 ) -> None:
     journal = OrganizeJournal()
 

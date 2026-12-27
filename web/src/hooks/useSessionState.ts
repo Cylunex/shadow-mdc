@@ -7,12 +7,17 @@ export function useSessionState<T>(key: string, schema: z.ZodType<T>, fallback: 
     try {
       const parsed = schema.safeParse(JSON.parse(sessionStorage.getItem(key) ?? "null"));
       if (parsed.success) return parsed.data;
-    } catch { /* Storage is optional. */ }
+    } catch {
+      /* Storage is optional. */
+    }
     return fallback;
   });
   useEffect(() => {
-    try { sessionStorage.setItem(key, JSON.stringify(value)); }
-    catch { /* Keep the current state in memory. */ }
+    try {
+      sessionStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      /* Keep the current state in memory. */
+    }
   }, [key, value]);
   return [value, setValue] as const;
 }

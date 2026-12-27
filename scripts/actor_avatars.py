@@ -10,9 +10,15 @@ import hashlib
 import os
 import re
 import struct
+import sys
 import unicodedata
 import zlib
 from pathlib import Path
+
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from shadow_mdc.portraits import is_placeholder
 
 try:
     import httpx
@@ -97,40 +103,18 @@ def detect_image_ext(content: bytes) -> str | None:
 
 
 def is_solid_placeholder(path: Path) -> bool:
-    """True for missing/tiny/near-solid images (legacy placeholders)."""
-    if not path.is_file():
-        return True
-    if path.stat().st_size < 1200:
-        return True
-    try:
-        from PIL import Image
-    except ImportError:
-        return path.stat().st_size < 1200
-    with Image.open(path) as img:
-        colors = img.convert("RGB").getcolors(maxcolors=8)
-    return colors is not None and len(colors) <= 2
+    """True for missing, tiny or near-solid images."""
+    return is_placeholder(path, identicons=False)
 
 
 def is_designed_identicon(path: Path) -> bool:
-    """Heuristic for the old PIL identicon PNGs (many colors, modest size, PNG)."""
-    if not path.is_file() or path.suffix.lower() != ".png":
-        return False
-    size = path.stat().st_size
-    if size < 1500 or size > 80_000:
-        return False
-    if is_solid_placeholder(path):
-        return True
-    try:
-        from PIL import Image
-    except ImportError:
-        return False
-    with Image.open(path) as img:
-        rgb = img.convert("RGB")
-        if rgb.size != (256, 256):
-            return False
-        colors = rgb.getcolors(maxcolors=512)
-    # Identicons use a compact palette of gradient + accent tiles.
-    return colors is not None and 3 <= len(colors) <= 400
+    """Check the original size and format range for legacy identicons."""
+    return (
+        path.suffix.lower() == ".png"
+        and path.is_file()
+        and 1500 <= path.stat().st_size <= 80_000
+        and is_placeholder(path)
+    )
 
 
 def notes_indicate_real_photo(notes: str | None) -> bool:
@@ -320,9 +304,7 @@ def wikidata_photo(name: str, aliases: list[str]) -> bytes | None:
                 if not isinstance(qid, str):
                     continue
                 description = str(hit.get("description") or "")
-                if not _adult_description(description) and not _wikidata_has_adult_occupation(
-                    client, qid
-                ):
+                if not _adult_description(description) and not _wikidata_has_adult_occupation(client, qid):
                     continue
                 filename = _wikidata_image_filename(client, qid)
                 if not filename:
@@ -430,7 +412,8 @@ def theporndb_performer_photo(name: str, aliases: list[str], token: str) -> byte
                     and not any(query_norm in name or name in query_norm for name in row_names)
                     and not any(
                         query_collapsed in item or item in query_collapsed
-                        for item in row_collapsed if len(item) >= 4
+                        for item in row_collapsed
+                        if len(item) >= 4
                     )
                 ):
                     continue
@@ -444,7 +427,6 @@ def theporndb_performer_photo(name: str, aliases: list[str], token: str) -> byte
                         continue
                     return image.content
     return None
-
 
 
 def commons_search_photo(name: str, aliases: list[str]) -> bytes | None:
@@ -500,9 +482,13 @@ def commons_search_photo(name: str, aliases: list[str]) -> bytes | None:
                     if tokens and not all(tok in title_norm for tok in tokens):
                         continue
                     snippet = normalize_name(str(hit.get("snippet") or ""))
-                    adultish = _adult_description(title) or _adult_description(snippet) or any(
-                        marker in title_norm
-                        for marker in ("porn", "adult", "xxx", "avn", "xbiz", "playboy")
+                    adultish = (
+                        _adult_description(title)
+                        or _adult_description(snippet)
+                        or any(
+                            marker in title_norm
+                            for marker in ("porn", "adult", "xxx", "avn", "xbiz", "playboy")
+                        )
                     )
                     # Without adult markers, only accept exact "Name" portrait-style titles.
                     if not adultish and f"file:{query_norm}" not in title_norm:
@@ -791,9 +777,7 @@ def _avatar_png_raw(name: str, size: int = 256) -> bytes:
                 )
                 if bit % 3 and inside:
                     color = (
-                        (digest[7], 40 + digest[8] % 80, 180 + digest[9] % 70)
-                        if bit % 2
-                        else (240, 246, 255)
+                        (digest[7], 40 + digest[8] % 80, 180 + digest[9] % 70) if bit % 2 else (240, 246, 255)
                     )
             pixels.append(color)
     raw = bytearray()

@@ -22,27 +22,27 @@ import sys
 import unicodedata
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from actor_avatars import (  # noqa: E402
+from scripts.actor_avatars import (
     detect_image_ext,
     image_filename,
-    notes_indicate_real_photo,
     theporndb_token_from_env,
 )
-from shadow_mdc.http_clients import ExternalClient  # noqa: E402
-from shadow_mdc.services.x_handle import (  # noqa: E402
+from shadow_mdc.http_clients import ExternalClient
+from shadow_mdc.reference_models import catalog_rules
+from shadow_mdc.runtime_data import data_directories
+from shadow_mdc.services.x_handle import (
     normalize_x_handle,
     verify_x_handle_exists,
 )
 
-from shadow_mdc.reference_models import catalog_rules  # noqa: E402
-from shadow_mdc.runtime_data import data_directories  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
 
 ACTORS_PATH = data_directories()[0] / "non-jav-actors.json"
 WORKS_PATH = data_directories()[0] / "non-jav-works.json"
@@ -106,7 +106,9 @@ def site_guesses(screen_name: str) -> list[str]:
 
 def load_archive(*, refresh: bool) -> list[dict[str, Any]]:
     if refresh or not ARCHIVE_PATH.is_file():
-        with ExternalClient(timeout=60.0, follow_redirects=True, headers={"User-Agent": _USER_AGENT}) as client:
+        with ExternalClient(
+            timeout=60.0, follow_redirects=True, headers={"User-Agent": _USER_AGENT}
+        ) as client:
             last_error: Exception | None = None
             for url in ARCHIVE_URLS:
                 try:
@@ -182,9 +184,7 @@ def fetch_site_scenes(
     return scenes
 
 
-def discover_real_sites(
-    client: httpx.Client, screen_name: str, *, probe_pages: int = 1
-) -> list[str]:
+def discover_real_sites(client: httpx.Client, screen_name: str, *, probe_pages: int = 1) -> list[str]:
     found: list[str] = []
     for short in site_guesses(screen_name):
         scenes = fetch_site_scenes(client, short, pages=probe_pages, per_page=5)
@@ -193,9 +193,7 @@ def discover_real_sites(
     return found
 
 
-def scene_q_hits(
-    client: httpx.Client, screen_name: str, display_name: str
-) -> list[dict[str, Any]]:
+def scene_q_hits(client: httpx.Client, screen_name: str, display_name: str) -> list[dict[str, Any]]:
     queries = [screen_name, display_name, re.sub(r"_+", " ", screen_name)]
     hits: list[dict[str, Any]] = []
     bare = bare_handle(screen_name)
@@ -234,13 +232,12 @@ def scene_q_hits(
             if screen_name.casefold() in sname.casefold().replace(" ", ""):
                 hits.append(row)
                 continue
-            if any(tok.casefold() in blob for tok in name_tokens if len(tok) >= 3):
-                # Require FansDB/HobbyPorn/SpicyGum-ish host to reduce false positives.
-                if any(
-                    marker in short.casefold() or marker in sname.casefold()
-                    for marker in ("fansdb", "hobbyporn", "spicygum", "swaglive", "onlyfans")
-                ):
-                    hits.append(row)
+            # Only accept weaker name matches for known hosts.
+            if any(tok.casefold() in blob for tok in name_tokens if len(tok) >= 3) and any(
+                marker in short.casefold() or marker in sname.casefold()
+                for marker in ("fansdb", "hobbyporn", "spicygum", "swaglive", "onlyfans")
+            ):
+                hits.append(row)
         if hits:
             break
     return hits
@@ -258,19 +255,18 @@ def resolve_media_url(url: str) -> list[str]:
     candidates: list[str] = []
     if raw.startswith("/api/media"):
         candidates.append(f"{SITE_ORIGIN}{raw}")
-        from urllib.parse import parse_qs, urlparse
+        query = parse_qs(urlparse(raw).query)
 
-        key = (parse_qs(urlparse(raw).query).get("key") or [None])[0]
+        key = (query.get("key") or [""])[0]
         if key:
             candidates.append(f"{R2_CDN_BASE}/{key.lstrip('/')}")
-        media_url = (parse_qs(urlparse(raw).query).get("url") or [None])[0]
+        media_url = (query.get("url") or [""])[0]
         if media_url:
             candidates.append(media_url)
     elif raw.startswith("http://") or raw.startswith("https://"):
         candidates.append(raw)
         if "pbs.twimg.com" in raw:
             candidates.append(re.sub(r"_(normal|bigger|mini)\.", "_400x400.", raw))
-            from urllib.parse import quote
 
             candidates.append(f"{SITE_ORIGIN}/api/media?url={quote(raw, safe='')}")
     else:
@@ -282,10 +278,9 @@ def download_image(client: httpx.Client, url: str) -> bytes | None:
     # Prefer a clean request: drop Authorization so Twitter/R2 CDNs are not confused.
     for candidate in resolve_media_url(url):
         try:
-            response = client.get(
-                candidate,
-                headers={"User-Agent": _USER_AGENT, "Authorization": None},
-            )
+            request = client.build_request("GET", candidate, headers={"User-Agent": _USER_AGENT})
+            request.headers.pop("Authorization", None)
+            response = client.send(request, auth=None)
             response.raise_for_status()
         except httpx.HTTPError:
             continue
@@ -423,35 +418,25 @@ def upsert_blogger(
                 index[key] = actor
         return actor, True
 
-    merged_aliases = list(
-        dict.fromkeys([*(existing.get("aliases") or []), *aliases, name])
-    )
+    merged_aliases = list(dict.fromkeys([*(existing.get("aliases") or []), *aliases, name]))
     existing["aliases"] = [item for item in merged_aliases if item != existing["name"]]
     existing["groups"] = list(dict.fromkeys([*(existing.get("groups") or []), *groups]))
-    existing["categories"] = list(
-        dict.fromkeys([*(existing.get("categories") or []), "China", "Other"])
-    )
+    existing["categories"] = list(dict.fromkeys([*(existing.get("categories") or []), "China", "Other"]))
     if biography and (
         not existing.get("biography")
         or existing.get("biography", "").startswith("Seeded")
         or "nv-pu-sa" in notes.casefold()
     ):
         existing["biography"] = biography
+    # Only a fetched X avatar takes precedence over an existing portrait.
     if image_file and (
-        not existing.get("image_file")
-        or not notes_indicate_real_photo(str(existing.get("notes") or ""))
-        or "twitter" in notes.casefold()
-        or "x profile" in notes.casefold()
+        not existing.get("image_file") or "twitter" in notes.casefold() or "x profile" in notes.casefold()
     ):
-        # Prefer X avatar when we explicitly fetched one for this import.
-        if "twitter" in notes.casefold() or "x profile" in notes.casefold() or not existing.get("image_file"):
-            existing["image_file"] = image_file
-            existing["notes"] = notes
+        existing["image_file"] = image_file
+        existing["notes"] = notes
     if x_handle and not existing.get("x_handle"):
         existing["x_handle"] = x_handle
-    existing["match_names"] = safe_match_names(
-        str(existing["name"]), list(existing.get("aliases") or [])
-    )
+    existing["match_names"] = safe_match_names(str(existing["name"]), list(existing.get("aliases") or []))
     for key in {collapse_key(str(existing["name"])), *[collapse_key(a) for a in existing["aliases"]]}:
         if key:
             index[key] = existing
@@ -565,10 +550,7 @@ def main() -> None:
                         if isinstance(site, dict):
                             site_meta[short] = str(site.get("name") or short)
                 # Add unique q hits.
-                seen_ids = {
-                    str(scene.get("id") or scene.get("_id") or "")
-                    for scene in scenes
-                }
+                seen_ids = {str(scene.get("id") or scene.get("_id") or "") for scene in scenes}
                 for scene in q_scenes:
                     sid = str(scene.get("id") or scene.get("_id") or "")
                     if sid and sid in seen_ids:
@@ -584,7 +566,7 @@ def main() -> None:
                 # Deduplicate sites list
                 real_sites = list(dict.fromkeys(real_sites))
                 if not scenes:
-                    print(f"  no TPDB works", flush=True)
+                    print("  no TPDB works", flush=True)
                     continue
 
                 stats["with_tpdb_works"] += 1
@@ -650,7 +632,9 @@ def main() -> None:
                         actor["image_file"] = image_file
                         actor["notes"] = notes
                     if "blogger" not in (actor.get("groups") or []):
-                        actor["groups"] = list(dict.fromkeys([*(actor.get("groups") or []), "blogger", "twitter"]))
+                        actor["groups"] = list(
+                            dict.fromkeys([*(actor.get("groups") or []), "blogger", "twitter"])
+                        )
 
                 actor_name = str(actor["name"])
                 for scene in scenes:

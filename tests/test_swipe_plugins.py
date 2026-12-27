@@ -497,7 +497,8 @@ def test_missing_requirement_rejected_before_initialization(tmp_path: Path, mdc:
 
 
 def test_revision_fallback_never_overrides_disabling_or_changed_permissions(
-    tmp_path: Path, mdc: TestClient,
+    tmp_path: Path,
+    mdc: TestClient,
 ) -> None:
     install(tmp_path, paged=PAGED)
     card = mdc.post(BASE + "/feed", json={}).raise_for_status().json()["items"][0]
@@ -619,9 +620,12 @@ def test_queue_paging_and_reordered_playlist(tmp_path: Path, mdc: TestClient) ->
         assert play["chosen"]["id"] == selected["id"]
         assert play["qualities"][0]["label"] == label
         assert len(play["episodes"]) == 5
-    install(tmp_path, paged=PAGED.replace('title:"Series"', 'title:"ABC-123"').replace(
-        'label:"P", episodes,', 'label:"P", episodes:episodes.reverse(),'
-    ))
+    install(
+        tmp_path,
+        paged=PAGED.replace('title:"Series"', 'title:"ABC-123"').replace(
+            'label:"P", episodes,', 'label:"P", episodes:episodes.reverse(),'
+        ),
+    )
     new_cards = mdc.post(route + "/page", json=payload).raise_for_status().json()["items"]
     renewed = next(c for c in new_cards if c["site"] == "queue")
     replay = mdc.post(route + "/resolve", json={**renewed, "selection": first}).raise_for_status().json()
@@ -686,12 +690,15 @@ def test_link_unlink_and_reassociation(tmp_path: Path, mdc: TestClient) -> None:
     ["ABC-123 Film", "【高清】\uff21\uff22\uff23\uff0d\uff11\uff12\uff13 正片", "[HD] abc_123: Movie"],
 )
 def test_queue_remembers_a_verified_number_across_mixes(
-    tmp_path: Path, mdc: TestClient, title: str,
+    tmp_path: Path,
+    mdc: TestClient,
+    title: str,
 ) -> None:
     sample_files(tmp_path)
     source = PLUGIN.replace(
         "  home:",
-        '  search: {search: () => ({items:[{id:"search",title:' + json.dumps(title)
+        '  search: {search: () => ({items:[{id:"search",title:'
+        + json.dumps(title)
         + ',entryEpisodeId:"start"}]})}, home:',
     )
     install(tmp_path, fixture=source, other=source.replace('id:"fixture"', 'id:"other"'))
@@ -718,7 +725,9 @@ def test_queue_remembers_a_verified_number_across_mixes(
 
 @pytest.mark.parametrize("title", ["Text ABC-123", "ABC-1234", "ABC-123-A", "ABC-123 Movie XYZ-999"])
 def test_queue_does_not_merge_partial_or_conflicting_numbers(
-    tmp_path: Path, mdc: TestClient, title: str,
+    tmp_path: Path,
+    mdc: TestClient,
+    title: str,
 ) -> None:
     sample_files(tmp_path)
     install(tmp_path, fixture=PLUGIN.replace('title:"A"', f'title:"{title}"'))

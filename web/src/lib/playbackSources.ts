@@ -2,20 +2,30 @@ import { z } from "zod";
 
 const subtitleSchema = z.object({
   track_id: z.string().nullish(),
-  url: z.string(), label: z.string(),
-  language: z.string().nullish(), default: z.boolean().optional(),
-  forced: z.boolean().optional(), hearing_impaired: z.boolean().optional(),
+  url: z.string(),
+  label: z.string(),
+  language: z.string().nullish(),
+  default: z.boolean().optional(),
+  forced: z.boolean().optional(),
+  hearing_impaired: z.boolean().optional(),
 });
 
 export const playSourceSchema = z.object({
-  kind: z.string(), label: z.string(), url: z.string(),
+  kind: z.string(),
+  label: z.string(),
+  url: z.string(),
   playable_in_app: z.boolean().optional(),
-  app_scheme: z.string().nullish(), item_id: z.string().nullish(),
-  provider: z.string().nullish(), note: z.string().nullish(),
-  probe_ok: z.boolean().nullish(), probe_reason: z.string().nullish(),
-  mime_type: z.string().nullish(), subtitle_url: z.string().nullish(),
+  app_scheme: z.string().nullish(),
+  item_id: z.string().nullish(),
+  provider: z.string().nullish(),
+  note: z.string().nullish(),
+  probe_ok: z.boolean().nullish(),
+  probe_reason: z.string().nullish(),
+  mime_type: z.string().nullish(),
+  subtitle_url: z.string().nullish(),
   subtitles: z.array(subtitleSchema).optional(),
-  version_id: z.string().nullish(), source_id: z.string().nullish(),
+  version_id: z.string().nullish(),
+  source_id: z.string().nullish(),
 });
 
 export type Subtitle = z.infer<typeof subtitleSchema>;
@@ -29,12 +39,18 @@ export function channelVersionId(site: string, ep: { id: string; playlistId?: st
   return site === "queue" || site.startsWith("tvbox:") ? ep.id : JSON.stringify([ep.playlistId, ep.id]);
 }
 
-export function orderedSources(result: { sources: PlaySource[]; preferred?: PlaySource | null; chosen?: PlaySource | null }) {
+export function orderedSources(result: {
+  sources: PlaySource[];
+  preferred?: PlaySource | null;
+  chosen?: PlaySource | null;
+}) {
   const list = [...result.sources];
   const preferred = result.chosen ?? result.preferred;
   if (preferred) {
-    const index = list.findIndex(item => item.url === preferred.url &&
-      (!preferred.version_id || item.version_id === preferred.version_id));
+    const index = list.findIndex(
+      (item) =>
+        item.url === preferred.url && (!preferred.version_id || item.version_id === preferred.version_id),
+    );
     if (index > 0) list.unshift(list.splice(index, 1)[0]!);
   }
   return list;

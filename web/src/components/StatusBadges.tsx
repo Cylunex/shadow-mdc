@@ -14,14 +14,16 @@ export const StatusBadges = memo(function StatusBadges(props: Props) {
       wantList: Boolean(props.wantList),
       inCatalog: Boolean(props.inCatalog),
       hasLocalMedia: Boolean(props.hasLocalMedia),
-      embyLinked: props.embyLinked
-    })
+      embyLinked: props.embyLinked,
+    }),
   );
   if (badges.length === 0) return null;
   return (
     <div className="status-badges">
       {badges.map((badge) => (
-        <span key={badge} className={`status-badge status-${badge}`}>{badge}</span>
+        <span key={badge} className={`status-badge status-${badge}`}>
+          {badge}
+        </span>
       ))}
     </div>
   );

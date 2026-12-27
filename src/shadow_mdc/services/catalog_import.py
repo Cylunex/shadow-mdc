@@ -320,7 +320,8 @@ def _resolve_bundle_root(root: Path) -> _ResolvedBundle:
 
 def _unwrap_single_directory(root: Path) -> Path:
     children = [
-        path for path in root.iterdir()
+        path
+        for path in root.iterdir()
         if path.name.casefold() not in {".ds_store", "__macosx"} and not path.name.startswith("._")
     ]
     if len(children) == 1 and children[0].is_dir():
@@ -525,18 +526,14 @@ def _import_formal_works_from_portable_db(
     with sqlite3.connect(portable_db) as connection:
         connection.row_factory = sqlite3.Row
         tables = {
-            row["name"]
-            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            row["name"] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
         if "source_snapshots" not in tables:
             return 0
-        snapshot_cols = {
-            row["name"] for row in connection.execute("PRAGMA table_info(source_snapshots)")
-        }
+        snapshot_cols = {row["name"] for row in connection.execute("PRAGMA table_info(source_snapshots)")}
         work_id_col = "work_id" if "work_id" in snapshot_cols else "NULL AS work_id"
         rows = connection.execute(
-            f"SELECT provider, external_id, payload, {work_id_col} FROM source_snapshots "
-            "ORDER BY fetched_at"
+            f"SELECT provider, external_id, payload, {work_id_col} FROM source_snapshots ORDER BY fetched_at"
         ).fetchall()
         source_works = _load_portable_works(connection) if "works" in tables else {}
         for row in rows:
@@ -588,8 +585,15 @@ def _load_portable_works(connection: sqlite3.Connection) -> dict[str, dict[str, 
     wanted = [
         c
         for c in (
-            "id", "primary_code", "title", "original_title", "plot", "original_plot",
-            "tags", "field_sources", "field_locks",
+            "id",
+            "primary_code",
+            "title",
+            "original_title",
+            "plot",
+            "original_plot",
+            "tags",
+            "field_sources",
+            "field_locks",
         )
         if c in cols
     ]

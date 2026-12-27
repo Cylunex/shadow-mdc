@@ -36,8 +36,12 @@ _CATALOG_TABLES = (
 _RUNTIME_TABLES = ("libraries", "media_assets", "match_candidates", "task_runs")
 # Tables that carry a work_id FK; a partial export must prune the ones whose work is dropped.
 _CHILD_WORK_TABLES = (
-    "work_actors", "work_collections", "external_identities", "source_snapshots",
-    "catalog_work_organizations", "catalog_work_series",
+    "work_actors",
+    "work_collections",
+    "external_identities",
+    "source_snapshots",
+    "catalog_work_organizations",
+    "catalog_work_series",
 )
 _STATE_VERSION = 1
 DEFAULT_STATE_NAME = "export-manifest.json"
@@ -402,22 +406,16 @@ def _diff_state(
             set(current.portable_files),
         )
 
-    changed_actors = {
-        key for key, digest in current.actors.items() if baseline.actors.get(key) != digest
-    }
+    changed_actors = {key for key, digest in current.actors.items() if baseline.actors.get(key) != digest}
     changed_images = {
         key for key, digest in current.actor_images.items() if baseline.actor_images.get(key) != digest
     }
-    changed_works = {
-        key for key, digest in current.works.items() if baseline.works.get(key) != digest
-    }
+    changed_works = {key for key, digest in current.works.items() if baseline.works.get(key) != digest}
     changed_artwork = {
         key for key, digest in current.artwork_files.items() if baseline.artwork_files.get(key) != digest
     }
     changed_portable = {
-        key
-        for key, digest in current.portable_files.items()
-        if baseline.portable_files.get(key) != digest
+        key for key, digest in current.portable_files.items() if baseline.portable_files.get(key) != digest
     }
 
     if since is not None:
@@ -557,10 +555,15 @@ def _export_portable_files(
         source = source_data_dir / name
         if not source.is_file():
             continue
-        if not full and name not in changed_portable and name not in {
-            "non-jav-actors.json",
-            "non-jav-works.json",
-        }:
+        if (
+            not full
+            and name not in changed_portable
+            and name
+            not in {
+                "non-jav-actors.json",
+                "non-jav-works.json",
+            }
+        ):
             continue
         if name == "non-jav-actors.json" and not full:
             _write_filtered_actors(source, destination_data_dir / name, changed_actors)
@@ -743,8 +746,9 @@ def _clean_database(
                     continue
                 if keep_work_ids:
                     placeholders = ",".join("?" for _ in keep_work_ids)
-                    connection.execute(f'DELETE FROM "{table}" WHERE work_id NOT IN ({placeholders})',
-                                       tuple(keep_work_ids))
+                    connection.execute(
+                        f'DELETE FROM "{table}" WHERE work_id NOT IN ({placeholders})', tuple(keep_work_ids)
+                    )
                 else:
                     connection.execute(f'DELETE FROM "{table}"')
             if keep_work_ids:
@@ -777,15 +781,19 @@ def _clean_database(
                         "AND id NOT IN (SELECT series_id FROM catalog_work_series) "
                         "AND id NOT IN (SELECT collection_id FROM work_collections)"
                     )
-                    retained.extend((
-                        "SELECT id FROM catalog_series",
-                        "SELECT organization_id FROM catalog_series WHERE organization_id IS NOT NULL",
-                    ))
+                    retained.extend(
+                        (
+                            "SELECT id FROM catalog_series",
+                            "SELECT organization_id FROM catalog_series WHERE organization_id IS NOT NULL",
+                        )
+                    )
                 if _table_exists(connection, "catalog_organizations"):
-                    retained.extend((
-                        "SELECT id FROM catalog_organizations",
-                        "SELECT parent_id FROM catalog_organizations WHERE parent_id IS NOT NULL",
-                    ))
+                    retained.extend(
+                        (
+                            "SELECT id FROM catalog_organizations",
+                            "SELECT parent_id FROM catalog_organizations WHERE parent_id IS NOT NULL",
+                        )
+                    )
                 if _table_exists(connection, "catalog_work_organizations"):
                     retained.append("SELECT organization_id FROM catalog_work_organizations")
                 connection.execute(

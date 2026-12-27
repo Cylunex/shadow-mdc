@@ -20,9 +20,15 @@ def test_skill_auth_catalog_reads_and_idempotent_domain_changes(
     monkeypatch.setenv("SHADOW_MDC_REDIS_URL", "")
     with TestClient(app) as client:
         with app.state.runtime.database.session() as session:
-            session.add(Work(
-                id="work", title="Fixture", primary_code="ABC-123", family="jav", tags=["Amateur"],
-            ))
+            session.add(
+                Work(
+                    id="work",
+                    title="Fixture",
+                    primary_code="ABC-123",
+                    family="jav",
+                    tags=["Amateur"],
+                )
+            )
         path = "/api/skill/v1"
         assert client.get(path + "/catalog").status_code == 401
         assert client.get(path + "/catalog", headers={"Authorization": "Bearer wrong"}).status_code == 401
@@ -131,10 +137,12 @@ def test_catalog_health_counts_scope_once_and_pages_lightweight_rows(
         client.headers.update({"Authorization": "Bearer REPLACE_TEST_TOKEN", "X-Catalog-Owner": "test-owner"})
         database = app.state.runtime.database
         with database.session() as session:
-            session.add_all([
-                Work(id="a", title="First", family="jav", plot="Summary", tags=[]),
-                Work(id="b", title="Second", family="jav", tags=["Tag"]),
-            ])
+            session.add_all(
+                [
+                    Work(id="a", title="First", family="jav", plot="Summary", tags=[]),
+                    Work(id="b", title="Second", family="jav", tags=["Tag"]),
+                ]
+            )
 
         def report(**options: object) -> dict[str, object]:
             response = client.post(
@@ -159,11 +167,25 @@ def test_catalog_health_counts_scope_once_and_pages_lightweight_rows(
         assert all("works.reviews" not in sql for sql in statements)
         second = report(after=first["next"])
         assert first["next"] == "a" and second["next"] is None
-        assert first["missing"] == second["missing"] == {
-            "any": 2, "plot": 1, "cover": 2, "tags": 1, "year": 2, "duration": 2,
-        }
+        assert (
+            first["missing"]
+            == second["missing"]
+            == {
+                "any": 2,
+                "plot": 1,
+                "cover": 2,
+                "tags": 1,
+                "year": 2,
+                "duration": 2,
+            }
+        )
         assert first["items"] == [{"work_id": "a", "missing": ["any", "cover", "tags", "year", "duration"]}]
         assert second["items"] == [{"work_id": "b", "missing": ["any", "plot", "cover", "year", "duration"]}]
         assert report(work_id="b")["missing"] == {
-            "any": 1, "plot": 1, "cover": 1, "tags": 0, "year": 1, "duration": 1,
+            "any": 1,
+            "plot": 1,
+            "cover": 1,
+            "tags": 0,
+            "year": 1,
+            "duration": 1,
         }

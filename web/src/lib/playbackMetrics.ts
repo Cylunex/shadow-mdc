@@ -17,29 +17,47 @@ export function observePlayback(video: HTMLVideoElement, signal: AbortSignal) {
   };
   video.addEventListener("waiting", stall, options);
   video.addEventListener("stalled", stall, options);
-  video.addEventListener("error", () => { sample.failed = true; }, options);
-  video.addEventListener("playing", () => {
-    waiting = false;
-    if (!supported || frame != null || sample.frameMs != null) return;
-    frame = video.requestVideoFrameCallback(() => {
-      if (!signal.aborted) sample.frameMs = Math.round(performance.now() - started);
-    });
-  }, options);
-  signal.addEventListener("abort", () => {
-    if (frame != null) video.cancelVideoFrameCallback?.(frame);
-    sample.left = supported && sample.frameMs == null && !sample.failed;
-    if (performance.now() - started < 25 && sample.frameMs == null && !sample.failed) return;
-    recent.push(sample);
-    if (recent.length > 200) recent.shift();
-  }, { once: true });
+  video.addEventListener(
+    "error",
+    () => {
+      sample.failed = true;
+    },
+    options,
+  );
+  video.addEventListener(
+    "playing",
+    () => {
+      waiting = false;
+      if (!supported || frame != null || sample.frameMs != null) return;
+      frame = video.requestVideoFrameCallback(() => {
+        if (!signal.aborted) sample.frameMs = Math.round(performance.now() - started);
+      });
+    },
+    options,
+  );
+  signal.addEventListener(
+    "abort",
+    () => {
+      if (frame != null) video.cancelVideoFrameCallback?.(frame);
+      sample.left = supported && sample.frameMs == null && !sample.failed;
+      if (performance.now() - started < 25 && sample.frameMs == null && !sample.failed) return;
+      recent.push(sample);
+      if (recent.length > 200) recent.shift();
+    },
+    { once: true },
+  );
 }
 
 export function playbackMetrics() {
-  const frames = recent.flatMap(s => s.frameMs == null ? [] : [s.frameMs]).sort((a, b) => a - b);
+  const frames = recent.flatMap((s) => (s.frameMs == null ? [] : [s.frameMs])).sort((a, b) => a - b);
   const percentile = (p: number) => frames[Math.ceil(frames.length * p) - 1];
   return {
-    attempts: recent.length, frames: frames.length, p50: percentile(.5), p95: percentile(.95),
+    attempts: recent.length,
+    frames: frames.length,
+    p50: percentile(0.5),
+    p95: percentile(0.95),
     stalls: recent.reduce((n, s) => n + s.stalls, 0),
-    failed: recent.filter(s => s.failed).length, left: recent.filter(s => s.left).length,
+    failed: recent.filter((s) => s.failed).length,
+    left: recent.filter((s) => s.left).length,
   };
 }

@@ -19,14 +19,14 @@
 
 ## 开发入口
 
-使用 Python 3.12+、uv、Node.js、pnpm 和 just：
+使用 Python 3.12+、uv、Node.js（推荐 22.13+ LTS 或 24 LTS）、pnpm 和 just。
 
 ```bash
 just setup
 just dev
 ```
 
-本地 API 和 Web 开发地址由启动命令输出。验证入口：
+本地 API 和 Web 开发地址由启动命令输出。以下命令在项目根目录运行。
 
 ```bash
 just test
@@ -34,7 +34,10 @@ just check
 just build
 ```
 
-`just test` 包含 Python 测试与前端离线回归；`just check` 还包含 Python lint、类型检查及前端类型检查。
+`just test` 运行 Python 测试与前端离线回归。`just check` 还会检查前后端代码格式、静态规则和类型。
+
+在 `web/` 下运行 `pnpm format` 统一格式，运行 `pnpm check` 检查格式、Oxlint 规则和 TypeScript 类型。第三方脚本、构建产物与锁文件不参与格式化。
+
 实际运行配置、站点列表和凭据保存在本地忽略路径或独立运维目录；仓库仅保留脱敏示例。
 
 ## 文档索引

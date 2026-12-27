@@ -39,7 +39,9 @@ export const sceneHitSchema = z.object({
 });
 
 const sceneWorkSchema = z.object({
-  work_id: z.string(), title: z.string(), code: z.string().nullish(),
+  work_id: z.string(),
+  title: z.string(),
+  code: z.string().nullish(),
   hits: z.array(sceneHitSchema),
   text_rank: z.number().nullish(),
   image_rank: z.number().nullish(),

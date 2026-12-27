@@ -16,6 +16,7 @@ import os
 import secrets
 import time as time_module
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -101,9 +102,19 @@ OFFLINE_EXISTS_CODE = 10008
 # gone, and must not trigger export cleanup.
 FILE_GONE_CODES = frozenset({20013, 20018, 31003, 50015, 70005, 70008, 90008, 430004})
 # The access token itself is dead/garbled: refresh once, then retry the call.
-ACCESS_TOKEN_CODES = frozenset({
-    99, 990001, 40101032, 40140116, 40140119, 40140123, 40140124, 40140125, 40140126,
-})
+ACCESS_TOKEN_CODES = frozenset(
+    {
+        99,
+        990001,
+        40101032,
+        40140116,
+        40140119,
+        40140123,
+        40140124,
+        40140125,
+        40140126,
+    }
+)
 # "Too frequent" answers (590075 web, 40140117 refresh throttled): back off, don't refresh.
 THROTTLE_CODES = frozenset({590075, 40140117})
 # refreshToken answers with these when the refresh token itself is dead
@@ -810,8 +821,12 @@ class Pan115Client:
                 }
             )
         count = payload.get("count")
-        if (len(entries) != len(items_raw) or not isinstance(count, (int, str))
-                or not str(count).isdecimal() or str(payload.get("offset", offset)) != str(offset)):
+        if (
+            len(entries) != len(items_raw)
+            or not isinstance(count, (int, str))
+            or not str(count).isdecimal()
+            or str(payload.get("offset", offset)) != str(offset)
+        ):
             raise PanApiError("115 incomplete directory page or total")
         total = int(count)
         return {
@@ -1208,11 +1223,11 @@ class Pan115Client:
                 )
             ]
         found = VideoListing()
-        queue: list[tuple[str, str, int]] = [(str(root_id), name, 0)]
+        queue = deque([(str(root_id), name, 0)])
         seen = 0
         visited = {str(root_id)}
         while queue:
-            folder_id, prefix, depth = queue.pop(0)
+            folder_id, prefix, depth = queue.popleft()
             page = 1
             expected: int | None = None
             consumed = 0
@@ -1223,14 +1238,21 @@ class Pan115Client:
                 check_account()
                 items = listing.get("items")
                 total = listing.get("total")
-                if (not isinstance(items, list) or not isinstance(total, int)
-                        or isinstance(total, bool) or total < 0):
+                if (
+                    not isinstance(items, list)
+                    or not isinstance(total, int)
+                    or isinstance(total, bool)
+                    or total < 0
+                ):
                     found.complete = False
                     break
                 if expected is None:
                     expected = total
-                invalid = (total != expected or listing.get("directory_id", folder_id) != folder_id
-                           or listing.get("page", page) != page)
+                invalid = (
+                    total != expected
+                    or listing.get("directory_id", folder_id) != folder_id
+                    or listing.get("page", page) != page
+                )
                 for entry in items:
                     seen += 1
                     if seen > max_entries:
@@ -1241,9 +1263,15 @@ class Pan115Client:
                         continue
                     entry_name = str(entry.get("name") or "")
                     entry_id = str(entry.get("id") or "")
-                    if (not entry_id or not entry_name or entry_id in visited
-                            or entry_name in {".", ".."} or "/" in entry_name or "\\" in entry_name
-                            or entry.get("parent_id") not in (None, "", folder_id)):
+                    if (
+                        not entry_id
+                        or not entry_name
+                        or entry_id in visited
+                        or entry_name in {".", ".."}
+                        or "/" in entry_name
+                        or "\\" in entry_name
+                        or entry.get("parent_id") not in (None, "", folder_id)
+                    ):
                         invalid = True
                         continue
                     visited.add(entry_id)
@@ -1336,7 +1364,6 @@ class PanService:
             return settings.openlist_offline_path
         return settings.offline_directory_id
 
-
     def bump_auth_version(self) -> int:
         self._auth_version += 1
         return self._auth_version
@@ -1352,9 +1379,15 @@ class PanService:
             creds = self.openlist_credentials.load()
             account = creds.username or ("token" if creds.token else "") or (cfg.openlist_base_url or "")
             scope = self.openlist.read_scope()
-            binding = hashlib.sha256(json.dumps([
-                cfg.openlist_base_url, creds.token, None if creds.token else creds.username,
-            ]).encode()).hexdigest()
+            binding = hashlib.sha256(
+                json.dumps(
+                    [
+                        cfg.openlist_base_url,
+                        creds.token,
+                        None if creds.token else creds.username,
+                    ]
+                ).encode()
+            ).hexdigest()
             directory = cfg.openlist_offline_path or ""
         else:
             stored = self.credentials_store.load()
@@ -1383,7 +1416,6 @@ class PanService:
                 f"{before.directory_id}@v{before.auth_version})"
             )
         return result
-
 
     def open115_connected(self) -> bool:
         creds = self.credentials_store.load()
@@ -1663,9 +1695,7 @@ class PanService:
         session.state = state
         if state == "ok":
             try:
-                credentials = await client.exchange_token(
-                    uid=session.uid, code_verifier=session.verifier
-                )
+                credentials = await client.exchange_token(uid=session.uid, code_verifier=session.verifier)
                 # Enrich account meta when possible.
                 self.bump_auth_version()
                 client.bind_tokens(credentials)
@@ -1674,12 +1704,10 @@ class PanService:
                     credentials = credentials.model_copy(
                         update={
                             "user_id": (
-                                str(info.get("user_id") or info.get("uid") or "")
-                                or credentials.user_id
+                                str(info.get("user_id") or info.get("uid") or "") or credentials.user_id
                             ),
                             "user_name": (
-                                str(info.get("user_name") or info.get("name") or "")
-                                or credentials.user_name
+                                str(info.get("user_name") or info.get("name") or "") or credentials.user_name
                             ),
                         }
                     )

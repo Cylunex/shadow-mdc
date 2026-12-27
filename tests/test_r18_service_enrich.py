@@ -19,8 +19,12 @@ FIXTURE = json.loads((Path(__file__).parent / "fixtures/r18-service/record.json"
 
 def hit(code: str) -> dict[str, Any]:
     record = {
-        **FIXTURE, "code": code, "external_id": code.lower(),
-        "studio": "Fixture studio", "plot": "Fixture synopsis", "language": "ja",
+        **FIXTURE,
+        "code": code,
+        "external_id": code.lower(),
+        "studio": "Fixture studio",
+        "plot": "Fixture synopsis",
+        "language": "ja",
         "tags": ["Fixture tag"],
     }
     return {"query": code, "found": True, "record": record}
@@ -51,7 +55,9 @@ async def test_batch_preserves_order_duplicates_and_misses() -> None:
         result = await provider.search_batch(queries)
         assert attempts == 2
         assert [item.record.code if item.record else None for item in result] == [
-            queries[0], None, queries[2],
+            queries[0],
+            None,
+            queries[2],
         ]
         assert not any(item.identity_conflict for item in result)
         for invalid in ((), ("FIXTURE-123",) * 101, ("FC2-123456",), ("unknown",)):
@@ -73,7 +79,8 @@ async def test_batch_preserves_order_duplicates_and_misses() -> None:
 )
 async def test_malformed_batch_is_a_failure(items: list[dict[str, Any]]) -> None:
     provider = R18ServiceProvider(
-        CONFIG, transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"results": items})),
+        CONFIG,
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"results": items})),
     )
     try:
         with pytest.raises(ProviderError) as error:
@@ -91,14 +98,21 @@ async def test_backfill_dry_run_and_partial_failure_preserve_manual_fields(tmp_p
     start = datetime(2026, 11, 27, tzinfo=UTC)
     with database.session() as session:
         original = Work(
-            title="Existing title", family="jav", primary_code=first, created_at=start,
-            actors=["Edited cast"], tags=["Existing tag"], field_locks=["plot"],
+            title="Existing title",
+            family="jav",
+            primary_code=first,
+            created_at=start,
+            actors=["Edited cast"],
+            tags=["Existing tag"],
+            field_locks=["plot"],
             artwork=[{"kind": "poster", "url": "https://images.example.com/local.jpg"}],
         )
         session.add(original)
         session.add_all(
             Work(
-                title="Existing title", family="jav", primary_code=f"OTHER-{100 + idx}",
+                title="Existing title",
+                family="jav",
+                primary_code=f"OTHER-{100 + idx}",
                 created_at=start - timedelta(seconds=idx + 1),
             )
             for idx in range(100)
@@ -169,12 +183,19 @@ async def test_backfill_counts_only_new_covers_and_preserves_samples(tmp_path: P
     database.initialize()
     sample = {"kind": "sample", "local_path": "/REPLACE_CACHE/still.jpg"}
     with database.session() as session:
-        session.add_all([
-            Work(title="Eligible", family="jav", primary_code="TEST-101", artwork=[sample]),
-            Work(title="No provider cover", family="jav", primary_code="TEST-102", artwork=[sample]),
-            Work(title="Manual", family="jav", primary_code="TEST-103", artwork=[sample],
-                 field_sources={"artwork": "manual"}),
-        ])
+        session.add_all(
+            [
+                Work(title="Eligible", family="jav", primary_code="TEST-101", artwork=[sample]),
+                Work(title="No provider cover", family="jav", primary_code="TEST-102", artwork=[sample]),
+                Work(
+                    title="Manual",
+                    family="jav",
+                    primary_code="TEST-103",
+                    artwork=[sample],
+                    field_sources={"artwork": "manual"},
+                ),
+            ]
+        )
 
     def serve(request: httpx.Request) -> httpx.Response:
         results = [hit(code) for code in json.loads(request.content)["codes"]]

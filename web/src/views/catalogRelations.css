@@ -14,9 +14,16 @@
   flex-wrap: wrap;
   padding: 10px 0;
 }
-.catalog-relations .relation-line + .relation-line { border-top: 1px solid #ffffff12; }
-.catalog-relations .relation-line > :is(span, div, input) { flex: 1 1 200px; min-width: 0; }
-.catalog-relations .relation-line > button { flex: none; }
+.catalog-relations .relation-line + .relation-line {
+  border-top: 1px solid #ffffff12;
+}
+.catalog-relations .relation-line > :is(span, div, input) {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.catalog-relations .relation-line > button {
+  flex: none;
+}
 .catalog-relations .relation-preview {
   margin-block: 12px;
   background: var(--accent-soft);
@@ -35,9 +42,16 @@
   color: var(--mint);
   border-color: currentColor;
 }
-.actor-filmography small { color: var(--secondary-text); }
-.actor-filmography .relation-evidence { display: block; }
-.actor-filmography .relation-editor { padding-block: 12px; border-top: 1px solid #ffffff12; }
+.actor-filmography small {
+  color: var(--secondary-text);
+}
+.actor-filmography .relation-evidence {
+  display: block;
+}
+.actor-filmography .relation-editor {
+  padding-block: 12px;
+  border-top: 1px solid #ffffff12;
+}
 .actor-filmography .relation-fields {
   display: grid;
   gap: 10px;
@@ -46,13 +60,23 @@
   border: none;
   min-width: 0;
 }
-.actor-filmography .relation-fields label { display: grid; gap: 6px; min-width: 0; }
+.actor-filmography .relation-fields label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
 .actor-filmography .relation-fields label > :is(input, select, textarea) {
   min-width: 0;
   width: 100%;
 }
-.actor-filmography .relation-full { grid-column: 1 / -1; }
+.actor-filmography .relation-full {
+  grid-column: 1 / -1;
+}
 @media (max-width: 560px) {
-  .actor-filmography { padding-inline: 12px; }
-  .actor-filmography .relation-line { align-items: flex-start; }
+  .actor-filmography {
+    padding-inline: 12px;
+  }
+  .actor-filmography .relation-line {
+    align-items: flex-start;
+  }
 }

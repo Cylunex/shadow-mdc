@@ -149,9 +149,7 @@ class PlaybackSitesFile(BaseModel):
     # Bounded multi-source resolve (LumenBox-inspired budget; rewritten).
     resolve_budget_ms: int = Field(default=_DEFAULT_RESOLVE_BUDGET_MS, ge=500, le=120_000)
     m3u8_probe_enabled: bool = True
-    m3u8_probe_timeout_seconds: float = Field(
-        default=_DEFAULT_M3U8_PROBE_TIMEOUT_S, ge=0.5, le=30.0
-    )
+    m3u8_probe_timeout_seconds: float = Field(default=_DEFAULT_M3U8_PROBE_TIMEOUT_S, ge=0.5, le=30.0)
     m3u8_max_bytes: int = Field(default=_DEFAULT_M3U8_MAX_BYTES, ge=1024, le=2_000_000)
 
 
@@ -199,11 +197,7 @@ def load_sites_from_settings(
 
 def expand_site_url(template: str, code: str) -> str:
     c = code.strip()
-    return (
-        template.replace("{code_lower}", c.lower())
-        .replace("{code_upper}", c.upper())
-        .replace("{code}", c)
-    )
+    return template.replace("{code_lower}", c.lower()).replace("{code_upper}", c.upper()).replace("{code}", c)
 
 
 def type_name_banned(type_name: str | None) -> bool:
@@ -248,11 +242,13 @@ def matches_work_code(value: str, code: str) -> bool:
     parts = re.fullmatch(r"([A-Za-z]+)[- _]?(\d+)", code)
     if parts is None:
         return bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(code)}(?![A-Za-z0-9])", value, re.I))
-    return bool(re.search(
-        rf"(?<![A-Za-z0-9]){re.escape(parts[1])}[- _]?{re.escape(parts[2])}(?![A-Za-z0-9])",
-        value, re.I,
-    ))
-
+    return bool(
+        re.search(
+            rf"(?<![A-Za-z0-9]){re.escape(parts[1])}[- _]?{re.escape(parts[2])}(?![A-Za-z0-9])",
+            value,
+            re.I,
+        )
+    )
 
 
 def _score_item(item: dict[str, Any], code: str) -> int:
@@ -260,9 +256,7 @@ def _score_item(item: dict[str, Any], code: str) -> int:
         return 0
     name = str(item.get("Name") or "")
     path = str(item.get("Path") or "")
-    return (100 if matches_work_code(name, code) else 0) + (
-        40 if matches_work_code(path, code) else 0
-    )
+    return (100 if matches_work_code(name, code) else 0) + (40 if matches_work_code(path, code) else 0)
 
 
 async def resolve_emby_item(
@@ -313,7 +307,6 @@ async def resolve_emby_item(
     return matching[0]
 
 
-
 @dataclass(frozen=True, slots=True)
 class VodTrack:
     url: str
@@ -344,17 +337,25 @@ def extract_vod_tracks(value: str | None, groups: str | None = None) -> list[Vod
                 # A malformed host or port must not discard the other parts of this release.
                 continue
             seen.add(url)
-            identity = (group_name + ":" + label.strip() if group_name and label.strip()
-                        else label.strip() + ":" + parsed.path)
+            identity = (
+                group_name + ":" + label.strip()
+                if group_name and label.strip()
+                else label.strip() + ":" + parsed.path
+            )
             tracks.append(VodTrack(url=url, identity=identity, label=label.strip()))
     counts: dict[str, int] = {}
     for track in tracks:
         counts[track.identity] = counts.get(track.identity, 0) + 1
-    return [VodTrack(
-        url=track.url, label=track.label,
-        identity=track.identity if counts[track.identity] == 1
-        else track.identity + ":" + hashlib.sha256(track.url.encode()).hexdigest()[:16],
-    ) for track in tracks]
+    return [
+        VodTrack(
+            url=track.url,
+            label=track.label,
+            identity=track.identity
+            if counts[track.identity] == 1
+            else track.identity + ":" + hashlib.sha256(track.url.encode()).hexdigest()[:16],
+        )
+        for track in tracks
+    ]
 
 
 def extract_m3u8_urls(vod_play_url: str | None) -> list[str]:
@@ -531,25 +532,32 @@ async def probe_m3u8_url(
 
 
 async def probe_video_url(
-    client: httpx.AsyncClient, url: str, *, timeout_seconds: float,
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    timeout_seconds: float,
 ) -> M3u8ProbeResult:
     """Verify a bounded prefix while leaving the actual stream to the client."""
     started = time.monotonic()
     try:
         async with client.stream(
-            "GET", url, headers={"Range": "bytes=0-1023"},
-            timeout=timeout_seconds, follow_redirects=True,
+            "GET",
+            url,
+            headers={"Range": "bytes=0-1023"},
+            timeout=timeout_seconds,
+            follow_redirects=True,
         ) as response:
             if response.status_code not in (200, 206):
                 return M3u8ProbeResult(ok=False, reason=f"http_{response.status_code}")
             prefix = bytearray()
             async for chunk in response.aiter_bytes():
-                prefix.extend(chunk[:1024 - len(prefix)])
+                prefix.extend(chunk[: 1024 - len(prefix)])
                 if len(prefix) >= 1024:
                     break
             valid = prefix[4:8] == b"ftyp" or prefix[:4] == b"\x1aE\xdf\xa3"
             return M3u8ProbeResult(
-                ok=valid, reason="ok" if valid else "invalid_video",
+                ok=valid,
+                reason="ok" if valid else "invalid_video",
                 elapsed_ms=int((time.monotonic() - started) * 1000),
             )
     except (httpx.HTTPError, httpx.InvalidURL):
@@ -557,7 +565,11 @@ async def probe_video_url(
 
 
 async def _probe_source(
-    client: httpx.AsyncClient, source: PlaySource, *, timeout: float, max_bytes: int,
+    client: httpx.AsyncClient,
+    source: PlaySource,
+    *,
+    timeout: float,
+    max_bytes: int,
 ) -> M3u8ProbeResult:
     try:
         async with asyncio.timeout(timeout):
@@ -631,7 +643,8 @@ def _vod_sources(provider: VodProviderConfig, rows: list[object], code: str) -> 
             continue
 
         for track in extract_vod_tracks(
-            str(row.get("vod_play_url") or ""), str(row.get("vod_play_from") or ""),
+            str(row.get("vod_play_url") or ""),
+            str(row.get("vod_play_from") or ""),
         ):
             url = track.url
             path = urlsplit(url).path.lower()
@@ -642,10 +655,13 @@ def _vod_sources(provider: VodProviderConfig, rows: list[object], code: str) -> 
                 PlaySource(
                     kind="direct_video" if path.endswith((".mp4", ".webm", ".mkv")) else "vod_m3u8",
                     mime_type=(
-                        "video/mp4" if path.endswith(".mp4") else
-                        "video/webm" if path.endswith(".webm") else
-                        "video/x-matroska" if path.endswith(".mkv") else
-                        "application/vnd.apple.mpegurl"
+                        "video/mp4"
+                        if path.endswith(".mp4")
+                        else "video/webm"
+                        if path.endswith(".webm")
+                        else "video/x-matroska"
+                        if path.endswith(".mkv")
+                        else "application/vnd.apple.mpegurl"
                     ),
                     label=f"{provider.name}: {title[:60] or code} {track.label}".strip(),
                     url=url,
@@ -819,7 +835,10 @@ async def resolve_play(
                 try:
                     async with asyncio.timeout(search_timeout):
                         candidates = await search_vod_provider(
-                            provider, active_vod, code=code, timeout_seconds=search_timeout,
+                            provider,
+                            active_vod,
+                            code=code,
+                            timeout_seconds=search_timeout,
                         )
                 except Exception as exc:  # Isolate flaky upstreams.
                     logger.info("playback: vod provider %s failed", provider.name)
@@ -870,7 +889,10 @@ async def resolve_play(
                         )
                         probe_timeout = min(provider_probe, remaining, max(0.4, remaining - 0.1))
                         probe = await _probe_source(
-                            active_vod, cand, timeout=probe_timeout, max_bytes=sites.m3u8_max_bytes,
+                            active_vod,
+                            cand,
+                            timeout=probe_timeout,
+                            max_bytes=sites.m3u8_max_bytes,
                         )
                         if not probe.ok:
                             failures.append(
@@ -885,10 +907,12 @@ async def resolve_play(
                             continue
                     # Probing changes availability only. Keep the source identity and format
                     # used by mobile history, handoff and URL renewal.
-                    gated = cand.model_copy(update={
-                        "probe_ok": True if sites.m3u8_probe_enabled else None,
-                        "probe_reason": "ok" if sites.m3u8_probe_enabled else "probe_skipped",
-                    })
+                    gated = cand.model_copy(
+                        update={
+                            "probe_ok": True if sites.m3u8_probe_enabled else None,
+                            "probe_reason": "ok" if sites.m3u8_probe_enabled else "probe_skipped",
+                        }
+                    )
                     seen_urls.add(gated.url)
                     sources.append(gated)
                 if len(seen_urls) >= source_cap:

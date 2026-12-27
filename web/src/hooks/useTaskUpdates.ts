@@ -17,7 +17,9 @@ type Options = {
 export function useTaskUpdates({ enabled, onChanged, onTasksSnapshot }: Options): boolean {
   const [live, setLive] = useState(false);
   const callbacks = useRef({ onChanged, onTasksSnapshot });
-  useEffect(() => { callbacks.current = { onChanged, onTasksSnapshot }; }, [onChanged, onTasksSnapshot]);
+  useEffect(() => {
+    callbacks.current = { onChanged, onTasksSnapshot };
+  }, [onChanged, onTasksSnapshot]);
 
   useEffect(() => {
     setLive(false);
@@ -39,7 +41,9 @@ export function useTaskUpdates({ enabled, onChanged, onTasksSnapshot }: Options)
     const startPolling = () => {
       if (polling !== undefined) return;
       void refresh();
-      polling = window.setInterval(() => { void refresh(); }, 2500);
+      polling = window.setInterval(() => {
+        void refresh();
+      }, 2500);
     };
     const stopPolling = () => {
       if (polling !== undefined) window.clearInterval(polling);

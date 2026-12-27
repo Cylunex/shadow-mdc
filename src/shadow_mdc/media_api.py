@@ -70,11 +70,20 @@ def _card_query(*, detail: bool = False) -> Select[tuple[Work, int | None]]:
     return (
         select(Work, WorkTaxonomy.release_year)
         .outerjoin(WorkTaxonomy, WorkTaxonomy.work_id == Work.id)
-        .options(load_only(
-            Work.id, Work.title, Work.primary_code, Work.actors, Work.release_date,
-            Work.rating_value, Work.rating_max, Work.runtime_seconds,
-            Work.plot if detail else Work.created_at, raiseload=True,
-        ))
+        .options(
+            load_only(
+                Work.id,
+                Work.title,
+                Work.primary_code,
+                Work.actors,
+                Work.release_date,
+                Work.rating_value,
+                Work.rating_max,
+                Work.runtime_seconds,
+                Work.plot if detail else Work.created_at,
+                raiseload=True,
+            )
+        )
     )
 
 
@@ -95,7 +104,6 @@ class OnlinePlan(BaseModel):
 
 class BindingChoice(BaseModel):
     item_id: str
-
 
 
 class EmbyItem(BaseModel):
@@ -173,27 +181,53 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
 
     def card(work: Work, explicit_year: int | None, *, detail: bool = False) -> MediaCard:
         return MediaCard(
-            id=work.id, title=work.title, code=work.primary_code,
-            overview=work.plot if detail else None, actors=work.actors,
+            id=work.id,
+            title=work.title,
+            code=work.primary_code,
+            overview=work.plot if detail else None,
+            actors=work.actors,
             year=explicit_year or (work.release_date.year if work.release_date else None),
-            rating_value=work.rating_value, rating_max=work.rating_max,
+            rating_value=work.rating_value,
+            rating_max=work.rating_max,
             duration_ms=work.runtime_seconds * 1000 if work.runtime_seconds else None,
             poster=f"/api/media/v1/works/{work.id}/poster",
         )
 
     @router.get("/capabilities")
     def capabilities() -> dict[str, object]:
-        return {"api_version": 1, "features": [
-            "browse", "search", "detail", "emby", "binding", "catalog", "playback_plan",
-            "people_v2", "people_cards_paged", "playlists", "organizations", "media_mime",
-            "tvbox_v1", "tvbox_groups", "tvbox_stream", "work_filters", "work_subtitles",
-            "playlist_pages_v1", "swipe_v1", "queue_v1",
-            "swipe_episodes_v1", "swipe_feed_retries_v1", "tvbox_playback_policy_v1",
-        ]}
+        return {
+            "api_version": 1,
+            "features": [
+                "browse",
+                "search",
+                "detail",
+                "emby",
+                "binding",
+                "catalog",
+                "playback_plan",
+                "people_v2",
+                "people_cards_paged",
+                "playlists",
+                "organizations",
+                "media_mime",
+                "tvbox_v1",
+                "tvbox_groups",
+                "tvbox_stream",
+                "work_filters",
+                "work_subtitles",
+                "playlist_pages_v1",
+                "swipe_v1",
+                "queue_v1",
+                "swipe_episodes_v1",
+                "swipe_feed_retries_v1",
+                "tvbox_playback_policy_v1",
+            ],
+        }
 
     @router.get("/works", response_model=MediaPage)
     def works(
-        request: Request, q: Annotated[str, Query(max_length=200)] = "",
+        request: Request,
+        q: Annotated[str, Query(max_length=200)] = "",
         cursor: Annotated[str | None, Query(max_length=2048)] = None,
         limit: Annotated[int, Query(ge=1, le=100)] = 60,
     ) -> MediaPage:
@@ -206,10 +240,12 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 if not isinstance(stamp, str) or not isinstance(work_id, str) or scope != query_hash:
                     raise ValueError("query changed")
                 created = datetime.fromisoformat(stamp)
-                statement = statement.where(or_(
-                    Work.created_at < created,
-                    and_(Work.created_at == created, Work.id < work_id),
-                ))
+                statement = statement.where(
+                    or_(
+                        Work.created_at < created,
+                        and_(Work.created_at == created, Work.id < work_id),
+                    )
+                )
             except (ValueError, TypeError, KeyError) as exc:
                 raise HTTPException(400, "invalid cursor") from exc
         statement = statement.order_by(Work.created_at.desc(), Work.id.desc()).limit(limit + 1)
@@ -226,9 +262,11 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             next_cursor = None
             if len(rows) > limit:
                 last = page[-1][0]
-                next_cursor = base64.urlsafe_b64encode(json.dumps(
-                    [last.created_at.isoformat(), last.id, query_hash],
-                ).encode()).decode()
+                next_cursor = base64.urlsafe_b64encode(
+                    json.dumps(
+                        [last.created_at.isoformat(), last.id, query_hash],
+                    ).encode()
+                ).decode()
             return MediaPage(items=items, next_cursor=next_cursor)
 
     @router.get("/works/{work_id}", response_model=MediaCard)
@@ -256,7 +294,9 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
         try:
             response = await app.http.get(
                 f"{settings.base_url.rstrip('/')}/{path}",
-                headers={"X-Emby-Token": settings.api_key}, params=params, timeout=12,
+                headers={"X-Emby-Token": settings.api_key},
+                params=params,
+                timeout=12,
             )
             if response.status_code == 404:
                 raise HTTPException(404, "Emby item no longer exists")
@@ -274,9 +314,15 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
     async def emby_item(request: Request, item_id: str) -> EmbyItem:
         # Emby exposes account-independent exact lookup through GET /Items?Ids=...
         # GET /Items/{id} is not the user-item detail endpoint.
-        payload = await emby_get(request, "Items", {
-            "Ids": item_id, "Recursive": "true", "Limit": "2",
-        })
+        payload = await emby_get(
+            request,
+            "Items",
+            {
+                "Ids": item_id,
+                "Recursive": "true",
+                "Limit": "2",
+            },
+        )
         matches = [item for item in _emby_page(payload).items if item.id == item_id]
         if len(matches) != 1:
             raise HTTPException(404, "Emby item no longer exists")
@@ -304,14 +350,23 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                     raise
         if not primary_code:
             raise HTTPException(409, "请选择一次 Emby 条目以建立关联")
-        payload = await emby_get(request, "Items", {
-            "SearchTerm": primary_code, "Recursive": "true",
-            "IncludeItemTypes": "Movie,Video,Episode", "Fields": "Path", "Limit": "100",
-        })
+        payload = await emby_get(
+            request,
+            "Items",
+            {
+                "SearchTerm": primary_code,
+                "Recursive": "true",
+                "IncludeItemTypes": "Movie,Video,Episode",
+                "Fields": "Path",
+                "Limit": "100",
+            },
+        )
         page = _emby_page(payload)
-        matches = [item for item in page.items
-                   if item.type in ("Movie", "Video", "Episode")
-                   and matches_work_code(item.name, primary_code)]
+        matches = [
+            item
+            for item in page.items
+            if item.type in ("Movie", "Video", "Episode") and matches_work_code(item.name, primary_code)
+        ]
         with runtime(request).database.session() as session:
             # Take the writer lock only after remote I/O, then check for a newer binding.
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
@@ -334,19 +389,30 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
 
     @router.get("/works/{work_id}/emby-candidates")
     async def candidates(
-        work_id: str, request: Request, q: Annotated[str, Query(max_length=200)] = "",
+        work_id: str,
+        request: Request,
+        q: Annotated[str, Query(max_length=200)] = "",
     ) -> list[EmbyCandidate]:
         with runtime(request).database.session() as session:
             work = session.get(Work, work_id)
             if work is None:
                 raise HTTPException(404, "work not found")
             query = q.strip()[:200] or work.primary_code or work.title
-        payload = await emby_get(request, "Items", {
-            "SearchTerm": query, "Recursive": "true",
-            "IncludeItemTypes": "Movie,Video,Episode", "Limit": "50",
-        })
-        return [EmbyCandidate(id=item.id, title=item.name) for item in _emby_page(payload).items
-                if item.type in ("Movie", "Video", "Episode")]
+        payload = await emby_get(
+            request,
+            "Items",
+            {
+                "SearchTerm": query,
+                "Recursive": "true",
+                "IncludeItemTypes": "Movie,Video,Episode",
+                "Limit": "50",
+            },
+        )
+        return [
+            EmbyCandidate(id=item.id, title=item.name)
+            for item in _emby_page(payload).items
+            if item.type in ("Movie", "Video", "Episode")
+        ]
 
     @router.put("/works/{work_id}/binding", response_model=EmbyTarget)
     async def bind(work_id: str, choice: BindingChoice, request: Request) -> EmbyTarget:
@@ -361,15 +427,20 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                 raise HTTPException(404, "work not found")
             target = EmbyTarget(server_id=instance, item_id=choice.item_id)
             statement = insert(MediaEmbyBinding).values(work_id=work_id, **target.model_dump())
-            session.execute(statement.on_conflict_do_update(
-                index_elements=["work_id"], set_=target.model_dump(),
-            ))
+            session.execute(
+                statement.on_conflict_do_update(
+                    index_elements=["work_id"],
+                    set_=target.model_dump(),
+                )
+            )
         return target
 
     def subtitles(app: Runtime, work_id: str) -> list[WorkSubtitle]:
         with app.database.session() as session:
-            return [track.public(f"/api/media/v1/works/{work_id}/subtitles/{key}")
-                    for key, track in _work_sidecars(session, work_id).items()]
+            return [
+                track.public(f"/api/media/v1/works/{work_id}/subtitles/{key}")
+                for key, track in _work_sidecars(session, work_id).items()
+            ]
 
     @router.get("/works/{work_id}/subtitles/{key}")
     def subtitle(work_id: str, key: str, request: Request) -> Response:
@@ -378,15 +449,18 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
         if track is not None:
             try:
                 content = read_webvtt(track.path)
-                return Response(content, media_type="text/vtt",
-                                headers={"Cache-Control": "private, no-store"})
+                return Response(
+                    content, media_type="text/vtt", headers={"Cache-Control": "private, no-store"}
+                )
             except (OSError, ValueError):
                 pass
         raise HTTPException(404, "subtitle unavailable")
 
     @router.post("/works/{work_id}/plan", response_model=OnlinePlan)
     async def playback_plan(
-        work_id: str, request: Request, online: bool = False,
+        work_id: str,
+        request: Request,
+        online: bool = False,
         version_id: Annotated[str | None, Query(pattern=r"^[A-Za-z0-9_-]{1,128}$")] = None,
     ) -> OnlinePlan:
         if not online and version_id is None:
@@ -406,15 +480,20 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
         media = app.media_server_store.load().model_copy(update={"enabled": False})
         sites_path = app.settings.playback_sites_path
         result = await resolve_play(
-            work_id=work_id, code=code, title=title, media=media,
+            work_id=work_id,
+            code=code,
+            title=title,
+            media=media,
             sites=load_sites_from_settings(
                 PlaybackSettings(sites_path=str(sites_path) if sites_path else None),
                 data_dir=app.settings.data_dir,
             ),
-            client=app.http, version_id=version_id,
+            client=app.http,
+            version_id=version_id,
         )
-        sources = [source for source in result.sources
-                   if source.playable_in_app and source.probe_ok is not False]
+        sources = [
+            source for source in result.sources if source.playable_in_app and source.probe_ok is not False
+        ]
         tracks = await run_in_threadpool(subtitles, app, work_id) if sources else []
         return OnlinePlan(sources=sources, subtitles=tracks)
 

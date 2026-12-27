@@ -49,9 +49,7 @@ class OfflineEnqueueError(Exception):
         self.status_code = status_code
 
 
-def resolve_offline_directory(
-    pan: PanService, directory_id: str | None, *, backend: str
-) -> str | None:
+def resolve_offline_directory(pan: PanService, directory_id: str | None, *, backend: str) -> str | None:
     """Resolve a per-task target, keeping historical default configuration compatible."""
 
     if directory_id is None:
@@ -86,14 +84,10 @@ def default_work_directory(
     return f"{root}/{period}/{code}"
 
 
-def check_offline_directory(
-    *, expected: str, backend: str, actual: str, actual_backend: str | None
-) -> None:
+def check_offline_directory(*, expected: str, backend: str, actual: str, actual_backend: str | None) -> None:
     if backend != (actual_backend or "115_open") or expected.rstrip("/") != actual.rstrip("/"):
         provider = "OpenList" if actual_backend == "openlist" else "115"
-        raise OfflineEnqueueError(
-            f"已有离线任务使用 {provider} 目录 {actual}。请查看原任务", status_code=409
-        )
+        raise OfflineEnqueueError(f"已有离线任务使用 {provider} 目录 {actual}。请查看原任务", status_code=409)
 
 
 async def enqueue_work_offline(
@@ -171,7 +165,9 @@ async def enqueue_work_offline(
             raise OfflineEnqueueError("离线后端已切换。请重新选择目录", status_code=409)
         if retain_work_task and (retained := repo.find_retained_pan_offline_task(work_id)) is not None:
             return OfflineEnqueueResult(
-                task=retained, created=False, reused_running=retained.status == "running",
+                task=retained,
+                created=False,
+                reused_running=retained.status == "running",
                 reused_completed=retained.status != "running",
             )
         if info_hash_hint:
@@ -182,19 +178,30 @@ async def enqueue_work_offline(
             if matching is not None and matching.status in {"running", "done", "completed"}:
                 if directory_id is not None:
                     check_offline_directory(
-                        expected=target, backend=backend, actual=matching.directory_id,
+                        expected=target,
+                        backend=backend,
+                        actual=matching.directory_id,
                         actual_backend=matching.backend,
                     )
                 if existing is not None:
                     return OfflineEnqueueResult(
-                        task=existing, created=False, reused_running=existing.status == "running",
+                        task=existing,
+                        created=False,
+                        reused_running=existing.status == "running",
                         reused_completed=existing.status != "running",
                     )
             # Release the read transaction before waiting on the remote backend.
             repo._session.commit()
         result = await _submit_and_track(
-            repo, pan, work_id, backend=backend, directory_id=target, url=resolved_url,
-            magnet_id=resolved_magnet_id, info_hash_hint=info_hash_hint, work_code=work_code,
+            repo,
+            pan,
+            work_id,
+            backend=backend,
+            directory_id=target,
+            url=resolved_url,
+            magnet_id=resolved_magnet_id,
+            info_hash_hint=info_hash_hint,
+            work_code=work_code,
             ensure_directory=target != base,
         )
         repo._session.commit()
@@ -202,14 +209,26 @@ async def enqueue_work_offline(
 
 
 async def _submit_and_track(
-    repo: Repository, pan: PanService, work_id: str, *, backend: str, directory_id: str,
-    url: str, magnet_id: str | None, info_hash_hint: str | None, work_code: str | None,
+    repo: Repository,
+    pan: PanService,
+    work_id: str,
+    *,
+    backend: str,
+    directory_id: str,
+    url: str,
+    magnet_id: str | None,
+    info_hash_hint: str | None,
+    work_code: str | None,
     ensure_directory: bool,
 ) -> OfflineEnqueueResult:
     try:
         submit_result = await pan.submit_offline_url(
-            url, directory_id=directory_id, info_hash_hint=info_hash_hint,
-            work_code=work_code, expected_backend=backend, ensure_directory=ensure_directory,
+            url,
+            directory_id=directory_id,
+            info_hash_hint=info_hash_hint,
+            work_code=work_code,
+            expected_backend=backend,
+            ensure_directory=ensure_directory,
         )
     except PanNotConfiguredError as exc:
         raise OfflineEnqueueError(str(exc), status_code=400) from exc
@@ -232,9 +251,7 @@ async def _submit_and_track(
     raw_task_id = submit_result.get("remote_task_id") if backend == "openlist" else None
     remote_task_id = str(raw_task_id) if raw_task_id else None
 
-    recovery = seed_recovery(
-        info_hash=info_hash, magnet_id=magnet_id, url=url
-    )
+    recovery = seed_recovery(info_hash=info_hash, magnet_id=magnet_id, url=url)
     recovery.existing_result_pending = bool(submit_result.get("already_exists"))
     task_status = "running"
     task_progress = 0.0
@@ -243,7 +260,9 @@ async def _submit_and_track(
     if existing is not None:
         if existing.status in {"running", "done", "completed"}:
             return OfflineEnqueueResult(
-                task=existing, created=False, reused_running=existing.status == "running",
+                task=existing,
+                created=False,
+                reused_running=existing.status == "running",
                 reused_completed=existing.status != "running",
             )
         existing.status = task_status

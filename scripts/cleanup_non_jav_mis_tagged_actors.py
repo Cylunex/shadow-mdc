@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.enums import ContentFamily
 from shadow_mdc.reference_models import catalog_rules
 from shadow_mdc.services.non_jav_actor_catalog import (
@@ -75,6 +76,7 @@ class CleanupReport:
     sqlite_actors_deleted: int = 0
     sqlite_links_deleted: int = 0
     images_deleted: int = 0
+    image_files: list[str] = field(default_factory=list)
     collections_seeded: dict[str, int] = field(default_factory=dict)
     leftover_suspects: list[str] = field(default_factory=list)
     by_reason: dict[str, int] = field(default_factory=dict)
@@ -95,6 +97,7 @@ class CleanupReport:
             "sqlite_actors_deleted": self.sqlite_actors_deleted,
             "sqlite_links_deleted": self.sqlite_links_deleted,
             "images_deleted": self.images_deleted,
+            "image_files": self.image_files,
             "collections_seeded": self.collections_seeded,
             "leftover_suspects": self.leftover_suspects,
         }
@@ -195,6 +198,27 @@ def _merge_aliases_into(
     return catalog.model_copy(update={"actors": tuple(retained)})
 
 
+def _clean_cast(
+    actors: list[object], removed: set[str], studios: set[str], merges: dict[str, str]
+) -> tuple[list[str], int, str | None]:
+    """Use the same normalized names for JSON, SQLite and the unique actor links."""
+    result: dict[str, str] = {}
+    promoted = None
+    unlinked = 0
+    for raw in actors:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        name = merges.get(normalize(raw), raw.strip())
+        key = normalize(name)
+        if key in removed:
+            unlinked += 1
+            if key in studios and not promoted:
+                promoted = name
+        else:
+            result.setdefault(key, name)
+    return list(result.values()), unlinked, promoted
+
+
 def _clean_works_json(
     payload: dict[str, object],
     *,
@@ -208,32 +232,16 @@ def _clean_works_json(
     unlinked = 0
     promoted = 0
     for item in works:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or item.get("family") == ContentFamily.JAV.value:
             continue
         actors = item.get("actors")
         if not isinstance(actors, list):
             continue
-        new_actors: list[str] = []
-        removed_studios: list[str] = []
-        for raw in actors:
-            name = str(raw).strip()
-            if not name:
-                continue
-            key = normalize(name)
-            if key in merge_map:
-                name = merge_map[key]
-                key = normalize(name)
-            if key in removed_keys:
-                unlinked += 1
-                if key in studio_keys:
-                    removed_studios.append(name)
-                continue
-            new_actors.append(name)
-        # de-dupe while preserving order
-        item["actors"] = list(dict.fromkeys(new_actors))
-        studio = item.get("studio")
-        if (not studio or not str(studio).strip()) and removed_studios:
-            item["studio"] = removed_studios[0]
+        names, count, studio = _clean_cast(actors, removed_keys, studio_keys, merge_map)
+        item["actors"] = names
+        unlinked += count
+        if studio and not str(item.get("studio") or "").strip():
+            item["studio"] = studio
             promoted += 1
     return payload, unlinked, promoted
 
@@ -258,155 +266,99 @@ def _clean_sqlite(
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA foreign_keys = ON")
-        works = conn.execute(
-            "SELECT id, family, category, actors, studio FROM works WHERE family != ?",
+        conn.execute("BEGIN" if dry_run else "BEGIN IMMEDIATE")
+        # Count before rebuilding any links. Links to JAV works protect shared actors.
+        conn.execute("CREATE TEMP TABLE removed_names (name TEXT PRIMARY KEY)")
+        conn.executemany(
+            "INSERT INTO removed_names VALUES (?)", ((key,) for key in removed_keys | merge_map.keys())
+        )
+        counts = conn.execute(
+            """
+            SELECT a.id, COUNT(w.id) AS total, COUNT(CASE WHEN w.family != ? THEN 1 END) AS removable
+            FROM actors a JOIN removed_names n ON n.name = a.normalized_name
+            LEFT JOIN work_actors wa ON wa.actor_id = a.id
+            LEFT JOIN works w ON w.id = wa.work_id
+            GROUP BY a.id
+            """,
             (ContentFamily.JAV.value,),
-        ).fetchall()
+        )
+        links_deleted = 0
+        orphan_ids: list[tuple[str]] = []
+        for actor_id, total, removable in counts:
+            links_deleted += removable
+            if total == removable:
+                orphan_ids.append((actor_id,))
         works_edited = 0
-        for row in works:
-            try:
-                actors = json.loads(row["actors"] or "[]")
-            except json.JSONDecodeError:
-                actors = []
+        actor_ids: dict[str, str] = {}
+        for row in conn.execute(
+            "SELECT id, actors, studio FROM works WHERE family != ?", (ContentFamily.JAV.value,)
+        ):
+            actors = json.loads(row["actors"] or "[]")
             if not isinstance(actors, list):
-                continue
-            new_actors: list[str] = []
-            changed = False
-            promoted_studio: str | None = None
-            for raw in actors:
-                name = str(raw).strip()
-                if not name:
-                    changed = True
-                    continue
-                key = normalize(name)
-                if key in merge_map:
-                    name = merge_map[key]
-                    key = normalize(name)
-                    changed = True
-                if key in removed_keys:
-                    changed = True
-                    if key in studio_keys and not promoted_studio:
-                        promoted_studio = name
-                    continue
-                new_actors.append(name)
-            new_actors = list(dict.fromkeys(new_actors))
-            studio = row["studio"]
-            new_studio = studio
-            if promoted_studio and (not studio or not str(studio).strip()):
-                new_studio = promoted_studio
-                changed = True
-            if not changed and new_actors == list(actors):
+                raise ValueError(f"invalid actor list for work {row['id']}")
+            names, _, promoted = _clean_cast(actors, removed_keys, studio_keys, merge_map)
+            if names == actors:
                 continue
             works_edited += 1
             if dry_run:
                 continue
+            studio = row["studio"]
+            if promoted and not str(studio or "").strip():
+                studio = promoted
             conn.execute(
                 "UPDATE works SET actors = ?, studio = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (json.dumps(new_actors, ensure_ascii=False), new_studio, row["id"]),
+                (json.dumps(names, ensure_ascii=False), studio, row["id"]),
             )
-            # rebuild work_actors for this work
             conn.execute("DELETE FROM work_actors WHERE work_id = ?", (row["id"],))
-            for position, name in enumerate(new_actors):
-                normalized = normalize(name)
-                actor_row = conn.execute(
-                    "SELECT id FROM actors WHERE normalized_name = ?",
-                    (normalized,),
-                ).fetchone()
-                if actor_row is None:
-                    actor_id = str(uuid.uuid4())
-                    conn.execute(
-                        "INSERT INTO actors (id, name, normalized_name, aliases, created_at, updated_at) "
-                        "VALUES (?, ?, ?, '[]', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
-                        (actor_id, name, normalized),
-                    )
-                else:
-                    actor_id = actor_row["id"]
+            for position, name in enumerate(names):
+                key = normalize(name)
+                if key not in actor_ids:
+                    actor = conn.execute("SELECT id FROM actors WHERE normalized_name = ?", (key,)).fetchone()
+                    if actor is None:
+                        actor_ids[key] = str(uuid.uuid4())
+                        conn.execute(
+                            "INSERT INTO actors (id, name, normalized_name, aliases, created_at, updated_at) "
+                            "VALUES (?, ?, ?, '[]', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                            (actor_ids[key], name, key),
+                        )
+                    else:
+                        actor_ids[key] = actor["id"]
                 conn.execute(
                     "INSERT INTO work_actors (work_id, actor_id, position) VALUES (?, ?, ?)",
-                    (row["id"], actor_id, position),
+                    (row["id"], actor_ids[key], position),
                 )
-
-        # Delete actors whose normalized_name is in removed_keys and who are not
-        # linked to any remaining work (including JAV — safety).
-        placeholders = ",".join("?" for _ in removed_keys) or "NULL"
-        # Also delete merge sources
-        all_delete_keys = set(removed_keys) | set(merge_map.keys())
-        placeholders = ",".join("?" for _ in all_delete_keys) or "NULL"
-        params = tuple(all_delete_keys)
-
-        link_rows = conn.execute(
-            f"""
-            SELECT wa.actor_id, wa.work_id
-            FROM work_actors wa
-            JOIN actors a ON a.id = wa.actor_id
-            WHERE a.normalized_name IN ({placeholders})
-            """,
-            params,
-        ).fetchall() if all_delete_keys else []
-
-        links_deleted = 0
-        for link in link_rows:
-            # Only drop link if the work is non-JAV
-            family = conn.execute(
-                "SELECT family FROM works WHERE id = ?",
-                (link["work_id"],),
-            ).fetchone()
-            if family and family["family"] == ContentFamily.JAV.value:
-                continue
-            links_deleted += 1
-            if not dry_run:
-                conn.execute(
-                    "DELETE FROM work_actors WHERE work_id = ? AND actor_id = ?",
-                    (link["work_id"], link["actor_id"]),
-                )
-
-        actor_rows = conn.execute(
-            f"SELECT id, normalized_name FROM actors WHERE normalized_name IN ({placeholders})",
-            params,
-        ).fetchall() if all_delete_keys else []
-        actors_deleted = 0
-        for actor in actor_rows:
-            still_linked = conn.execute(
-                "SELECT 1 FROM work_actors WHERE actor_id = ? LIMIT 1",
-                (actor["id"],),
-            ).fetchone()
-            if still_linked:
-                continue
-            actors_deleted += 1
-            if not dry_run:
-                conn.execute("DELETE FROM actors WHERE id = ?", (actor["id"],))
-
         if not dry_run:
+            # Also remove stale links not represented in the JSON column.
+            conn.execute(
+                """DELETE FROM work_actors WHERE actor_id IN (
+                    SELECT id FROM actors JOIN removed_names ON removed_names.name = actors.normalized_name
+                ) AND work_id IN (SELECT id FROM works WHERE family != ?)""",
+                (ContentFamily.JAV.value,),
+            )
+            conn.executemany(
+                "DELETE FROM actors WHERE id = ? AND NOT EXISTS "
+                "(SELECT 1 FROM work_actors WHERE actor_id = actors.id)",
+                orphan_ids,
+            )
             conn.commit()
-        return works_edited, links_deleted, actors_deleted
+        return works_edited, links_deleted, len(orphan_ids)
     finally:
         conn.close()
 
 
-def _delete_orphan_images(
-    *,
-    images_dir: Path,
-    removed_profiles: list[NonJavActorProfile],
-    remaining: NonJavActorCatalog,
-    dry_run: bool,
-) -> int:
-    kept_files = {
-        actor.image_file
-        for actor in remaining.actors
-        if actor.image_file
-    }
-    deleted = 0
+def _orphan_images(
+    images_dir: Path, removed_profiles: list[NonJavActorProfile], remaining: NonJavActorCatalog
+) -> list[str]:
+    kept = {actor.image_file.casefold() for actor in remaining.actors if actor.image_file}
+    planned: set[str] = set()
     for profile in removed_profiles:
-        image = profile.image_file
-        if not image or image in kept_files:
+        name = profile.image_file
+        if not name or name.casefold() in kept or Path(name).name != name:
             continue
-        path = images_dir / image
-        if not path.is_file():
-            continue
-        deleted += 1
-        if not dry_run:
-            path.unlink(missing_ok=True)
-    return deleted
+        path = images_dir / name
+        if path.is_file() and not path.is_symlink():
+            planned.add(name)
+    return sorted(planned)
 
 
 def _scan_leftover_suspects(actors: Iterable[NonJavActorProfile]) -> list[str]:
@@ -450,14 +402,14 @@ def run_cleanup(
     catalog = store.load()
 
     report = CleanupReport(before_actors=len(catalog.actors))
-    report.kept_borderline = sorted(
-        actor.name for actor in catalog.actors if actor.name in KEEP_BORDERLINE
-    )
+    report.kept_borderline = sorted(actor.name for actor in catalog.actors if actor.name in KEEP_BORDERLINE)
 
     # Merges first (so merged-away names are gone before removal classification printout)
     merge_map: dict[str, str] = {}
+    names = {normalize(actor.name) for actor in catalog.actors}
     for source, target in CONFIDENT_MERGES:
-        if store.get(source) and store.get(target):
+        if normalize(source) in names and normalize(target) in names:
+            names.discard(normalize(source))
             catalog = _merge_aliases_into(catalog, source_name=source, target_name=target)
             merge_map[normalize(source)] = target
             report.merges.append({"from": source, "into": target, "reason": "confident_alias_dupe"})
@@ -478,12 +430,8 @@ def run_cleanup(
         sample = [item.name for item in removals if item.reason == reason][:12]
         print(f"  {reason}: {count}  sample={sample}")
 
-    removed_profiles = [
-        actor for actor in catalog.actors if normalize(actor.name) in removed_keys
-    ]
-    retained = tuple(
-        actor for actor in catalog.actors if normalize(actor.name) not in removed_keys
-    )
+    removed_profiles = [actor for actor in catalog.actors if normalize(actor.name) in removed_keys]
+    retained = tuple(actor for actor in catalog.actors if normalize(actor.name) not in removed_keys)
     retained_catalog = catalog.model_copy(update={"actors": retained})
 
     # works JSON
@@ -511,39 +459,30 @@ def run_cleanup(
         f"links_deleted={links_deleted} actors_deleted={actors_deleted}"
     )
 
-    images_deleted = _delete_orphan_images(
-        images_dir=images_dir,
-        removed_profiles=removed_profiles,
-        remaining=retained_catalog,
-        dry_run=dry_run,
-    )
-    report.images_deleted = images_deleted
-
+    report.image_files = _orphan_images(images_dir, removed_profiles, retained_catalog)
+    report.images_deleted = len(report.image_files)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
     if not dry_run:
+        _save_json(report_path, report.to_dict())
         store.save(retained_catalog)
         if works_path.is_file():
             _save_json(works_path, works_payload)
 
-        if seed_collections and database.is_file():
-            from shadow_mdc.db.repository import Database, Repository
+        for filename in report.image_files:
+            (images_dir / filename).unlink(missing_ok=True)
 
+        if seed_collections and database.is_file():
             # Prefer explicit database URL so NAS/shared paths work.
             db = Database(f"sqlite:///{database.resolve()}")
             db.initialize()
             with db.session() as session:
                 repo = Repository(session)
                 report.collections_seeded = repo.seed_collections_from_works()
-                session.commit()
 
-    final_catalog = store.load() if not dry_run else retained_catalog
-    report.after_actors = len(final_catalog.actors)
-    report.leftover_suspects = _scan_leftover_suspects(final_catalog.actors)
+    report.after_actors = len(retained_catalog.actors)
+    report.leftover_suspects = _scan_leftover_suspects(retained_catalog.actors)
 
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path.write_text(
-        json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    _save_json(report_path, report.to_dict())
     print(f"after actors: {report.after_actors}")
     print(f"report → {report_path}")
     if report.leftover_suspects:

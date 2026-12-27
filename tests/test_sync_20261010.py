@@ -106,9 +106,7 @@ def test_seed_and_project_offline_task(tmp_path: Path) -> None:
 
 def test_detect_stall_zero_progress_and_grace(tmp_path: Path) -> None:
     start = datetime(2026, 10, 10, 10, 0, tzinfo=UTC)
-    state = seed_recovery(
-        info_hash="AA", magnet_id=None, url="magnet:?xt=urn:btih:AA", started_at=start
-    )
+    state = seed_recovery(info_hash="AA", magnet_id=None, url="magnet:?xt=urn:btih:AA", started_at=start)
     observe_progress(state, progress=0.0, clock=start)
     # Fresh poll observation (observed_at recent) while progress_at stays at start.
     early = start + timedelta(minutes=14)
@@ -135,9 +133,7 @@ def test_detect_stall_zero_progress_and_grace(tmp_path: Path) -> None:
         )
         == SWITCH_REASON_STALLED
     )
-    state2 = seed_recovery(
-        info_hash="BB", magnet_id=None, url="magnet:?xt=urn:btih:BB", started_at=start
-    )
+    state2 = seed_recovery(info_hash="BB", magnet_id=None, url="magnet:?xt=urn:btih:BB", started_at=start)
     observe_progress(state2, progress=96.0, clock=start)
     mid = start + timedelta(minutes=50)
     observe_progress(state2, progress=96.0, clock=mid)
@@ -176,9 +172,7 @@ def test_next_magnet_skips_attempted_and_caps_at_three(tmp_path: Path) -> None:
         nxt = next_magnet_candidate(magnets, state)
         assert nxt is not None and nxt.id != magnets[0].id
         state = begin_switch(state, reason=SWITCH_REASON_FAILED, next_magnet=nxt)
-        state = after_submit(
-            state, info_hash=nxt.info_hash or "", magnet_id=nxt.id, url=nxt.uri
-        )
+        state = after_submit(state, info_hash=nxt.info_hash or "", magnet_id=nxt.id, url=nxt.uri)
         assert len(state.attempts) == 2
         # Exhaust after max attempts worth of used hashes.
         while len(state.attempts) < DEFAULT_POLICY.max_attempts:
@@ -225,9 +219,7 @@ def test_failover_removes_remote_before_submit(tmp_path: Path) -> None:
             magnet_id=magnets[0].id,
             url=magnets[0].uri,
         )
-        recovery = begin_switch(
-            recovery, reason=SWITCH_REASON_FAILED, next_magnet=magnets[1], manual=False
-        )
+        recovery = begin_switch(recovery, reason=SWITCH_REASON_FAILED, next_magnet=magnets[1], manual=False)
         task = repo.create_pan_offline_task(
             work_id=work_id,
             info_hash=magnets[0].info_hash or "AAAA",
@@ -476,4 +468,3 @@ def test_offline_task_api_surfaces_attempt_fields(tmp_path: Path, monkeypatch: p
         settings = client.get("/api/pan/settings").json()
         assert "auto_switch" in settings
         assert settings["auto_switch"] is True
-

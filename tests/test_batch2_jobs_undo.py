@@ -289,7 +289,8 @@ def test_organize_move_then_one_click_undo(tmp_path: Path, monkeypatch: pytest.M
 
 
 def test_organize_undo_replays_partial_and_legacy_counts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _env(tmp_path, monkeypatch, "undo.db")
     with TestClient(app) as client:
@@ -298,7 +299,10 @@ def test_organize_undo_replays_partial_and_legacy_counts(
             task = repo.create_task_run(kind="organize:move", scope="test")
             missing = JournalEntry(action=ReverseAction.DELETE_CREATED, path=str(tmp_path / "absent"))
             journal = repo.add_organize_journal(
-                task_id=task.id, library_id=None, mode="move", entries=[missing.model_dump(mode="json")],
+                task_id=task.id,
+                library_id=None,
+                mode="move",
+                entries=[missing.model_dump(mode="json")],
             )
             journal_id = journal.id
             url = f"/api/organize/runs/{journal_id}/undo"
@@ -417,7 +421,9 @@ def test_backfill_survives_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
 @pytest.mark.parametrize("fail_nfo", [False, True])
 def test_single_asset_journals_completed_steps_and_keeps_partial_move_reversible(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_nfo: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fail_nfo: bool,
 ) -> None:
     source_dir = tmp_path / "incoming"
     target_dir = tmp_path / "organized"

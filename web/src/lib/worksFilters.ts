@@ -1,7 +1,15 @@
 /** URL-synced works list filter state (q/cat/tag/studio/cast/year/col/page). */
 
+import { seededRandom, shuffleInPlace } from "./shuffle";
 import { applyCatalogFiltersToUrl, EMPTY_CATALOG_FILTERS } from "./catalogFilters";
-import { catalogCategorySchema, catalogSortSchema, legacyWorkStatusSchema, type CatalogCategory, type CatalogSort, type LegacyWorkStatus } from "./catalogTypes";
+import {
+  catalogCategorySchema,
+  catalogSortSchema,
+  legacyWorkStatusSchema,
+  type CatalogCategory,
+  type CatalogSort,
+  type LegacyWorkStatus,
+} from "./catalogTypes";
 
 export type WorksCategory = CatalogCategory;
 
@@ -24,16 +32,6 @@ export type WorksFilterState = {
   page: number;
 };
 
-export const WORKS_SORT_OPTIONS: Array<{ value: WorksSort; label: string; hint: string }> = [
-  { value: "added", label: "最新收录", hint: "按入库时间倒序（默认）" },
-  { value: "newest", label: "最新发行", hint: "按发行日期从新到旧" },
-  { value: "oldest", label: "最早发行", hint: "按发行日期从旧到新" },
-  { value: "title", label: "片名", hint: "按作品标题排序" },
-  { value: "ranked", label: "榜单优先", hint: "有 JavRanking 名次的作品优先，名次靠前在前" },
-  { value: "code", label: "番号 A→Z", hint: "按番号排序" },
-  { value: "random", label: "手气不错", hint: "随机打散（每次点击重新抽）" }
-];
-
 export const EMPTY_WORKS_FILTERS: WorksFilterState = {
   q: "",
   category: "all",
@@ -44,7 +42,7 @@ export const EMPTY_WORKS_FILTERS: WorksFilterState = {
   cast: "",
   year: "",
   collection: "",
-  page: 1
+  page: 1,
 };
 
 function parseSort(value: string | null): WorksSort {
@@ -59,10 +57,15 @@ function parseStatus(value: string | null): WorksStatusFilter {
   return legacyWorkStatusSchema.catch("all").parse(value);
 }
 
-export function readWorksFiltersFromSearch(search: string = typeof window !== "undefined" ? window.location.search : ""): WorksFilterState {
+export function readWorksFiltersFromSearch(
+  search: string = typeof window !== "undefined" ? window.location.search : "",
+): WorksFilterState {
   try {
     const params = new URLSearchParams(search);
-    const tags = params.getAll("tag").map((item) => item.trim()).filter(Boolean);
+    const tags = params
+      .getAll("tag")
+      .map((item) => item.trim())
+      .filter(Boolean);
     const pageRaw = Number(params.get("page") ?? "1");
     return {
       q: (params.get("q") ?? "").trim(),
@@ -74,7 +77,7 @@ export function readWorksFiltersFromSearch(search: string = typeof window !== "u
       cast: (params.get("cast") ?? "").trim(),
       year: (params.get("year") ?? "").trim(),
       collection: (params.get("col") ?? "").trim(),
-      page: Number.isFinite(pageRaw) && pageRaw > 0 ? Math.floor(pageRaw) : 1
+      page: Number.isFinite(pageRaw) && pageRaw > 0 ? Math.floor(pageRaw) : 1,
     };
   } catch {
     return { ...EMPTY_WORKS_FILTERS };
@@ -92,17 +95,6 @@ export type SortableWork = {
   javranking_score?: number | null;
 };
 
-function seededRandom(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 function dateValue(value: string | null | undefined): number {
   if (!value) return Number.NEGATIVE_INFINITY;
   const parsed = Date.parse(value);
@@ -110,21 +102,11 @@ function dateValue(value: string | null | undefined): number {
 }
 
 /** Order grid rows for the selected sort; unrated/unreleased rows sink to the end. */
-export function sortWorkRows<T extends { work: SortableWork }>(
-  rows: T[],
-  sort: WorksSort,
-  seed = 1
-): T[] {
+export function sortWorkRows<T extends { work: SortableWork }>(rows: T[], sort: WorksSort, seed = 1): T[] {
   if (sort === "added") return rows;
   const sorted = [...rows];
   if (sort === "random") {
-    const random = seededRandom(seed);
-    for (let index = sorted.length - 1; index > 0; index -= 1) {
-      const swap = Math.floor(random() * (index + 1));
-      const held = sorted[index]!;
-      sorted[index] = sorted[swap]!;
-      sorted[swap] = held;
-    }
+    shuffleInPlace(sorted, seededRandom(seed));
     return sorted;
   }
   sorted.sort((left, right) => {
@@ -139,8 +121,8 @@ export function sortWorkRows<T extends { work: SortableWork }>(
       const rankA = a.javranking_rank ?? Number.POSITIVE_INFINITY;
       const rankB = b.javranking_rank ?? Number.POSITIVE_INFINITY;
       if (rankA !== rankB) return rankA - rankB;
-      const scoreDiff = (b.javranking_score ?? Number.NEGATIVE_INFINITY)
-        - (a.javranking_score ?? Number.NEGATIVE_INFINITY);
+      const scoreDiff =
+        (b.javranking_score ?? Number.NEGATIVE_INFINITY) - (a.javranking_score ?? Number.NEGATIVE_INFINITY);
       if (scoreDiff !== 0) return scoreDiff;
       return dateValue(b.release_date) - dateValue(a.release_date);
     }
@@ -150,39 +132,11 @@ export function sortWorkRows<T extends { work: SortableWork }>(
   return sorted;
 }
 
-export function worksFiltersActive(state: WorksFilterState): boolean {  return Boolean(
-    state.q
-    || state.category !== "all"
-    || state.status !== "all"
-    || state.tags.length > 0
-    || state.studio
-    || state.cast
-    || state.year
-    || state.collection
-  );
-}
-
-export function worksFiltersEqual(a: WorksFilterState, b: WorksFilterState): boolean {
-  return (
-    a.q === b.q
-    && a.category === b.category
-    && a.status === b.status
-    && a.sort === b.sort
-    && a.studio === b.studio
-    && a.cast === b.cast
-    && a.year === b.year
-    && a.collection === b.collection
-    && a.page === b.page
-    && a.tags.length === b.tags.length
-    && a.tags.every((tag, index) => tag === b.tags[index])
-  );
-}
-
 /** Apply filter params onto a URL; preserves work/actor detail params unless clearDetail. */
 export function applyWorksFiltersToUrl(
   url: URL,
   state: WorksFilterState,
-  options: { clearDetail?: boolean; replaceAll?: boolean } = {}
+  options: { clearDetail?: boolean; replaceAll?: boolean } = {},
 ): void {
   if (options.replaceAll) applyCatalogFiltersToUrl(url, EMPTY_CATALOG_FILTERS);
   for (const key of ["q", "cat", "status", "sort", "tag", "studio", "cast", "year", "col", "page"] as const) {
@@ -209,7 +163,7 @@ export function applyWorksFiltersToUrl(
 export function writeWorksFiltersToUrl(
   state: WorksFilterState,
   mode: "replace" | "push" = "replace",
-  options: { clearDetail?: boolean; replaceAll?: boolean } = {}
+  options: { clearDetail?: boolean; replaceAll?: boolean } = {},
 ): void {
   if (typeof window === "undefined") return;
   const url = new URL(window.location.href);
@@ -228,23 +182,25 @@ export function writeWorksFiltersToUrl(
  */
 export function patchWorksFilters(
   patch: Partial<WorksFilterState>,
-  options: { replaceAll?: boolean; clearDetail?: boolean; mode?: "replace" | "push" } = {}
+  options: { replaceAll?: boolean; clearDetail?: boolean; mode?: "replace" | "push" } = {},
 ): WorksFilterState {
-  const base = options.replaceAll ? { ...EMPTY_WORKS_FILTERS } : readWorksFiltersFromSearch();
-  const keys = Object.keys(patch) as Array<keyof WorksFilterState>;
-  const touchesNonPage = keys.some((key) => key !== "page");
+  const base = options.replaceAll ? EMPTY_WORKS_FILTERS : readWorksFiltersFromSearch();
+  const resetPage = Object.keys(patch).some((key) => key !== "page");
   const next: WorksFilterState = {
-    q: patch.q !== undefined ? patch.q : base.q,
-    category: patch.category !== undefined ? patch.category : base.category,
-    status: patch.status !== undefined ? patch.status : base.status,
-    sort: patch.sort !== undefined ? patch.sort : base.sort,
-    tags: patch.tags !== undefined ? [...patch.tags] : [...base.tags],
-    studio: patch.studio !== undefined ? patch.studio : base.studio,
-    cast: patch.cast !== undefined ? patch.cast : base.cast,
-    year: patch.year !== undefined ? patch.year : base.year,
-    collection: patch.collection !== undefined ? patch.collection : base.collection,
-    page: patch.page !== undefined ? patch.page : touchesNonPage ? 1 : base.page
+    q: patch.q ?? base.q,
+    category: patch.category ?? base.category,
+    status: patch.status ?? base.status,
+    sort: patch.sort ?? base.sort,
+    tags: [...(patch.tags ?? base.tags)],
+    studio: patch.studio ?? base.studio,
+    cast: patch.cast ?? base.cast,
+    year: patch.year ?? base.year,
+    collection: patch.collection ?? base.collection,
+    page: patch.page ?? (resetPage ? 1 : base.page),
   };
-  writeWorksFiltersToUrl(next, options.mode ?? "replace", { clearDetail: options.clearDetail, replaceAll: options.replaceAll });
+  writeWorksFiltersToUrl(next, options.mode ?? "replace", {
+    clearDetail: options.clearDetail,
+    replaceAll: options.replaceAll,
+  });
   return next;
 }

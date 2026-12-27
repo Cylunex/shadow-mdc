@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_TAG = "javranking"
 
+
 def curated_videos_as_search(
     curated: CuratedList,
     *,
@@ -95,8 +96,6 @@ def curated_videos_as_search(
         seen.add(dedupe)
         selected.append(video)
     return selected
-
-
 
 
 class JavRankingCandidate(BaseModel):
@@ -202,9 +201,7 @@ def videos_for_seed(
             if not any(item.slug.casefold() == slug for item in video.ranking_appearances):
                 continue
         seen_keys.add(key)
-        selected.append(
-            video.model_copy(update={"code": code}) if video.code != code else video
-        )
+        selected.append(video.model_copy(update={"code": code}) if video.code != code else video)
     return selected
 
 
@@ -314,16 +311,12 @@ async def seed_javranking(
     if resolved_list_slug in {"shenzuo", "神作", "top100", "most-awarded"}:
         resolved_list_slug = "most-awarded-videos"
     if resolved_list_slug is not None and resolved_list_slug != "most-awarded-videos":
-        raise ValueError(
-            f"unsupported list_slug for seeding (video lists only): {resolved_list_slug}"
-        )
+        raise ValueError(f"unsupported list_slug for seeding (video lists only): {resolved_list_slug}")
 
     if curated_list is not None or resolved_list_slug == "most-awarded-videos":
         curated = curated_list
         if curated is None:
-            curated = await cache.load_curated_list(
-                "most-awarded-videos", force_refresh=force_refresh
-            )
+            curated = await cache.load_curated_list("most-awarded-videos", force_refresh=force_refresh)
         if curated.kind != "videos":
             raise ValueError(f"list_slug is not a video list: {curated.slug}")
         filtered = curated_videos_as_search(curated, index_videos=loaded.videos)
@@ -396,9 +389,7 @@ async def seed_javranking(
         for video in filtered
         if to_comparison_key(normalize_code(video.code or "") or (video.code or "")) not in existing_keys
     ]
-    targets, skipped = select_missing_targets(
-        missing_videos, limit=limit, existing_keys=existing_keys
-    )
+    targets, skipped = select_missing_targets(missing_videos, limit=limit, existing_keys=existing_keys)
     # Also record already-present as skipped when they appear in filtered list.
     for candidate in considered:
         if candidate.state != "not_in_library":

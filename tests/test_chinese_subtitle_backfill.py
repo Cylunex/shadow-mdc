@@ -18,13 +18,25 @@ from shadow_mdc.services.subtitlecat import SubtitleCatFetcher
 FIXTURES = Path(__file__).parent / "fixtures" / "subtitlecat"
 
 
-@pytest.mark.parametrize(("filename", "expected"), [
-    ("Film.srt", True), ("Film.forced.sdh.srt", True), ("Film.ZH_hAnT.SDH.ass", True),
-    ("Film.en.zh-CN.srt", True), ("Film.zh.ja.srt", True), ("Film.双语.srt", True),
-    ("Film.chs.srt", True), ("Film.cht.srt", True), ("Film.default.en.forced.srt", False),
-    ("Film.pt-BR.ass", False), ("Film.ENG.jpn.srt", False), ("Film-CD2.zh.srt", False),
-    ("Film2.zh.srt", False), ("Film.version.zh.srt", False),
-])
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("Film.srt", True),
+        ("Film.forced.sdh.srt", True),
+        ("Film.ZH_hAnT.SDH.ass", True),
+        ("Film.en.zh-CN.srt", True),
+        ("Film.zh.ja.srt", True),
+        ("Film.双语.srt", True),
+        ("Film.chs.srt", True),
+        ("Film.cht.srt", True),
+        ("Film.default.en.forced.srt", False),
+        ("Film.pt-BR.ass", False),
+        ("Film.ENG.jpn.srt", False),
+        ("Film-CD2.zh.srt", False),
+        ("Film2.zh.srt", False),
+        ("Film.version.zh.srt", False),
+    ],
+)
 def test_language_tags_belong_to_the_exact_media_stem(filename: str, expected: bool) -> None:
     assert subtitle_satisfies_chinese_backfill(Path(filename), "Film") is expected
     assert subtitle_satisfies_chinese_backfill(Path("Film.en.srt"), "Film.en")
@@ -35,9 +47,15 @@ def test_backfill_adds_chinese_alongside_foreign_and_unrelated_sidecars(tmp_path
     db.initialize()
     root = tmp_path / "library"
     root.mkdir()
-    for name in ("SSIS-001.STRM", "SSIS-001-CD2.strm", "SSIS-001.en.forced.srt",
-                 "SSIS-001.en.strm", "SSIS-001.en.zh.srt",
-                 "SSIS-001-CD2.zh.srt", "SSIS-009.zh.srt"):
+    for name in (
+        "SSIS-001.STRM",
+        "SSIS-001-CD2.strm",
+        "SSIS-001.en.forced.srt",
+        "SSIS-001.en.strm",
+        "SSIS-001.en.zh.srt",
+        "SSIS-001-CD2.zh.srt",
+        "SSIS-009.zh.srt",
+    ):
         (root / name).write_bytes(b"original")
     calls: list[str] = []
     subtitle = b"1\n00:00:01,000 --> 00:00:02,000\nHello\n"
@@ -55,8 +73,9 @@ def test_backfill_adds_chinese_alongside_foreign_and_unrelated_sidecars(tmp_path
         with db.session() as session:
             repo = Repository(session)
             task = repo.create_task_run(kind=TASK_KIND, scope=str(root))
-            repo.save_checkpoint(CHECKPOINT_KEY, kind=TASK_KIND, status="running",
-                                 cursor={"root": str(root)}, task_id=task.id)
+            repo.save_checkpoint(
+                CHECKPOINT_KEY, kind=TASK_KIND, status="running", cursor={"root": str(root)}, task_id=task.id
+            )
             task_id = task.id
         assert job.run_sync(task_id) == "done"
         stats = job.status().stats
@@ -77,10 +96,14 @@ def test_backfill_matches_each_part_and_resumes_within_a_directory(tmp_path: Pat
     root.mkdir()
     for name in ("SSIS-001-CD1.strm", "SSIS-001-CD2.strm", "SSIS-001-CD3.strm", "SSIS-001-CD1.zh.srt"):
         (root / name).touch()
-    search = '<table>' + "".join(
-        f'<tr><td><a href="/{i}">SSIS-001{part}.zh.srt</a></td></tr>'
-        for i, part in enumerate(("", "-CD2", "-CD3"))
-    ) + '</table>'
+    search = (
+        "<table>"
+        + "".join(
+            f'<tr><td><a href="/{i}">SSIS-001{part}.zh.srt</a></td></tr>'
+            for i, part in enumerate(("", "-CD2", "-CD3"))
+        )
+        + "</table>"
+    )
     requested: list[str] = []
 
     def upstream(req: httpx.Request) -> httpx.Response:
@@ -100,8 +123,13 @@ def test_backfill_matches_each_part_and_resumes_within_a_directory(tmp_path: Pat
     with db.session() as session:
         repo = Repository(session)
         task = repo.create_task_run(kind=TASK_KIND, scope=str(root))
-        repo.save_checkpoint(CHECKPOINT_KEY, kind=TASK_KIND, status="running",
-                             cursor={"root": str(root), "limit": 1}, task_id=task.id)
+        repo.save_checkpoint(
+            CHECKPOINT_KEY,
+            kind=TASK_KIND,
+            status="running",
+            cursor={"root": str(root), "limit": 1},
+            task_id=task.id,
+        )
         task_id = task.id
     assert job.run_sync(task_id) == "paused"
     assert job.status().last_file == "SSIS-001-CD2.strm"

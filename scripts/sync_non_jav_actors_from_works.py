@@ -15,28 +15,36 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
-if str(ROOT / "scripts") not in sys.path:
-    sys.path.insert(0, str(ROOT / "scripts"))
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from actor_avatars import (  # noqa: E402
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.actor_avatars import (
     detect_image_ext,
     fetch_real_portrait,
     image_filename,
     theporndb_token_from_env,
 )
-from shadow_mdc.config import Settings  # noqa: E402
-from shadow_mdc.db.repository import Database, Repository  # noqa: E402
-from shadow_mdc.enums import ContentFamily, MediaCategory  # noqa: E402
-from shadow_mdc.services.non_jav_actor_catalog import (  # noqa: E402
+from shadow_mdc.config import Settings
+from shadow_mdc.db.models import Work
+from shadow_mdc.db.repository import Database
+from shadow_mdc.enums import ContentFamily, MediaCategory
+from shadow_mdc.media.atomicfile import write_bytes
+from shadow_mdc.portraits import usable_portrait
+from shadow_mdc.services.non_jav_actor_catalog import (
     NonJavActorCatalogStore,
     build_non_jav_actor_profile,
 )
-from shadow_mdc.services.studio_guard import classify_non_jav_actor_rejection  # noqa: E402
+from shadow_mdc.services.studio_guard import classify_non_jav_actor_rejection
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _family_category(family: str | None) -> MediaCategory:
@@ -64,6 +72,30 @@ def _groups_for(family: str | None, studio: str | None) -> list[str]:
     if "model media" in studio_l:
         groups.append("model-media")
     return groups or ["non-jav"]
+
+
+def _collect_candidates(session: Session, known: set[str]) -> dict[str, tuple[str, str | None]]:
+    """Keep the spelling and studio from the newest non-JAV work for each name."""
+    seen = set(known)
+    candidates: dict[str, tuple[str, str | None]] = {}
+    statement = (
+        select(Work.actors, Work.family, Work.studio)
+        .where(Work.family != ContentFamily.JAV.value)
+        .order_by(Work.created_at.desc(), Work.id)
+        .execution_options(yield_per=500)
+    )
+    for names, family, studio in session.execute(statement):
+        for name in names or []:
+            if not isinstance(name, str):
+                continue
+            cleaned = name.strip()
+            key = cleaned.casefold()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            if classify_non_jav_actor_rejection(cleaned) is None:
+                candidates[cleaned] = (family, studio)
+    return candidates
 
 
 def main() -> int:
@@ -97,43 +129,29 @@ def main() -> int:
             known.add(match.casefold())
 
     database = Database(settings.database_url)
-    import time
+
     for _attempt in range(12):
         try:
             database.initialize()
             break
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if "locked" not in str(exc).casefold() and "busy" not in str(exc).casefold():
                 raise
-            time.sleep(0.8 * (1.5 ** _attempt))
+            time.sleep(0.8 * (1.5**_attempt))
     else:
         database.initialize()
 
-    # name -> (family, studio) first-seen
-    candidates: dict[str, tuple[str | None, str | None]] = {}
     with database.session() as session:
-        for work in Repository(session).list_works():
-            if work.family == ContentFamily.JAV.value:
-                continue
-            for name in work.actors or []:
-                if not isinstance(name, str):
-                    continue
-                cleaned = name.strip()
-                if not cleaned or cleaned.casefold() in known:
-                    continue
-                if classify_non_jav_actor_rejection(cleaned) is not None:
-                    continue
-                if cleaned.casefold() in {k.casefold() for k in candidates}:
-                    continue
-                candidates[cleaned] = (work.family, work.studio)
+        candidates = _collect_candidates(session, known)
 
     ordered = sorted(candidates.items(), key=lambda item: item[0].casefold())
     if arguments.limit is not None:
-        ordered = ordered[: max(1, arguments.limit)]
+        ordered = ordered[: max(0, arguments.limit)]
 
     token = arguments.token or theporndb_token_from_env(ROOT / ".env") or settings.theporndb_token
     image_dir = settings.data_dir / "actor-images"
-    image_dir.mkdir(parents=True, exist_ok=True)
+    if arguments.fetch_portraits and not arguments.dry_run:
+        image_dir.mkdir(parents=True, exist_ok=True)
 
     added = 0
     portraits = 0
@@ -145,15 +163,19 @@ def main() -> int:
         notes = "Synced from non-JAV works catalog."
         if arguments.fetch_portraits:
             photo = fetch_real_portrait(name, [], theporndb_token=token)
-            if photo is None:
+            if photo is None or not usable_portrait(photo[0]):
                 skipped_no_photo += 1
-                print(f"[skip-photo] {name!r} (still adding without image)" if not arguments.dry_run else f"[dry] {name!r} no portrait yet")
+                print(
+                    f"[skip-photo] {name!r} (still adding without image)"
+                    if not arguments.dry_run
+                    else f"[dry] {name!r} no portrait yet"
+                )
             else:
                 content, note = photo
                 ext = detect_image_ext(content) or ".jpg"
                 filename = image_filename(name, ext)
                 if not arguments.dry_run:
-                    (image_dir / filename).write_bytes(content)
+                    write_bytes(image_dir / filename, content)
                 image_file = filename
                 notes = note
                 portraits += 1

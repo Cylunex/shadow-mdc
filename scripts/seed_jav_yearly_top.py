@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seed curated FANZA yearly top-10 JAV actresses (2006–2025) into SQLite."""
+"""Seed curated FANZA yearly top-10 JAV actresses (2006-2025) into SQLite."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 from shadow_mdc.config import Settings
 from shadow_mdc.db.repository import Database, Repository
 from shadow_mdc.services.jav_yearly_seed import load_jav_yearly_seed, seed_jav_yearly_top
-from shadow_mdc.services.post_ingest import run_script_with_post_ingest  # noqa: E402
+from shadow_mdc.services.post_ingest import run_script_with_post_ingest
 
 
 def main() -> None:

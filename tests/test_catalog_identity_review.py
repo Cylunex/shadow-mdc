@@ -18,8 +18,14 @@ from shadow_mdc.services.scanner import Scanner
 
 
 def _record(code: str, provider: str = "first") -> ProviderRecord:
-    return ProviderRecord(provider=provider, external_id=code, title="Blue Moon",
-                          code=code, studio="North", runtime_seconds=3600)
+    return ProviderRecord(
+        provider=provider,
+        external_id=code,
+        title="Blue Moon",
+        code=code,
+        studio="North",
+        runtime_seconds=3600,
+    )
 
 
 def _hints(code: str) -> IdentityHints:
@@ -35,8 +41,9 @@ async def test_isolated_edition_requires_a_choice(tmp_path: Path, letter: str) -
     path.write_text("https://example.com/1.mp4")
     with database.session() as session:
         repo = Repository(session)
-        library = repo.create_library(name="Review", root_path=str(tmp_path), recursive=False,
-                                      organize_template="{code}")
+        library = repo.create_library(
+            name="Review", root_path=str(tmp_path), recursive=False, organize_template="{code}"
+        )
         for existing in ("ABC-123", code):
             repo.upsert_provider_record(_record(existing), overwrite=False)
         result = Scanner(repo).scan(library)
@@ -70,8 +77,9 @@ def test_manual_edition_survives_later_volume_stack(tmp_path: Path, folder: str)
     first.write_text("https://example.com/1.mp4")
     with database.session() as session:
         repo = Repository(session)
-        library = repo.create_library(name="Review", root_path=str(root), recursive=False,
-                                      organize_template="{code}")
+        library = repo.create_library(
+            name="Review", root_path=str(root), recursive=False, organize_template="{code}"
+        )
         Scanner(repo).scan(library)
         asset = repo.get_asset_by_path(str(first))
         assert asset is not None
@@ -96,8 +104,9 @@ def test_nfo_supplies_explicit_identity(tmp_path: Path, code: str, incremental: 
     path.write_text("https://example.com/1.mp4")
     with database.session() as session:
         repo = Repository(session)
-        library = repo.create_library(name="Review", root_path=str(tmp_path), recursive=False,
-                                      organize_template="{code}")
+        library = repo.create_library(
+            name="Review", root_path=str(tmp_path), recursive=False, organize_template="{code}"
+        )
         for existing in ("ABC-123", "ABC-123A"):
             repo.upsert_provider_record(_record(existing), overwrite=False)
         if incremental:
@@ -111,20 +120,33 @@ def test_nfo_supplies_explicit_identity(tmp_path: Path, code: str, incremental: 
 
 
 @pytest.mark.parametrize(
-    ("code", "provider"), [("060326-001", "second"), ("ABC-123", "first")],
+    ("code", "provider"),
+    [("060326-001", "second"), ("ABC-123", "first")],
 )
 def test_conflicting_metadata_stays_in_review(tmp_path: Path, code: str, provider: str) -> None:
     database = Database("sqlite:///:memory:")
     database.initialize()
     with database.session() as session:
         repo = Repository(session)
-        library = repo.create_library(name="Review", root_path=str(tmp_path), recursive=False,
-                                      organize_template="{code}")
-        asset, _ = repo.upsert_asset(library_id=library.id, path=str(tmp_path / "sample.mp4"), size=1,
-                                     hints=_hints(code), duration_seconds=None, oshash=None)
-        other = _record(code, provider).model_copy(update={
-            "external_id": "other", "title": "Green Sun", "studio": "South", "runtime_seconds": 7200,
-        })
+        library = repo.create_library(
+            name="Review", root_path=str(tmp_path), recursive=False, organize_template="{code}"
+        )
+        asset, _ = repo.upsert_asset(
+            library_id=library.id,
+            path=str(tmp_path / "sample.mp4"),
+            size=1,
+            hints=_hints(code),
+            duration_seconds=None,
+            oshash=None,
+        )
+        other = _record(code, provider).model_copy(
+            update={
+                "external_id": "other",
+                "title": "Green Sun",
+                "studio": "South",
+                "runtime_seconds": 7200,
+            }
+        )
         batch = SearchBatch(records=(_record(code), other), failures=())
         result = IdentifyService(repo, ProviderRegistry([])).apply_batch(asset.id, batch)
         assert result.accepted_work_id is None and asset.state == "review"
@@ -137,7 +159,8 @@ def test_conflicting_metadata_stays_in_review(tmp_path: Path, code: str, provide
 
 
 @pytest.mark.parametrize(
-    ("code", "similar"), [("ABC-123", "ABC-00123"), ("FC2-1234567", "FC2-PPV-1234567")],
+    ("code", "similar"),
+    [("ABC-123", "ABC-00123"), ("FC2-1234567", "FC2-PPV-1234567")],
 )
 def test_equivalent_code_alone_is_a_lead(code: str, similar: str) -> None:
     assert score_candidate(_hints(code), _record(similar)).decision == MatchDecision.REVIEW
@@ -153,8 +176,9 @@ def test_unique_local_rename_keeps_identity_and_does_not_claim_copies(tmp_path: 
     source.write_text("https://example.com/1.mp4")
     with database.session() as session:
         repo = Repository(session)
-        library = repo.create_library(name="Rename", root_path=str(tmp_path), recursive=True,
-                                      organize_template="{code}")
+        library = repo.create_library(
+            name="Rename", root_path=str(tmp_path), recursive=True, organize_template="{code}"
+        )
         work = repo.upsert_provider_record(_record("ABC-123"), overwrite=False)
         scanner = Scanner(repo)
         scanner.scan(library)
@@ -184,8 +208,9 @@ def test_two_old_paths_cannot_claim_one_new_file(tmp_path: Path) -> None:
     linked.hardlink_to(source)
     with database.session() as session:
         repo = Repository(session)
-        library = repo.create_library(name="Rename", root_path=str(tmp_path), recursive=True,
-                                      organize_template="{code}")
+        library = repo.create_library(
+            name="Rename", root_path=str(tmp_path), recursive=True, organize_template="{code}"
+        )
         repo.upsert_provider_record(_record("ABC-123"), overwrite=False)
         scanner = Scanner(repo)
         assert scanner.scan(library).discovered == 2
@@ -208,8 +233,9 @@ def test_empty_or_partial_enumeration_keeps_last_asset(tmp_path: Path) -> None:
     source.write_text("https://example.com/1.mp4")
     with database.session() as session:
         repo = Repository(session)
-        library = repo.create_library(name="Offline", root_path=str(tmp_path), recursive=True,
-                                      organize_template="{code}")
+        library = repo.create_library(
+            name="Offline", root_path=str(tmp_path), recursive=True, organize_template="{code}"
+        )
         scanner = Scanner(repo)
         assert scanner.scan(library).discovered == 1
         with patch("shadow_mdc.services.scanner.os.scandir", side_effect=PermissionError("offline")):
@@ -233,8 +259,9 @@ def test_manual_independent_decision_survives_rescan(tmp_path: Path, monkeypatch
         asset = client.get("/api/inbox").json()[0]
         result = client.post("/api/inbox/batch/accept", json={"asset_ids": [asset["id"]]}).json()
         assert result["succeeded"] == 0 and result["skipped"] == 1
-        manual = client.post(f"/api/assets/{asset['id']}/manual-candidate",
-                             json={"title": "Independent", "independent": True}).json()
+        manual = client.post(
+            f"/api/assets/{asset['id']}/manual-candidate", json={"title": "Independent", "independent": True}
+        ).json()
         assert manual["record"]["code"] is None
         work = client.post(f"/api/candidates/{manual['id']}/accept").json()
         client.post(scan)
@@ -250,10 +277,17 @@ def test_delayed_lookup_does_not_replace_revised_identity(tmp_path: Path) -> Non
     database.initialize()
     with database.session() as session:
         repo = Repository(session)
-        library = repo.create_library(name="Revision", root_path=str(tmp_path), recursive=True,
-                                      organize_template="{code}")
-        asset, _ = repo.upsert_asset(library_id=library.id, path=str(tmp_path / "film.mp4"), size=1,
-                                     hints=_hints("ABC-123"), duration_seconds=None, oshash=None)
+        library = repo.create_library(
+            name="Revision", root_path=str(tmp_path), recursive=True, organize_template="{code}"
+        )
+        asset, _ = repo.upsert_asset(
+            library_id=library.id,
+            path=str(tmp_path / "film.mp4"),
+            size=1,
+            hints=_hints("ABC-123"),
+            duration_seconds=None,
+            oshash=None,
+        )
         revision = asset.updated_at.replace(tzinfo=None).isoformat()
         repo.update_asset_hints(asset, _hints("ABC-123A"))
         service = IdentifyService(repo, ProviderRegistry([]))

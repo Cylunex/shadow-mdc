@@ -59,7 +59,9 @@ def partial_extent(requested: str | None, response: httpx.Response) -> tuple[int
     """Validate a 206 against a single byte range, including suffix and open-ended reads."""
     request = re.fullmatch(r"bytes=([0-9]{0,18})-([0-9]{0,18})", requested or "")
     content = re.fullmatch(
-        r"bytes ([0-9]{1,18})-([0-9]{1,18})/([0-9]{1,18})", response.headers.get("content-range", ""), re.I,
+        r"bytes ([0-9]{1,18})-([0-9]{1,18})/([0-9]{1,18})",
+        response.headers.get("content-range", ""),
+        re.I,
     )
     if not request or not content or not (request[1] or request[2]):
         raise TvBoxError("分段响应缺少有效字节范围")
@@ -156,7 +158,9 @@ async def open_remote(
                     async with asyncio.timeout(7):
                         ip = await _public_address(url, proxy)
                         request_headers = {
-                            "Accept-Encoding": "identity", **(headers or {}), "Host": url.netloc.decode(),
+                            "Accept-Encoding": "identity",
+                            **(headers or {}),
+                            "Host": url.netloc.decode(),
                         }
                         request = client.build_request(
                             method,
@@ -237,7 +241,11 @@ async def download(
 
 
 async def playback_mime(
-    url: str, *, allow_http: bool, headers: dict[str, str], proxy: httpx.URL | None = None,
+    url: str,
+    *,
+    allow_http: bool,
+    headers: dict[str, str],
+    proxy: httpx.URL | None = None,
 ) -> str:
     response = await download(
         url,
@@ -259,8 +267,9 @@ async def playback_mime(
     body = response.body
     first_size = int.from_bytes(body[:4])
     if (
-        body[4:8] == b"ftyp" and 16 <= first_size <= len(body) - 8
-        and body[first_size + 4:first_size + 8] in {b"moov", b"mdat", b"free", b"wide", b"sidx", b"moof"}
+        body[4:8] == b"ftyp"
+        and 16 <= first_size <= len(body) - 8
+        and body[first_size + 4 : first_size + 8] in {b"moov", b"mdat", b"free", b"wide", b"sidx", b"moof"}
     ):
         return "video/mp4"
     raise TvBoxError("线路未返回可确认的 HLS 或 MP4")
@@ -297,7 +306,11 @@ class _HlsProbe:
             limit = min(limit, length)
             headers["Range"] = f"bytes={offset}-{offset + limit - 1}"
         result = await download(
-            url, allow_http=self.allow_http, max_bytes=limit, prefix_only=True, headers=headers,
+            url,
+            allow_http=self.allow_http,
+            max_bytes=limit,
+            prefix_only=True,
+            headers=headers,
             proxy=self.proxy,
         )
         if byte_range is not None:
@@ -312,7 +325,8 @@ class _HlsProbe:
         sample = await self.fetch(urljoin(base, path), 1024, byte_range)
         head = sample.body[:128].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
         if (
-            not sample.body or head.startswith((b"<", b"#extm3u", b"{", b"["))
+            not sample.body
+            or head.startswith((b"<", b"#extm3u", b"{", b"["))
             or sample.mime in {"text/html", "application/json", "application/xml"}
             or all(byte in (9, 10, 13) or 32 <= byte < 127 for byte in sample.body[:128])
         ):

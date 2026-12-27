@@ -14,13 +14,12 @@ import sys
 from datetime import date
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from shadow_mdc.config import Settings
-from shadow_mdc.http_clients import ExternalClient  # noqa: E402
 from shadow_mdc.enums import MediaCategory
+from shadow_mdc.http_clients import ExternalClient
 from shadow_mdc.services.coserslove_catalog import (
     BROWSER_UA,
     DEFAULT_BASE_URL,

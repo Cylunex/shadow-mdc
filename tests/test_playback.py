@@ -81,9 +81,7 @@ def test_load_sites_from_local_file(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    sites = load_sites_from_settings(
-        PlaybackSettings(sites_path=str(path)), data_dir=tmp_path
-    )
+    sites = load_sites_from_settings(PlaybackSettings(sites_path=str(path)), data_dir=tmp_path)
     assert len(sites.external_sites) == 1
     assert sites.external_sites[0].label == "Example"
     assert sites.vod_providers[0].whitelist_type_ids == [1, 2]
@@ -235,20 +233,10 @@ def test_validate_m3u8_playlist_text_gate() -> None:
     assert validate_m3u8_playlist_text("<html>error</html>") == "html"
     assert validate_m3u8_playlist_text("not a playlist") == "not_m3u8"
     assert validate_m3u8_playlist_text("#EXTM3U\n#EXT-X-VERSION:3\n") == "no_segments"
-    assert (
-        validate_m3u8_playlist_text("#EXTM3U\n#EXTINF:4.0,\nseg0.ts\n#EXT-X-ENDLIST\n")
-        is None
-    )
-    assert (
-        validate_m3u8_playlist_text(
-            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nvariant.m3u8\n"
-        )
-        is None
-    )
+    assert validate_m3u8_playlist_text("#EXTM3U\n#EXTINF:4.0,\nseg0.ts\n#EXT-X-ENDLIST\n") is None
+    assert validate_m3u8_playlist_text("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nvariant.m3u8\n") is None
     # BOM + leading whitespace still ok
-    assert (
-        validate_m3u8_playlist_text("\ufeff  \n#EXTM3U\n#EXTINF:1,\na.ts\n") is None
-    )
+    assert validate_m3u8_playlist_text("\ufeff  \n#EXTM3U\n#EXTINF:1,\na.ts\n") is None
 
 
 @pytest.mark.asyncio
@@ -276,21 +264,13 @@ async def test_probe_m3u8_rejects_html_empty_truncated_and_accepts_media() -> No
 
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        ok = await probe_m3u8_url(
-            client, "https://cdn.example.invalid/ok.m3u8", use_cache=False
-        )
+        ok = await probe_m3u8_url(client, "https://cdn.example.invalid/ok.m3u8", use_cache=False)
         assert ok.ok and ok.reason == "ok"
-        master_r = await probe_m3u8_url(
-            client, "https://cdn.example.invalid/master.m3u8", use_cache=False
-        )
+        master_r = await probe_m3u8_url(client, "https://cdn.example.invalid/master.m3u8", use_cache=False)
         assert master_r.ok
-        html = await probe_m3u8_url(
-            client, "https://cdn.example.invalid/html.m3u8", use_cache=False
-        )
+        html = await probe_m3u8_url(client, "https://cdn.example.invalid/html.m3u8", use_cache=False)
         assert not html.ok and html.reason == "html"
-        empty = await probe_m3u8_url(
-            client, "https://cdn.example.invalid/empty.m3u8", use_cache=False
-        )
+        empty = await probe_m3u8_url(client, "https://cdn.example.invalid/empty.m3u8", use_cache=False)
         assert not empty.ok and empty.reason == "empty"
         big = await probe_m3u8_url(
             client,
@@ -299,9 +279,7 @@ async def test_probe_m3u8_rejects_html_empty_truncated_and_accepts_media() -> No
             use_cache=False,
         )
         assert not big.ok and big.reason == "truncated"
-        missing = await probe_m3u8_url(
-            client, "https://cdn.example.invalid/404.m3u8", use_cache=False
-        )
+        missing = await probe_m3u8_url(client, "https://cdn.example.invalid/404.m3u8", use_cache=False)
         assert not missing.ok and missing.reason == "http_404"
 
 
@@ -313,7 +291,11 @@ async def test_resolve_play_failover_order_emby_then_vod_probe(monkeypatch: pyte
     call_order: list[str] = []
 
     async def fake_emby(
-        settings: MediaServerSettings, client: httpx.AsyncClient, *, code: str, timeout: float = 12.0,
+        settings: MediaServerSettings,
+        client: httpx.AsyncClient,
+        *,
+        code: str,
+        timeout: float = 12.0,
     ) -> dict[str, str]:
         call_order.append("emby")
         return {
@@ -446,23 +428,39 @@ async def test_resolve_play_failover_order_emby_then_vod_probe(monkeypatch: pyte
 @pytest.mark.asyncio
 @pytest.mark.parametrize("probe", [True, False])
 async def test_mobile_plan_preserves_version_and_format_after_probe(probe: bool) -> None:
-    sites = PlaybackSitesFile.model_validate({
-        "vod_providers": [{
-            "name": "Fixture", "base_url": "https://example.com/provide/vod",
-            "whitelist_type_ids": [1], "enabled": True,
-        }],
-        "m3u8_probe_enabled": probe,
-    })
+    sites = PlaybackSitesFile.model_validate(
+        {
+            "vod_providers": [
+                {
+                    "name": "Fixture",
+                    "base_url": "https://example.com/provide/vod",
+                    "whitelist_type_ids": [1],
+                    "enabled": True,
+                }
+            ],
+            "m3u8_probe_enabled": probe,
+        }
+    )
     attempts = 0
 
     def respond(request: httpx.Request) -> httpx.Response:
         nonlocal attempts
         if request.url.path == "/provide/vod":
             attempts += 1
-            return httpx.Response(200, json={"list": [{
-                "type_id": 1, "vod_id": 7, "vod_name": "ABC-123", "vod_play_from": "sample",
-                "vod_play_url": f"HD$https://example.com/main.m3u8?expires={attempts}",
-            }]})
+            return httpx.Response(
+                200,
+                json={
+                    "list": [
+                        {
+                            "type_id": 1,
+                            "vod_id": 7,
+                            "vod_name": "ABC-123",
+                            "vod_play_from": "sample",
+                            "vod_play_url": f"HD$https://example.com/main.m3u8?expires={attempts}",
+                        }
+                    ]
+                },
+            )
         assert probe and request.url.path == "/main.m3u8"
         return httpx.Response(200, text="#EXTM3U\n#EXTINF:1.0,\nseg.ts\n#EXT-X-ENDLIST\n")
 
@@ -470,8 +468,13 @@ async def test_mobile_plan_preserves_version_and_format_after_probe(probe: bool)
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         for _ in range(2):
             result = await resolve_play(
-                work_id="work", code="ABC-123", title=None, media=MediaServerSettings(enabled=False),
-                sites=sites, client=client, vod_client=client,
+                work_id="work",
+                code="ABC-123",
+                title=None,
+                media=MediaServerSettings(enabled=False),
+                sites=sites,
+                client=client,
+                vod_client=client,
             )
             [source] = result.sources
             assert source.playable_in_app
@@ -485,15 +488,17 @@ async def test_mobile_plan_preserves_version_and_format_after_probe(probe: bool)
 @pytest.mark.asyncio
 async def test_requested_part_survives_source_limit_and_skips_other_probes() -> None:
     clear_m3u8_probe_cache()
-    sites = PlaybackSitesFile.model_validate({
-        "vod_providers": [
-            {"name": name, "base_url": f"https://example.com/{name}", "enabled": True}
-            for name in ("first", "second", "third")
-        ],
-        "external_sites": [{"label": "Example", "url_template": "https://example.com/{code}"}],
-        "vod_max_sources": 1,
-        "m3u8_probe_enabled": True,
-    })
+    sites = PlaybackSitesFile.model_validate(
+        {
+            "vod_providers": [
+                {"name": name, "base_url": f"https://example.com/{name}", "enabled": True}
+                for name in ("first", "second", "third")
+            ],
+            "external_sites": [{"label": "Example", "url_template": "https://example.com/{code}"}],
+            "vod_max_sources": 1,
+            "m3u8_probe_enabled": True,
+        }
+    )
     paths: list[str] = []
     signature = "old"
 
@@ -502,16 +507,33 @@ async def test_requested_part_survives_source_limit_and_skips_other_probes() -> 
         paths.append(path)
         if path.endswith(".m3u8"):
             return httpx.Response(200, text="#EXTM3U\n#EXTINF:1.0,\nseg.ts\n#EXT-X-ENDLIST\n")
-        return httpx.Response(200, json={"list": [{
-            "type_id": 1, "vod_id": 7, "vod_name": "ABC-123", "vod_play_from": "line",
-            "vod_play_url": f"CD1$https://example.com/a.m3u8#CD2$https://example.com/b.m3u8?sig={signature}",
-        }]})
+        return httpx.Response(
+            200,
+            json={
+                "list": [
+                    {
+                        "type_id": 1,
+                        "vod_id": 7,
+                        "vod_name": "ABC-123",
+                        "vod_play_from": "line",
+                        "vod_play_url": f"CD1$https://example.com/a.m3u8#CD2$https://example.com/b.m3u8?sig={signature}",
+                    }
+                ]
+            },
+        )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+
         async def resolve(version_id: str | None) -> playback_mod.PlayResolveResult:
             return await resolve_play(
-                work_id="work", code="ABC-123", title=None, media=MediaServerSettings(enabled=False),
-                sites=sites, client=client, vod_client=client, version_id=version_id,
+                work_id="work",
+                code="ABC-123",
+                title=None,
+                media=MediaServerSettings(enabled=False),
+                sites=sites,
+                client=client,
+                vod_client=client,
+                version_id=version_id,
             )
 
         _, part = await search_vod_provider(sites.vod_providers[1], client, code="ABC-123")
@@ -535,13 +557,14 @@ async def test_requested_part_survives_source_limit_and_skips_other_probes() -> 
 
 @pytest.mark.asyncio
 async def test_duplicate_direct_video_does_not_take_a_second_slot_or_probe() -> None:
-    sites = PlaybackSitesFile.model_validate({
-        "vod_providers": [
-            {"name": name, "base_url": f"https://example.com/{name}"}
-            for name in ("first", "second")
-        ],
-        "vod_max_sources": 2,
-    })
+    sites = PlaybackSitesFile.model_validate(
+        {
+            "vod_providers": [
+                {"name": name, "base_url": f"https://example.com/{name}"} for name in ("first", "second")
+            ],
+            "vod_max_sources": 2,
+        }
+    )
     probes: list[str] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -552,14 +575,27 @@ async def test_duplicate_direct_video_does_not_take_a_second_slot_or_probe() -> 
         tracks = "CD1$https://example.com/a.mp4"
         if path == "/second":
             tracks += "#CD2$https://example.com/b.mp4"
-        return httpx.Response(200, json={"list": [{
-            "vod_name": "ABC-123", "vod_play_url": tracks,
-        }]})
+        return httpx.Response(
+            200,
+            json={
+                "list": [
+                    {
+                        "vod_name": "ABC-123",
+                        "vod_play_url": tracks,
+                    }
+                ]
+            },
+        )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         result = await resolve_play(
-            work_id="work", code="ABC-123", title=None, media=MediaServerSettings(enabled=False),
-            sites=sites, client=client, vod_client=client,
+            work_id="work",
+            code="ABC-123",
+            title=None,
+            media=MediaServerSettings(enabled=False),
+            sites=sites,
+            client=client,
+            vod_client=client,
         )
     assert probes == ["/a.mp4", "/b.mp4"]
     assert [s.url for s in result.sources] == ["https://example.com/a.mp4", "https://example.com/b.mp4"]
@@ -569,20 +605,30 @@ async def test_duplicate_direct_video_does_not_take_a_second_slot_or_probe() -> 
 @pytest.mark.parametrize("blocked", ["emby", "vod_search", "m3u8_probe"])
 async def test_resolve_budget_interrupts_stalled_io_and_preserves_available_sources(blocked: str) -> None:
     clear_m3u8_probe_cache()
-    sites = PlaybackSitesFile.model_validate({
-        "external_sites": [{"label": "Example", "url_template": "https://example.com/{code}"}],
-        "vod_providers": [{"name": "Example", "base_url": "https://example.com/vod"}],
-        "resolve_budget_ms": 500,
-    })
+    sites = PlaybackSitesFile.model_validate(
+        {
+            "external_sites": [{"label": "Example", "url_template": "https://example.com/{code}"}],
+            "vod_providers": [{"name": "Example", "base_url": "https://example.com/vod"}],
+            "resolve_budget_ms": 500,
+        }
+    )
     media = MediaServerSettings(enabled=blocked == "emby", base_url="https://example.com", api_key="fixture")
     started = False
 
     async def respond(request: httpx.Request) -> httpx.Response:
         nonlocal started
         if blocked == "m3u8_probe" and request.url.path == "/vod":
-            return httpx.Response(200, json={"list": [{
-                "vod_name": "ABC-123", "vod_play_url": "https://example.com/main.m3u8",
-            }]})
+            return httpx.Response(
+                200,
+                json={
+                    "list": [
+                        {
+                            "vod_name": "ABC-123",
+                            "vod_play_url": "https://example.com/main.m3u8",
+                        }
+                    ]
+                },
+            )
         started = True
         # Transport-level timeouts alone do not bound the entire request.
         await asyncio.Event().wait()
@@ -590,8 +636,13 @@ async def test_resolve_budget_interrupts_stalled_io_and_preserves_available_sour
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client, asyncio.timeout(2):
         result = await resolve_play(
-            work_id="work", code="ABC-123", title=None, media=media, sites=sites,
-            client=client, vod_client=client,
+            work_id="work",
+            code="ABC-123",
+            title=None,
+            media=media,
+            sites=sites,
+            client=client,
+            vod_client=client,
         )
     assert started
     assert any(source.kind == "external_site" for source in result.sources)

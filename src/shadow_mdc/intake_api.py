@@ -20,6 +20,7 @@ class LibraryAssetsOut(BaseModel):
 
 router = APIRouter(prefix="/api/intake/v1", dependencies=[Depends(require_service_token)])
 
+
 @router.get("/libraries/{library_id}/assets")
 def library_assets(
     library_id: str,

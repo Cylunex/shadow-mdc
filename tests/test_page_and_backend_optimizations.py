@@ -90,7 +90,8 @@ def test_prefer_work_poster_regenerates_thumb_and_sets_no_cache_headers(
 
 
 def test_work_edits_and_field_locks_are_saved_together(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'edit.db'}")
@@ -269,7 +270,10 @@ def test_bulk_translate_advances_past_completed_and_locked_works(
                 )
                 pending_id = pending_work.id
                 locked_work = Work(
-                    id="locked", title="タイトル", family=ContentFamily.JAV.value, field_locks=["title"],
+                    id="locked",
+                    title="タイトル",
+                    family=ContentFamily.JAV.value,
+                    field_locks=["title"],
                     created_at=datetime.now(UTC) + timedelta(seconds=1),
                 )
                 session.add(locked_work)

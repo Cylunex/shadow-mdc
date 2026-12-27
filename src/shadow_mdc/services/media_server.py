@@ -99,7 +99,6 @@ class MediaServerConnector:
             return {"status": "error", "detail": f"{type(exc).__name__}: {exc}"}
 
 
-
 class MediaServerStore:
     def __init__(self, path: Path):
         self._path = path
@@ -148,6 +147,7 @@ def build_media_server_deep_link(settings: MediaServerSettings, query: str) -> s
         return None
     base = settings.base_url.rstrip("/")
     from urllib.parse import quote
+
     encoded = quote(q)
     if settings.kind == "emby":
         return f"{base}/web/index.html#!/search?search={encoded}"

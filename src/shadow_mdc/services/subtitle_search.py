@@ -7,6 +7,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from stat import S_ISREG
 
 from ..db.models import Work
 from ..db.repository import Repository
@@ -42,7 +43,7 @@ class DialoguePage:
 def track_revision(path: Path) -> str | None:
     try:
         info = path.lstat()
-        if path.is_symlink() or not path.is_file():
+        if not S_ISREG(info.st_mode):
             return None
     except OSError:
         return None
@@ -58,7 +59,10 @@ def _index(path: Path, revision: str, media_revision: str) -> tuple[tuple[str, S
 
 
 def search_dialogue(
-    repo: Repository, work: Work, query: str, extensions: Collection[str],
+    repo: Repository,
+    work: Work,
+    query: str,
+    extensions: Collection[str],
 ) -> DialoguePage:
     needle = normalize_query(query)
     if not needle:
@@ -67,7 +71,8 @@ def search_dialogue(
     remaining = _MAX_BYTES
     tracks = 0
     partial = False
-    files = repo.playback_files(work.id)
+    # STRM links and unsupported containers must not consume the local cut budget.
+    files = [item for item in repo.playback_files(work.id) if Path(item.path).suffix.casefold() in extensions]
     for cut in local_playback(files[:_MAX_TRACKS], work.primary_code, extensions):
         asset = repo.get_asset(cut.asset_id)
         if not asset or asset.work_id != work.id or not (revision := content_revision(asset)):
@@ -99,10 +104,19 @@ def search_dialogue(
                     if len(hits) + len(matches) >= _MAX_HITS:
                         partial = True
                         break
-                    matches.append(DialogueHit(
-                        asset.id, cut.asset_id, revision, track.key, stamp,
-                        track.path.name, cue.start_ms, cue.end_ms, cue.text[:300],
-                    ))
+                    matches.append(
+                        DialogueHit(
+                            asset.id,
+                            cut.asset_id,
+                            revision,
+                            track.key,
+                            stamp,
+                            track.path.name,
+                            cue.start_ms,
+                            cue.end_ms,
+                            cue.text[:300],
+                        )
+                    )
             except (OSError, ValueError):
                 partial = True
                 continue

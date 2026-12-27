@@ -27,9 +27,7 @@ def test_content_id_candidates_pads_digits() -> None:
 
 def test_expand_gallery_and_absolute_image() -> None:
     assert expand_gallery("xjp-1", "xjp-3") == ["xjp-1", "xjp-2", "xjp-3"]
-    assert absolute_dmm_image("digital/video/a/apl") == (
-        "https://pics.dmm.co.jp/digital/video/a/apl.jpg"
-    )
+    assert absolute_dmm_image("digital/video/a/apl") == ("https://pics.dmm.co.jp/digital/video/a/apl.jpg")
 
 
 @pytest.mark.parametrize(

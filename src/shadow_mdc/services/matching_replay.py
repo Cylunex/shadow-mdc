@@ -13,12 +13,29 @@ from ..identity import normalize_identity_value
 from ..matching import rank_candidates
 
 _HINT_FIELDS = {
-    "term", "mode", "code", "title", "source_url", "external_ids", "fingerprints",
-    "duration_seconds", "studio", "series", "actors",
+    "term",
+    "mode",
+    "code",
+    "title",
+    "source_url",
+    "external_ids",
+    "fingerprints",
+    "duration_seconds",
+    "studio",
+    "series",
+    "actors",
 }
 _RECORD_FIELDS = {
-    "provider", "external_id", "source_url", "code", "title", "runtime_seconds",
-    "studio", "series", "actors", "fingerprints",
+    "provider",
+    "external_id",
+    "source_url",
+    "code",
+    "title",
+    "runtime_seconds",
+    "studio",
+    "series",
+    "actors",
+    "fingerprints",
 }
 _LOCAL_PROVIDERS = {"local-path", "local-manual"}
 
@@ -28,7 +45,9 @@ def _url_key(value: str | None) -> str | None:
 
 
 def capture_feedback(
-    raw_hints: dict[str, object], chosen: MatchCandidateRow, candidates: list[MatchCandidateRow],
+    raw_hints: dict[str, object],
+    chosen: MatchCandidateRow,
+    candidates: list[MatchCandidateRow],
 ) -> MatchFeedback | None:
     try:
         hints = IdentityHints.model_validate(raw_hints)
@@ -54,8 +73,11 @@ def capture_feedback(
         data["source_url"] = _url_key(record.source_url)
         record_data.append(data)
     return MatchFeedback(
-        asset_id=chosen.asset_id, hints=hint_data, candidates=record_data,
-        chosen_provider=chosen.provider, chosen_external_id=chosen.external_id,
+        asset_id=chosen.asset_id,
+        hints=hint_data,
+        candidates=record_data,
+        chosen_provider=chosen.provider,
+        chosen_external_id=chosen.external_id,
         chosen_code=ProviderRecord.model_validate(chosen.record).code,
     )
 
@@ -85,10 +107,12 @@ def replay_feedback(samples: list[MatchFeedback]) -> MatchingReplay:
         counts.automatic += 1
         winner = ranked[0].record
         same_record = (winner.provider, winner.external_id) == (
-            sample.chosen_provider, sample.chosen_external_id,
+            sample.chosen_provider,
+            sample.chosen_external_id,
         )
         same_code = bool(
-            winner.code and sample.chosen_code
+            winner.code
+            and sample.chosen_code
             and normalize_identity_value(winner.code) == normalize_identity_value(sample.chosen_code)
         )
         counts.disagreed += int(not same_record and not same_code)

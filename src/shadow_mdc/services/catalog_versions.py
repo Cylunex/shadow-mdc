@@ -71,7 +71,7 @@ def _repairs(links: dict[str, str], known: set[str]) -> list[VersionEdge]:
         key = start
         while key in links and key not in done:
             if key in path:
-                root = min(list(path)[path[key]:])
+                root = min(list(path)[path[key] :])
                 broken[root] = "自身引用" if root == links[root] else "循环引用"
                 break
             path[key] = len(path)
@@ -97,13 +97,24 @@ def _works(session: Session, ids: set[str]) -> dict[str, VersionWork]:
 
 
 def _undoable(session: Session, anchor: str, revisions: dict[str, str]) -> CatalogVersionChange | None:
-    entries = session.scalars(select(CatalogVersionChange).where(
-        CatalogVersionChange.anchor_id == anchor, CatalogVersionChange.undone.is_(False),
-        CatalogVersionChange.action != "undo",
-    ).order_by(CatalogVersionChange.created_at.desc()).limit(10))
-    return next((entry for entry in entries if all(
-        revisions.get(str(edge["child_id"])) == entry.id for edge in entry.changes
-    )), None)
+    entries = session.scalars(
+        select(CatalogVersionChange)
+        .where(
+            CatalogVersionChange.anchor_id == anchor,
+            CatalogVersionChange.undone.is_(False),
+            CatalogVersionChange.action != "undo",
+        )
+        .order_by(CatalogVersionChange.created_at.desc())
+        .limit(10)
+    )
+    return next(
+        (
+            entry
+            for entry in entries
+            if all(revisions.get(str(edge["child_id"])) == entry.id for edge in entry.changes)
+        ),
+        None,
+    )
 
 
 def versions(session: Session, anchor: str, request: VersionRequest | None = None) -> VersionView:
@@ -131,9 +142,12 @@ def versions(session: Session, anchor: str, request: VersionRequest | None = Non
     if anchor not in works:
         raise HTTPException(404, "作品不存在")
     view = VersionView(
-        works=list(works.values()), undo_id=latest.id if latest else None,
-        links=[VersionEdge(child_id=key, before=parent, after=parent, reason="已关联")
-               for key, parent in visible.items()],
+        works=list(works.values()),
+        undo_id=latest.id if latest else None,
+        links=[
+            VersionEdge(child_id=key, before=parent, after=parent, reason="已关联")
+            for key, parent in visible.items()
+        ],
         repairs=_repairs(visible, set(works)),
     )
     if not request:
@@ -157,9 +171,14 @@ def versions(session: Session, anchor: str, request: VersionRequest | None = Non
             raise HTTPException(409, "原关系已变化。请重新查看")
         for item in latest.changes:
             edge = VersionEdge.model_validate(item)
-            view.changes.append(VersionEdge(
-                child_id=edge.child_id, before=edge.after, after=edge.before, reason=f"撤销{edge.reason}",
-            ))
+            view.changes.append(
+                VersionEdge(
+                    child_id=edge.child_id,
+                    before=edge.after,
+                    after=edge.before,
+                    reason=f"撤销{edge.reason}",
+                )
+            )
         if latest.action != "repair":
             restored = {key: value for key, value in links.items() if key in ids}
             for edge in view.changes:
@@ -171,10 +190,16 @@ def versions(session: Session, anchor: str, request: VersionRequest | None = Non
                 raise HTTPException(409, "撤销会形成无效引用。请先检查相关作品")
     if not view.changes:
         raise HTTPException(409, "没有需要变更的关系")
-    signature = json.dumps([
-        anchor, request.model_dump(exclude={"token"}), view.model_dump(),
-        [(key, revisions.get(key)) for key in sorted(ids)],
-    ], ensure_ascii=False, sort_keys=True)
+    signature = json.dumps(
+        [
+            anchor,
+            request.model_dump(exclude={"token"}),
+            view.model_dump(),
+            [(key, revisions.get(key)) for key in sorted(ids)],
+        ],
+        ensure_ascii=False,
+        sort_keys=True,
+    )
     view.token = hashlib.sha256(signature.encode()).hexdigest()
     if not request.token:
         return view
@@ -190,9 +215,13 @@ def versions(session: Session, anchor: str, request: VersionRequest | None = Non
         row.change_id = change_id
     if request.action == "undo" and latest:
         latest.undone = True
-    session.add(CatalogVersionChange(
-        id=change_id, anchor_id=anchor, action=request.action,
-        changes=[edge.model_dump() for edge in view.changes],
-    ))
+    session.add(
+        CatalogVersionChange(
+            id=change_id,
+            anchor_id=anchor,
+            action=request.action,
+            changes=[edge.model_dump() for edge in view.changes],
+        )
+    )
     session.flush()
     return versions(session, anchor)

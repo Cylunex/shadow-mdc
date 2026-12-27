@@ -29,14 +29,16 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from shadow_mdc.config import Settings  # noqa: E402
-from shadow_mdc.db.repository import Database, Repository  # noqa: E402
-from shadow_mdc.services.pan import PanService, RemoteVideo  # noqa: E402
-from shadow_mdc.services.strm_export import (  # noqa: E402
+from shadow_mdc.config import Settings
+from shadow_mdc.db.repository import Database, Repository
+from shadow_mdc.http_clients import ExternalAsyncClient
+from shadow_mdc.services.emby_notify import EmbyNotifier
+from shadow_mdc.services.media_server import MediaServerStore
+from shadow_mdc.services.pan import PanService, RemoteVideo
+from shadow_mdc.services.strm_export import (
     export_relative_dir,
     export_work,
     map_to_emby_path,
@@ -81,84 +83,58 @@ def should_skip(name: str) -> bool:
 def openlist_path_from_strm(body: str) -> str | None:
     """Turn ``http://host/d/media/115/...file.mp4`` into ``/media/115/...file.mp4``."""
 
-    line = (body or "").strip().splitlines()[0].strip() if body else ""
-    if not line:
+    lines = body.strip().splitlines()
+    if not lines:
         return None
-    parsed = urlsplit(line)
+    line = lines[0].strip()
+    try:
+        parsed = urlsplit(line)
+    except ValueError:
+        return None
     path = unquote(parsed.path or "")
     if path.startswith("/d/"):
         path = path[2:]  # keep leading /
     if not path.startswith("/"):
         path = "/" + path
-    # Ignore non-media leftovers.
-    if Path(path).suffix.casefold() not in VIDEO_EXTS and not path.lower().endswith(".strm"):
-        # still allow known video-less? prefer real videos only
-        if Path(path).suffix.casefold() not in VIDEO_EXTS:
-            return None
-    return path
-
-
-def load_emby_queue(path: Path) -> dict:
-    if path.is_file():
-        try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            pass
-    return {"version": 1, "revision": 0, "pending": []}
+    return path if Path(path).suffix.casefold() in VIDEO_EXTS | {".strm"} else None
 
 
 def enqueue_emby(path: Path, folders: list[str], update_type: str = "Created") -> int:
+    """Use the same target-bound, atomic queue as the background poller."""
     if not folders:
         return 0
-    state = load_emby_queue(path)
-    pending = state.get("pending")
-    items: list[dict] = []
-    if isinstance(pending, list):
-        items = [item for item in pending if isinstance(item, dict)]
-    elif isinstance(pending, dict):
-        for folder, meta in pending.items():
-            if isinstance(meta, dict):
-                items.append({"path": folder, **meta})
-    listed = {str(item.get("path")) for item in items}
-    rev = int(state.get("revision") or 0)
-    added = 0
-    for folder in folders:
-        if folder in listed:
-            continue
-        rev += 1
-        items.append(
-            {
-                "path": folder,
-                "update_type": update_type,
-                "revision": rev,
-                "attempts": 0,
-                "next_attempt": 0.0,
-                "last_error": None,
-            }
-        )
-        listed.add(folder)
-        added += 1
-    state["pending"] = items
-    state["revision"] = rev
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    return added
-
+    if path.is_file():
+        # The notifier skips unreadable data on startup. An offline import must not overwrite it.
+        state = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(state, dict) or not isinstance(state.get("pending", []), list):
+            raise ValueError(f"Unsupported notification queue, existing file preserved: {path}")
+        for item in state.get("pending", []):
+            if (
+                not isinstance(item, dict)
+                or not item.get("path")
+                or item.get("update_type") not in ("Created", "Modified", "Deleted")
+            ):
+                raise ValueError(f"Invalid pending notification, existing file preserved: {path}")
+    media = MediaServerStore(path.parent.parent / "media-server.json").load()
+    notifier = EmbyNotifier(load_settings=lambda: media, client=ExternalAsyncClient, state_path=path)
+    pending = notifier.pending
+    additions = [folder for folder in dict.fromkeys(folders) if folder and folder not in pending]
+    if additions:
+        notifier.enqueue(additions, update_type)
+    return len(additions)
 
 
 def iter_title_dirs(local_root: Path) -> list[Path]:
     """Folders that directly contain at least one ``.strm`` (OpenList SaveStrm leaves)."""
 
-    found: list[Path] = []
+    found: dict[Path, None] = {}
     if not local_root.is_dir():
-        return found
+        return []
     for strm in local_root.rglob("*.strm"):
         if should_skip(str(strm.relative_to(local_root))):
             continue
-        parent = strm.parent
-        if parent not in found:
-            found.append(parent)
-    return found
+        found[strm.parent] = None
+    return list(found)
 
 
 def videos_from_title_dir(directory: Path) -> list[RemoteVideo]:
@@ -250,6 +226,7 @@ def main() -> int:
     samples_after: list[str] = []
     limit = args.limit or 10**9
 
+    exported_files: dict[Path, int] = {}
     for directory in title_dirs:
         if stats["exported"] + stats["unchanged"] >= limit:
             break
@@ -278,7 +255,6 @@ def main() -> int:
                 stats["no_work"] += 1
                 orphans.append(str(directory))
                 continue
-            identities = repo.identities_for_work(work.id)
             primary = work.primary_code or code
             stats["matched"] += 1
             if len(samples_before) < 8:
@@ -288,6 +264,7 @@ def main() -> int:
                 print(f"DRY {code} <- {directory} -> {out_root / rel} videos={len(videos)}", flush=True)
                 stats["exported"] += 1
                 continue
+            identities = repo.identities_for_work(work.id)
             try:
                 result = export_work(
                     settings=pan_cfg,
@@ -300,6 +277,7 @@ def main() -> int:
                 print(f"FAIL export {code}: {exc}", flush=True)
                 stats["failed"] += 1
                 continue
+        exported_files[directory.resolve()] = len(videos)
         if result.changed:
             stats["exported"] += 1
             touched.append(map_to_emby_path(result.directory, pan_cfg))
@@ -322,13 +300,30 @@ def main() -> int:
 
     if args.move_legacy and not args.dry_run:
         legacy = Path(args.local_root)
+        counts: dict[Path, int] = {}
+        for strm in legacy.rglob("*.strm"):
+            key = strm.parent.resolve()
+            counts[key] = counts.get(key, 0) + 1
+        if (
+            not counts
+            or any(exported_files.get(path) != count for path, count in counts.items())
+            or stats["exported"] + stats["unchanged"] != len(title_dirs)
+        ):
+            print("Legacy tree kept: incomplete export.", file=sys.stderr)
+            return 1
+        if out_root.resolve().is_relative_to(legacy.resolve()):
+            print("Legacy tree kept: export root inside the input tree.", file=sys.stderr)
+            return 1
         if legacy.is_dir():
             stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
             dest = legacy.parent / f"_legacy_{legacy.name}_{stamp}"
+            if dest.exists():
+                print(f"Legacy destination exists: {dest}", file=sys.stderr)
+                return 1
             print(f"Moving {legacy} -> {dest}", flush=True)
             shutil.move(str(legacy), str(dest))
             print(f"legacy={dest}", flush=True)
-    return 0
+    return int(stats["failed"] > 0)
 
 
 if __name__ == "__main__":

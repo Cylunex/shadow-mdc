@@ -13,7 +13,7 @@ export function computeWorkStatus(input: {
   return {
     wantList: input.wantList,
     inCatalog: input.inCatalog,
-    hasLocalOrEmby: input.hasLocalMedia || Boolean(input.embyLinked)
+    hasLocalOrEmby: input.hasLocalMedia || Boolean(input.embyLinked),
   };
 }
 

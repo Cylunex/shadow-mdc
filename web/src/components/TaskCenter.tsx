@@ -12,8 +12,15 @@ type Props = {
 };
 
 const STATUS_LABELS: Record<string, string> = {
-  queued: "排队中", running: "进行中", cancel_requested: "正在取消", succeeded: "已完成", partial: "部分完成",
-  failed: "失败", cancelled: "已取消", interrupted: "已中断", paused: "已暂停",
+  queued: "排队中",
+  running: "进行中",
+  cancel_requested: "正在取消",
+  succeeded: "已完成",
+  partial: "部分完成",
+  failed: "失败",
+  cancelled: "已取消",
+  interrupted: "已中断",
+  paused: "已暂停",
 };
 
 const SUMMARY_LABELS: Record<string, string> = {
@@ -45,11 +52,15 @@ const SUMMARY_LABELS: Record<string, string> = {
   cached: "已缓存",
 };
 
-function formatSummaryPills(summary: Record<string, unknown>, libraryTask: boolean): Array<{ key: string; label: string }> {
+function formatSummaryPills(
+  summary: Record<string, unknown>,
+  libraryTask: boolean,
+): Array<{ key: string; label: string }> {
   const pills: Array<{ key: string; label: string }> = [];
   for (const [key, value] of Object.entries(summary)) {
     if (key === "progress_current" || key === "progress_total" || value == null || value === "") continue;
-    if (libraryTask && ["only_new", "background", "retried_from", "error_examples", "phase"].includes(key)) continue;
+    if (libraryTask && ["only_new", "background", "retried_from", "error_examples", "phase"].includes(key))
+      continue;
     if (key === "sidecars_updated" && value === 0) continue;
     if (typeof value === "number" || typeof value === "string" || typeof value === "boolean") {
       pills.push({ key, label: `${SUMMARY_LABELS[key] ?? key}: ${String(value)}` });
@@ -73,8 +84,14 @@ function TaskErrors({ summary }: { summary: TaskRun["summary"] }) {
   const truncated = Number(summary.errors) > messages.length;
   return (
     <details className="task-errors">
-      <summary>查看{truncated ? "前" : ""} {messages.length} 条错误</summary>
-      <ul>{messages.map((message, index) => <li key={index}>{message}</li>)}</ul>
+      <summary>
+        查看{truncated ? "前" : ""} {messages.length} 条错误
+      </summary>
+      <ul>
+        {messages.map((message, index) => (
+          <li key={index}>{message}</li>
+        ))}
+      </ul>
     </details>
   );
 }
@@ -87,12 +104,18 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
   const [kindFilter, setKindFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [pendingTasks, setPendingTasks] = useState<ReadonlyMap<string, "cancel" | "retry">>(() => new Map());
-  const kinds = useMemo(() => ["all", ...Array.from(new Set(tasks.map((task) => task.kind))).sort()], [tasks]);
-  const visible = tasks.filter(task => (kindFilter === "all" || task.kind === kindFilter)
-    && (statusFilter === "all" || task.status === statusFilter));
+  const kinds = useMemo(
+    () => ["all", ...Array.from(new Set(tasks.map((task) => task.kind))).sort()],
+    [tasks],
+  );
+  const visible = tasks.filter(
+    (task) =>
+      (kindFilter === "all" || task.kind === kindFilter) &&
+      (statusFilter === "all" || task.status === statusFilter),
+  );
 
   async function controlTask(task: TaskRun, action: "cancel" | "retry") {
-    setPendingTasks(previous => new Map(previous).set(task.id, action));
+    setPendingTasks((previous) => new Map(previous).set(task.id, action));
     try {
       if (action === "cancel") await api.cancelTask(task.id);
       else await api.retryTask(task.id);
@@ -101,7 +124,7 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
     } catch (error) {
       report(error instanceof Error ? error.message : String(error));
     } finally {
-      setPendingTasks(previous => {
+      setPendingTasks((previous) => {
         const next = new Map(previous);
         next.delete(task.id);
         return next;
@@ -109,24 +132,47 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
     }
   }
 
-  const replayPanel = <>
-    <button type="button" disabled={replayLoading} onClick={() => {
-        setReplayLoading(true);
-        api.matchingReplay().then(setReplay).catch(error => report(String(error)))
-          .finally(() => setReplayLoading(false));
-      }}>回放人工确认样本</button>
-      {replay && <div aria-label="识别回放结果">
-        {([["有番号", replay.code], ["无番号", replay.without_code]] as const).map(([label, counts]) =>
-          <p key={label}>{label} {counts.samples} 个样本，需人工确认 {counts.manual_review} 个，
-            自动匹配 {counts.automatic} 个，其中与人工选择不一致 {counts.disagreed} 个。</p>)}
-      </div>}
-  </>;
+  const replayPanel = (
+    <>
+      <button
+        type="button"
+        disabled={replayLoading}
+        onClick={() => {
+          setReplayLoading(true);
+          api
+            .matchingReplay()
+            .then(setReplay)
+            .catch((error) => report(String(error)))
+            .finally(() => setReplayLoading(false));
+        }}
+      >
+        回放人工确认样本
+      </button>
+      {replay && (
+        <div aria-label="识别回放结果">
+          {(
+            [
+              ["有番号", replay.code],
+              ["无番号", replay.without_code],
+            ] as const
+          ).map(([label, counts]) => (
+            <p key={label}>
+              {label} {counts.samples} 个样本，需人工确认 {counts.manual_review} 个， 自动匹配{" "}
+              {counts.automatic} 个，其中与人工选择不一致 {counts.disagreed} 个。
+            </p>
+          ))}
+        </div>
+      )}
+    </>
+  );
 
   if (tasks.length === 0) {
     return (
       <div className="task-center">
         {replayPanel}
-        <p className="empty-detail">还没有运行记录。扫描、识别、翻译和整理会显示在这里，可取消。失败的扫描和批量识别可以重试。</p>
+        <p className="empty-detail">
+          还没有运行记录。扫描、识别、翻译和整理会显示在这里，可取消。失败的扫描和批量识别可以重试。
+        </p>
       </div>
     );
   }
@@ -137,14 +183,31 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
       <div className="task-center-toolbar">
         <label>
           类型
-          <select value={kindFilter} onChange={(e) => setKindFilter(e.target.value)} aria-label="按任务类型筛选">
-            {kinds.map((kind) => <option key={kind} value={kind}>{kind === "all" ? "全部类型" : taskName(kind)}</option>)}
+          <select
+            value={kindFilter}
+            onChange={(e) => setKindFilter(e.target.value)}
+            aria-label="按任务类型筛选"
+          >
+            {kinds.map((kind) => (
+              <option key={kind} value={kind}>
+                {kind === "all" ? "全部类型" : taskName(kind)}
+              </option>
+            ))}
           </select>
         </label>
-        <label>状态
-          <select aria-label="按任务状态筛选" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
+        <label>
+          状态
+          <select
+            aria-label="按任务状态筛选"
+            value={statusFilter}
+            onChange={(event) => setStatusFilter(event.target.value)}
+          >
             <option value="all">全部状态</option>
-            {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            {Object.entries(STATUS_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
           </select>
         </label>
         <label>
@@ -152,9 +215,21 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
           实时同步进行中的任务{live ? "（SSE）" : "（轮询回退）"}
         </label>
       </div>
-      {visible.length === 0 && <p className="muted">没有符合当前筛选的运行记录。
-        <button type="button" className="ghost" onClick={() => { setKindFilter("all"); setStatusFilter("all"); }}>清除筛选</button>
-      </p>}
+      {visible.length === 0 && (
+        <p className="muted">
+          没有符合当前筛选的运行记录。
+          <button
+            type="button"
+            className="ghost"
+            onClick={() => {
+              setKindFilter("all");
+              setStatusFilter("all");
+            }}
+          >
+            清除筛选
+          </button>
+        </p>
+      )}
       <div className="task-list">
         {visible.map((task) => {
           const summary = task.summary || {};
@@ -167,11 +242,17 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
           return (
             <article key={task.id}>
               <div>
-                <span className={`task-state ${task.status}`}>{STATUS_LABELS[task.status] ?? task.status}</span>
+                <span className={`task-state ${task.status}`}>
+                  {STATUS_LABELS[task.status] ?? task.status}
+                </span>
                 <h2>{taskName(task.kind, summary.only_new)}</h2>
                 <p>{task.scope}</p>
                 {!task.finished_at && summary.phase === "discover" && <p>正在读取目录…</p>}
-                {task.error && <p className="task-error-banner" role="alert">{task.error}</p>}
+                {task.error && (
+                  <p className="task-error-banner" role="alert">
+                    {task.error}
+                  </p>
+                )}
                 {pct !== null && (
                   <div className="task-progress" aria-label="progress">
                     <div style={{ width: `${pct}%` }} />
@@ -184,9 +265,13 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
               <div>
                 {pills.length > 0 ? (
                   <div className="task-summary-pills">
-                    {pills.map((pill) => <span key={pill.key}>{pill.label}</span>)}
+                    {pills.map((pill) => (
+                      <span key={pill.key}>{pill.label}</span>
+                    ))}
                   </div>
-                ) : !libraryTask && <code>{JSON.stringify(summary)}</code>}
+                ) : (
+                  !libraryTask && <code>{JSON.stringify(summary)}</code>
+                )}
                 <TaskErrors summary={summary} />
               </div>
               <div className="task-actions">
@@ -199,16 +284,17 @@ export function TaskCenter({ tasks, busy, onChanged, report, onTasksSnapshot }: 
                     {pending === "cancel" ? "取消中…" : "取消"}
                   </button>
                 )}
-                {task.finished_at && libraryTask &&
+                {task.finished_at &&
+                  libraryTask &&
                   ["failed", "partial", "cancelled", "interrupted"].includes(task.status) && (
-                  <button
-                    type="button"
-                    disabled={busy === `retry-${task.id}` || !!pending}
-                    onClick={() => void controlTask(task, "retry")}
-                  >
-                    {pending === "retry" ? "重试中…" : "重试"}
-                  </button>
-                )}
+                    <button
+                      type="button"
+                      disabled={busy === `retry-${task.id}` || !!pending}
+                      onClick={() => void controlTask(task, "retry")}
+                    >
+                      {pending === "retry" ? "重试中…" : "重试"}
+                    </button>
+                  )}
                 <time>{task.created_at ? new Date(task.created_at).toLocaleString() : ""}</time>
               </div>
             </article>

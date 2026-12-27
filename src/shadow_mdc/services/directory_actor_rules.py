@@ -78,9 +78,9 @@ class DirectoryActorRuleStore:
             if normalize_directory(Path(existing.directory)) != key
             and not (
                 replace_descendants
-                and Path(existing.directory).resolve(strict=False).is_relative_to(
-                    Path(rule.directory).resolve(strict=False)
-                )
+                and Path(existing.directory)
+                .resolve(strict=False)
+                .is_relative_to(Path(rule.directory).resolve(strict=False))
             )
         ]
         retained.append(rule)

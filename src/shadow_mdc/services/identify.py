@@ -28,8 +28,12 @@ class IdentifyService:
         if asset is None:
             raise LookupError(f"asset {asset_id} not found")
         hints = IdentityHints.model_validate(asset.hints)
-        if (hints.code and hints.mode is QueryMode.CODE and not hints.possible_volume_code
-                and not hints.ambiguous_move):
+        if (
+            hints.code
+            and hints.mode is QueryMode.CODE
+            and not hints.possible_volume_code
+            and not hints.ambiguous_move
+        ):
             existing = self._repository.find_work_by_code(hints.code)
             if existing is not None:
                 self._repository.attach_asset_to_work(asset, existing)
@@ -44,7 +48,11 @@ class IdentifyService:
         return self.apply_batch(asset_id, batch, expected_revision=revision)
 
     def apply_batch(
-        self, asset_id: str, batch: SearchBatch, *, expected_revision: str | None = None,
+        self,
+        asset_id: str,
+        batch: SearchBatch,
+        *,
+        expected_revision: str | None = None,
     ) -> IdentifyResult:
         asset = self._repository.get_asset(asset_id, refresh=expected_revision is not None)
         if asset is None:
@@ -58,7 +66,8 @@ class IdentifyService:
             return IdentifyResult(
                 asset_id=asset.id,
                 candidate_ids=tuple(row.id for row in self._repository.list_candidates(asset.id)),
-                accepted_work_id=asset.work_id, failures=batch.failures,
+                accepted_work_id=asset.work_id,
+                failures=batch.failures,
             )
         rows = self._repository.save_candidates(asset, ranked)
         accepted: Work | None = None
@@ -73,7 +82,8 @@ class IdentifyService:
                         if candidate.decision is not MatchDecision.ACCEPT:
                             continue
                         if not candidate.record.code or not is_format_equivalent(
-                            candidate.record.code, primary_code,
+                            candidate.record.code,
+                            primary_code,
                         ):
                             continue
                         if not self._repository.can_merge_provider_record(accepted, candidate.record):

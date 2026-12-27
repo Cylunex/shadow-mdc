@@ -195,7 +195,8 @@ class MagnetInspectOut(BaseModel):
     family: str | None = None
     quality: MagnetQualityHints = Field(default_factory=MagnetQualityHints)
     library_state: Literal["absent", "in_catalog", "in_library", "running", "done"] = Field(
-        default="absent", deprecated=True,
+        default="absent",
+        deprecated=True,
         description="旧版复合状态。新调用方分别读取 presence 与 offline_status。",
     )
     presence: LibraryPresence = LibraryPresence.ABSENT
@@ -203,9 +204,7 @@ class MagnetInspectOut(BaseModel):
     work_id: str | None = None
     job_id: str | None = None
     metadata: MetadataBrief | None = None
-    preview_url: str | None = Field(
-        default=None, description="poster/cover URL when known; may be absent"
-    )
+    preview_url: str | None = Field(default=None, description="poster/cover URL when known; may be absent")
     trackers: list[str] = Field(default_factory=list)
     message: str = ""
 
@@ -235,7 +234,6 @@ class OfflineMagnetAddRequest(BaseModel):
     dry_run: bool = True
     directory_id: OfflineDirectory | None = None
     providers: ProviderSelection | None = None
-
 
 
 MAGNET_INGEST_PROVIDER = "magnet-ingest"
@@ -382,12 +380,9 @@ def _ensure_magnet_ingest_work(
     return work
 
 
-
 _VR_NAME = re.compile(r"(?i)(?:\bvr\b|virtual[\s._-]?reality)")
 _RES_4K_HINT = re.compile(r"(?i)(?:\b4k\b|2160p|\buhd\b)")
-_SIZE_IN_NAME = re.compile(
-    r"(?i)(?<![A-Z0-9])(\d+(?:\.\d+)?)\s*(GiB|MiB|GB|MB|G|M)(?![A-Z0-9])"
-)
+_SIZE_IN_NAME = re.compile(r"(?i)(?<![A-Z0-9])(\d+(?:\.\d+)?)\s*(GiB|MiB|GB|MB|G|M)(?![A-Z0-9])")
 
 
 def _magnet_trackers(magnet: str) -> list[str]:
@@ -521,7 +516,8 @@ class RescrapeOut(BaseModel):
 
 
 def select_metadata_providers(
-    registry: ProviderRegistry, providers: ProviderSelection | None,
+    registry: ProviderRegistry,
+    providers: ProviderSelection | None,
 ) -> tuple[str, ...] | None:
     try:
         return registry.select_ids(providers)
@@ -629,11 +625,16 @@ def offline_stage(task: PanOfflineTask) -> str:
         return "downloading"
     if task.error and not task.strm_path and "no matching result" in task.error:
         return "result_missing"
-    if (task.status in {"done", "completed"} and not task.strm_path
-            and (archive := archive_stage(task.error or (task.recovery_json or {}).get("archive_result")))):
+    if (
+        task.status in {"done", "completed"}
+        and not task.strm_path
+        and (archive := archive_stage(task.error or (task.recovery_json or {}).get("archive_result")))
+    ):
         return archive
-    if task.error and task.status in {"done", "completed"} and not (
-        task.strm_path and task.error.startswith("reused existing (")
+    if (
+        task.error
+        and task.status in {"done", "completed"}
+        and not (task.strm_path and task.error.startswith("reused existing ("))
     ):
         return "export_failed"
     if task.status in {"done", "completed"}:
@@ -657,7 +658,8 @@ def job_out(task: PanOfflineTask, work: Work | None) -> JobOut:
         status="failed" if stage == "result_missing" else task.status,
         stage=stage,
         archive_count=archive_count((task.recovery_json or {}).get("archive_result"))
-        if stage.startswith("archive_") else None,
+        if stage.startswith("archive_")
+        else None,
         progress=float(task.progress or 0.0),
         download_state="result_missing" if stage == "result_missing" else projection.download_state or None,
         info_hash=task.info_hash or None,
@@ -783,8 +785,6 @@ def intake_library(code: str, request: Request, repo: IntakeRepo) -> LibraryOut:
     return library_state(repo, normalized, want_list=want)
 
 
-
-
 @router.get("/play/{code}", response_model=PlayResolveOut)
 async def intake_play_resolve(code: str, request: Request, repo: IntakeRepo) -> PlayResolveOut:
     """Resolve Emby deep link + local play-sites / VOD m3u8 for a 番号 (no media byte proxy)."""
@@ -828,6 +828,7 @@ async def intake_play_resolve(code: str, request: Request, repo: IntakeRepo) -> 
         resolve_ms=result.resolve_ms,
     )
 
+
 @router.get("/metadata/{code}", response_model=MetadataOut)
 async def intake_metadata(
     code: str,
@@ -851,7 +852,8 @@ async def intake_metadata(
         dump = await app_runtime.discover.r18_search(normalized)
         if selection is None and not dump.records and work is None:
             others = tuple(
-                provider_id for provider_id in app_runtime.providers.eligible_ids(hints)
+                provider_id
+                for provider_id in app_runtime.providers.eligible_ids(hints)
                 if provider_id != R18_PROVIDER_ID
             )
             batch = await app_runtime.providers.search(hints, provider_ids=others)
@@ -931,13 +933,17 @@ async def intake_offline_add(payload: OfflineAddRequest, request: Request, repo:
                 provider_ids = selected
                 if payload.providers is None:
                     provider_ids = tuple(
-                        provider_id for provider_id in app_runtime.providers.eligible_ids(hints)
+                        provider_id
+                        for provider_id in app_runtime.providers.eligible_ids(hints)
                         if provider_id != R18_PROVIDER_ID
                     )
                 batch = await app_runtime.providers.search(hints, provider_ids=provider_ids)
                 record = next(
-                    (item.record for item in rank_candidates(hints, batch.records)
-                     if item.decision is MatchDecision.ACCEPT),
+                    (
+                        item.record
+                        for item in rank_candidates(hints, batch.records)
+                        if item.decision is MatchDecision.ACCEPT
+                    ),
                     None,
                 )
             metadata = brief_from_record(record) if record is not None else None
@@ -946,7 +952,10 @@ async def intake_offline_add(payload: OfflineAddRequest, request: Request, repo:
         if target and payload.directory_id is None:
             try:
                 target = default_work_directory(
-                    target, backend=backend, family=family, code=work.primary_code if work else code,
+                    target,
+                    backend=backend,
+                    family=family,
+                    code=work.primary_code if work else code,
                     release_date=metadata.release_date if metadata else None,
                 )
             except OfflineEnqueueError as exc:
@@ -994,7 +1003,9 @@ async def intake_offline_add(payload: OfflineAddRequest, request: Request, repo:
         from .api import lookup_work_by_code
 
         lookup = await lookup_work_by_code(
-            WorkLookupRequest(code=code, providers=payload.providers), request, repo,
+            WorkLookupRequest(code=code, providers=payload.providers),
+            request,
+            repo,
         )
         if lookup.work is None:
             raise HTTPException(status_code=404, detail=f"no accepted metadata for {code}")
@@ -1278,9 +1289,14 @@ async def intake_offline_add_magnet(
         # Reuse the existing code-based offline path with magnet override.
         return await intake_offline_add(
             OfflineAddRequest(
-                code=code, magnet=magnet, dry_run=payload.dry_run,
-                directory_id=payload.directory_id, providers=payload.providers,
-            ), request, repo
+                code=code,
+                magnet=magnet,
+                dry_run=payload.dry_run,
+                directory_id=payload.directory_id,
+                providers=payload.providers,
+            ),
+            request,
+            repo,
         )
     if normalize_provider_selection(payload.providers) not in (None, True):
         raise HTTPException(status_code=422, detail="metadata provider selection requires a recognized code")
@@ -1338,9 +1354,7 @@ async def intake_offline_add_magnet(
             status_code=400, detail="pan/OpenList offline not ready (login or offline target missing)"
         )
 
-    work = _ensure_magnet_ingest_work(
-        repo, info_hash=info_hash, title=title, dn=dn, magnet=magnet
-    )
+    work = _ensure_magnet_ingest_work(repo, info_hash=info_hash, title=title, dn=dn, magnet=magnet)
     work_id = work.id
     repo._session.commit()
 
@@ -1468,7 +1482,10 @@ async def intake_rescrape(payload: RescrapeRequest, request: Request, repo: Inta
     from .api import refresh_work_metadata
 
     result = await refresh_work_metadata(
-        work.id, request, repo, WorkRefreshRequest(providers=payload.providers),
+        work.id,
+        request,
+        repo,
+        WorkRefreshRequest(providers=payload.providers),
     )
     refreshed = repo.get_work(work.id) or work
     return RescrapeOut(

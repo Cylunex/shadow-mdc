@@ -93,9 +93,14 @@ class SuggestRequest(PluginRequest):
 
 def _tv_episode(row: TvEpisode) -> Episode:
     return Episode(
-        id=row.id, playlistId=row.playlist_id, line=row.line[:128], title=row.title,
-        season=row.season, episodeNumber=row.number,
-        ambiguous_line=row.ambiguous_line, truncated_line=row.truncated_line,
+        id=row.id,
+        playlistId=row.playlist_id,
+        line=row.line[:128],
+        title=row.title,
+        season=row.season,
+        episodeNumber=row.number,
+        ambiguous_line=row.ambiguous_line,
+        truncated_line=row.truncated_line,
     )
 
 
@@ -257,11 +262,7 @@ class SwipeHub:
                 continue
             expires = item.get("expires_at")
             library = item.get("library")
-            if (
-                isinstance(expires, (int, float))
-                and isinstance(library, bool)
-                and expires > now
-            ):
+            if isinstance(expires, (int, float)) and isinstance(library, bool) and expires > now:
                 try:
                     raw = bytes.fromhex(key_hex)
                 except ValueError:
@@ -354,11 +355,15 @@ class SwipeHub:
             for row in catalogs
         )
         return Sources(
-            sites=sites, unavailable=failed + plugins.unavailable, unsupported=plugins.unsupported,
-            stale=plugins.stale, checks=plugins.checks,
+            sites=sites,
+            unavailable=failed + plugins.unavailable,
+            unsupported=plugins.unsupported,
+            stale=plugins.stale,
+            checks=plugins.checks,
             rejectedChecks=plugins.rejectedChecks,
             reads={
-                site.id: stats for site in sites
+                site.id: stats
+                for site in sites
                 if (stats := self._reads.get((site.id, site.version, site.revision))) is not None
             },
         )
@@ -569,10 +574,17 @@ class SwipeHub:
         return cursor
 
     async def feed(
-        self, client: httpx.AsyncClient, tvbox: TvBoxService, query: FeedRequest, prefix: str,
-        *, owner: str = "",
+        self,
+        client: httpx.AsyncClient,
+        tvbox: TvBoxService,
+        query: FeedRequest,
+        prefix: str,
+        *,
+        owner: str = "",
     ) -> FeedPage:
-        scope = prefix + owner + query.model_dump_json(exclude={"cursor", "limit", "progressive", "retryPages"})
+        scope = (
+            prefix + owner + query.model_dump_json(exclude={"cursor", "limit", "progressive", "retryPages"})
+        )
         listing = await self.directory(client, tvbox)
         available = {s.id: s for s in listing.sites}
         failures: list[str] = []
@@ -634,7 +646,11 @@ class SwipeHub:
                 group, lanes = lanes[:6], lanes[6:]
             deferred: dict[str, asyncio.Task[Page | None]] = {}
             pages = await self._batch(
-                group, query, client, tvbox, prefix,
+                group,
+                query,
+                client,
+                tvbox,
+                prefix,
                 deferred if query.progressive and query.query and len(group) > 1 else None,
             )
             buckets: list[Lane] = []
@@ -680,7 +696,9 @@ class SwipeHub:
             raise TvBoxError("所选来源暂时不可用。请重试或切换来源")
         retries = [
             Retry(
-                site=lane.source.id, name=lane.source.name, cursor=self._save_page(scope, [lane], seen),
+                site=lane.source.id,
+                name=lane.source.name,
+                cursor=self._save_page(scope, [lane], seen),
                 stage="waiting" if lane.waiting is not None else "page",
             )
             for lane in failed
@@ -691,8 +709,13 @@ class SwipeHub:
         for reason in stops:
             states[reason.site] = "stopped"
         return FeedPage(
-            items=items, nextCursor=cursor, hasMore=bool(cursor), failures=failures,
-            retries=retries, stops=stops, siteStates=states,
+            items=items,
+            nextCursor=cursor,
+            hasMore=bool(cursor),
+            failures=failures,
+            retries=retries,
+            stops=stops,
+            siteStates=states,
         )
 
     async def resolve(
@@ -717,7 +740,10 @@ class SwipeHub:
             raise TvBoxError("分集或线路不可用")
         base = prefix + "/tvbox"
         stream = await tvbox.watch(
-            key, request.ticket, chosen.id, stream_prefix=base + "/stream",
+            key,
+            request.ticket,
+            chosen.id,
+            stream_prefix=base + "/stream",
             policy=request.policy or ("locked" if selected else "auto"),
             playlist_id=chosen.playlistId,
         )

@@ -46,7 +46,8 @@ def has_exclusion_marker(directory: Path, entries: Iterable[os.DirEntry[str]] | 
     """Only regular markers count. Reuse scan entries when the directory was already listed."""
     candidates = (
         (entry for entry in entries if entry.name in _EXCLUSION_MARKERS)
-        if entries is not None else (directory / name for name in _EXCLUSION_MARKERS)
+        if entries is not None
+        else (directory / name for name in _EXCLUSION_MARKERS)
     )
     for candidate in candidates:
         try:

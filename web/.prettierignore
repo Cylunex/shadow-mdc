@@ -1,0 +1,6 @@
+dist/
+node_modules/
+coverage/
+public/vendor/
+pnpm-lock.yaml
+*.tsbuildinfo

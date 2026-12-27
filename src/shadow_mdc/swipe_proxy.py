@@ -56,8 +56,9 @@ def create_swipe_proxy_router(settings: Settings) -> APIRouter:
             )
         try:
             client: httpx.AsyncClient = request.app.state.swipe_http
-            probe = httpx.Request("GET", f"{upstream}/api/sites",
-                                  extensions={"timeout": httpx.Timeout(5.0).as_dict()})
+            probe = httpx.Request(
+                "GET", f"{upstream}/api/sites", extensions={"timeout": httpx.Timeout(5.0).as_dict()}
+            )
             resp = await client.send(probe)
             return JSONResponse(
                 {

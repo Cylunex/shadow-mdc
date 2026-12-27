@@ -23,8 +23,16 @@ from ..tvbox_proxy import connect_proxy
 PluginId = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")]
 Identifier = Annotated[str, Field(min_length=1, max_length=256)]
 Action = Literal[
-    "describe", "list", "categories", "resolve", "home", "filters", "suggest", "articles",
-    "detail", "episodes",
+    "describe",
+    "list",
+    "categories",
+    "resolve",
+    "home",
+    "filters",
+    "suggest",
+    "articles",
+    "detail",
+    "episodes",
 ]
 Filters = Annotated[
     dict[Identifier, Annotated[list[Identifier], Field(min_length=1, max_length=40)]], Field(max_length=24)
@@ -317,9 +325,11 @@ async def _fetch(config: Registration, request: Fetch) -> bytes:
 async def _request(module: Module, request: Fetch, refresh: bool) -> bytes:
     """Reuse opt-in, bounded GET responses across detail and playback of this revision."""
     if (
-        request.method != "GET" or request.responseType == "bytes"
+        request.method != "GET"
+        or request.responseType == "bytes"
         or any(k.lower() == "range" for k in request.headers)
-        or not isinstance(request.cache, CacheHint) or not request.cache.ttlSec > 0
+        or not isinstance(request.cache, CacheHint)
+        or not request.cache.ttlSec > 0
     ):
         return await _fetch(module.config, request)
     canonical = json.dumps(

@@ -48,14 +48,25 @@ class ScanSchedule(BaseModel):
 
 def due_scans(session: Session, now: datetime) -> list[str]:
     due = []
-    for library, schedule in session.execute(select(Library, LibraryScanSchedule).join(
-        LibraryScanSchedule, Library.id == LibraryScanSchedule.library_id,
-    )):
-        last_scan = session.scalar(select(TaskRun.created_at).where(
-            TaskRun.kind == "scan", TaskRun.scope == library.root_path,
-        ).order_by(TaskRun.created_at.desc()).limit(1))
-        last = max(schedule.enabled_at.replace(tzinfo=UTC),
-                   last_scan.replace(tzinfo=UTC) if last_scan else datetime.min.replace(tzinfo=UTC))
+    for library, schedule in session.execute(
+        select(Library, LibraryScanSchedule).join(
+            LibraryScanSchedule,
+            Library.id == LibraryScanSchedule.library_id,
+        )
+    ):
+        last_scan = session.scalar(
+            select(TaskRun.created_at)
+            .where(
+                TaskRun.kind == "scan",
+                TaskRun.scope == library.root_path,
+            )
+            .order_by(TaskRun.created_at.desc())
+            .limit(1)
+        )
+        last = max(
+            schedule.enabled_at.replace(tzinfo=UTC),
+            last_scan.replace(tzinfo=UTC) if last_scan else datetime.min.replace(tzinfo=UTC),
+        )
         if now >= last + timedelta(hours=schedule.interval_hours):
             due.append(library.id)
     return due
@@ -68,11 +79,15 @@ class LibraryWorkerStopped(Exception):
 def active_library_task(session: Session, root_path: str) -> TaskRun | None:
     """Serialize admissions before checking the active runs for the same library."""
     session.execute(text("BEGIN IMMEDIATE"))
-    return session.scalars(select(TaskRun).where(
-        TaskRun.scope == root_path,
-        TaskRun.kind.in_(LIBRARY_TASK_KINDS),
-        TaskRun.finished_at.is_(None),
-    ).order_by(TaskRun.created_at.desc())).first()
+    return session.scalars(
+        select(TaskRun)
+        .where(
+            TaskRun.scope == root_path,
+            TaskRun.kind.in_(LIBRARY_TASK_KINDS),
+            TaskRun.finished_at.is_(None),
+        )
+        .order_by(TaskRun.created_at.desc())
+    ).first()
 
 
 def library_checkpoint(session: Session, task_id: str) -> JobCheckpoint | None:

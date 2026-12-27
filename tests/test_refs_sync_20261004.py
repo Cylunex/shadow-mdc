@@ -84,8 +84,6 @@ def test_cloudflare_challenge_detected_and_normal_page_is_not() -> None:
     assert challenge_kind(normal) is None
 
 
-
-
 def test_jsd_only_platform_asset_is_not_challenge() -> None:
     """Cloudflare jsd (JavaScript Detection) alone must not trip the wall."""
 
@@ -111,15 +109,14 @@ def test_non_jsd_challenge_platform_path_is_high_confidence() -> None:
         "</body></html>"
     )
     assert is_cloudflare_challenge(page)
-    flow = (
-        "<html><body>"
-        '<iframe src="/cdn-cgi/challenge-platform/flow/ov1/abc"></iframe>'
-        "</body></html>"
-    )
+    flow = '<html><body><iframe src="/cdn-cgi/challenge-platform/flow/ov1/abc"></iframe></body></html>'
     assert is_cloudflare_challenge(flow)
 
+
 def test_javbus_driver_verify_detected() -> None:
-    assert is_javbus_verify_page("<html>age check</html>", "https://www.javbus.com/doc/driver-verify?referer=/ABP-123")
+    assert is_javbus_verify_page(
+        "<html>age check</html>", "https://www.javbus.com/doc/driver-verify?referer=/ABP-123"
+    )
 
 
 def test_provider_fails_fast_on_challenge_without_parsing() -> None:
@@ -342,7 +339,8 @@ RANKINGS_HTML = """<html><body><nav><a href="/rankings/movies?p=daily&t=censored
 
 
 def _discover_with(
-    api_handler: _Handler, html_handler: _Handler,
+    api_handler: _Handler,
+    html_handler: _Handler,
 ) -> tuple[DiscoverService, list[httpx.AsyncClient]]:
     api_client = httpx.AsyncClient(transport=httpx.MockTransport(api_handler))
     html_client = httpx.AsyncClient(transport=httpx.MockTransport(html_handler))
@@ -514,7 +512,11 @@ def test_magnet_score_penalises_samples_and_tiny_files() -> None:
 def _magnet(name: str, size: int, subtitle: bool = False) -> MagnetLink:
     digest = hashlib.sha1(name.encode()).hexdigest().upper()
     return MagnetLink(
-        provider="t", info_hash=digest, uri=f"magnet:?xt=urn:btih:{digest}", name=name, size_bytes=size,
+        provider="t",
+        info_hash=digest,
+        uri=f"magnet:?xt=urn:btih:{digest}",
+        name=name,
+        size_bytes=size,
         has_subtitle=subtitle,
     )
 
@@ -529,8 +531,14 @@ def test_rank_magnets_prefers_subtitled_4k_over_bigger_plain() -> None:
 def test_pick_best_magnet_uses_quality_score() -> None:
     def row(name: str, size: int, subtitle: bool = False) -> WorkMagnet:
         return WorkMagnet(
-            work_id="w", provider="t", info_hash=hashlib.sha1(name.encode()).hexdigest(), uri="magnet:?x",
-            name=name, size_bytes=size, has_subtitle=subtitle, hd=False,
+            work_id="w",
+            provider="t",
+            info_hash=hashlib.sha1(name.encode()).hexdigest(),
+            uri="magnet:?x",
+            name=name,
+            size_bytes=size,
+            has_subtitle=subtitle,
+            hd=False,
         )
 
     best = pick_best_magnet([row("A-1 sample", 20 << 30), row("A-1-C", 4 << 30, True), row("A-1", 5 << 30)])
@@ -614,8 +622,11 @@ def test_r18_download_resumes_from_existing_part_file(tmp_path: Path) -> None:
     transport, _seen = _dump_transport(cut=len(PAYLOAD) // 2)
     with pytest.raises(R18DumpDownloadError), httpx.Client(transport=transport) as client:
         download_latest_dump(
-            tmp_path, client=client, latest_url="https://r18.test/dumps/latest",
-            sleep=lambda _s: None, max_resume_attempts=0,
+            tmp_path,
+            client=client,
+            latest_url="https://r18.test/dumps/latest",
+            sleep=lambda _s: None,
+            max_resume_attempts=0,
         )
     assert (tmp_path / "r18dev_dump_2026-09-29.sql.gz.part").is_file()
     transport, _seen = _dump_transport(cut=10)

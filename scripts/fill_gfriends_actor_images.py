@@ -14,15 +14,14 @@ import argparse
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from shadow_mdc.config import Settings  # noqa: E402
-from shadow_mdc.http_clients import ExternalClient  # noqa: E402
-from shadow_mdc.db.repository import Database  # noqa: E402
-from shadow_mdc.services.gfriends import GfriendsActorImageResolver  # noqa: E402
-from shadow_mdc.services.gfriends_fill import (  # noqa: E402
+from shadow_mdc.config import Settings
+from shadow_mdc.db.repository import Database
+from shadow_mdc.http_clients import ExternalClient
+from shadow_mdc.services.gfriends import GfriendsActorImageResolver
+from shadow_mdc.services.gfriends_fill import (
     fill_actor_images_from_gfriends,
     localize_cdn_actor_images,
 )

@@ -139,16 +139,23 @@ class Filmography(BaseModel):
 def _members(session: Session, person_id: str) -> set[str]:
     # Bind sources to their original profile so undoing a merge also restores
     # its filmography. Never move source ownership to a merged root.
-    return set(session.scalars(text("""
+    return set(
+        session.scalars(
+            text("""
         WITH RECURSIVE family(id) AS (
             SELECT id FROM catalog_people WHERE id=:root AND merged_into IS NULL
             UNION SELECT p.id FROM catalog_people p JOIN family f ON p.merged_into=f.id
         ) SELECT id FROM family
-    """), {"root": person_id}))
+    """),
+            {"root": person_id},
+        )
+    )
 
 
 def _source_for(
-    session: Session, person: PersonDocument, payload: SourceSelection,
+    session: Session,
+    person: PersonDocument,
+    payload: SourceSelection,
 ) -> CatalogFilmographySource | None:
     if person.revision != payload.person_revision:
         raise HTTPException(409, "人物档案已变化。请重新打开演员资料")
@@ -161,25 +168,39 @@ def _source_for(
 
 
 def _preview(
-    person_id: str, payload: SourceSelection, before: dict[str, StoredWork], after: dict[str, StoredWork],
+    person_id: str,
+    payload: SourceSelection,
+    before: dict[str, StoredWork],
+    after: dict[str, StoredWork],
 ) -> SyncPreview:
     changes = [
         SourceChange(before=before.get(key), after=after.get(key))
-        for key in sorted(before.keys() | after.keys()) if before.get(key) != after.get(key)
+        for key in sorted(before.keys() | after.keys())
+        if before.get(key) != after.get(key)
     ]
-    fingerprint = json.dumps([
-        person_id, payload.model_dump(mode="json", exclude={"token"}),
-        [edge.model_dump(mode="json") for edge in changes],
-    ], sort_keys=True)
+    fingerprint = json.dumps(
+        [
+            person_id,
+            payload.model_dump(mode="json", exclude={"token"}),
+            [edge.model_dump(mode="json") for edge in changes],
+        ],
+        sort_keys=True,
+    )
     return SyncPreview(
-        token=hashlib.sha256(fingerprint.encode()).hexdigest(), changes=changes,
-        added=sum(edge.before is None for edge in changes), removed=sum(edge.after is None for edge in changes),
+        token=hashlib.sha256(fingerprint.encode()).hexdigest(),
+        changes=changes,
+        added=sum(edge.before is None for edge in changes),
+        removed=sum(edge.after is None for edge in changes),
         updated=sum(edge.before is not None and edge.after is not None for edge in changes),
     )
 
 
 def sync_filmography(
-    session: Session, person: PersonDocument, payload: SourceSync, *, preview: bool = False,
+    session: Session,
+    person: PersonDocument,
+    payload: SourceSync,
+    *,
+    preview: bool = False,
 ) -> SyncPreview:
     """Only an explicitly complete historical snapshot can replace a filmography."""
     source = _source_for(session, person, payload)
@@ -205,15 +226,22 @@ def sync_filmography(
         raise HTTPException(409, "请先预览当前片单变化并重新确认")
     if source is None:
         source = CatalogFilmographySource(
-            person_id=person.id, provider=payload.provider, native_person_id=payload.native_person_id,
-            entries=[], revision=0,
+            person_id=person.id,
+            provider=payload.provider,
+            native_person_id=payload.native_person_id,
+            entries=[],
+            revision=0,
         )
         session.add(source)
-    session.merge(CatalogFilmographyUndo(
-        provider=source.provider, native_person_id=source.native_person_id,
-        revision=source.revision + 1, person_id=source.person_id,
-        previous=old.model_dump(mode="json") if old else None,
-    ))
+    session.merge(
+        CatalogFilmographyUndo(
+            provider=source.provider,
+            native_person_id=source.native_person_id,
+            revision=source.revision + 1,
+            person_id=source.person_id,
+            previous=old.model_dump(mode="json") if old else None,
+        )
+    )
     now = datetime.now(UTC)
     source.entries = [item.model_dump(mode="json") for item in entries.values()]
     source.synced_at = now
@@ -226,17 +254,25 @@ def sync_filmography(
 
 
 def undo_filmography(
-    session: Session, person: PersonDocument, payload: SourceSelection,
+    session: Session,
+    person: PersonDocument,
+    payload: SourceSelection,
 ) -> SyncPreview:
     source = _source_for(session, person, payload)
     undo = session.get(CatalogFilmographyUndo, (payload.provider, payload.native_person_id))
-    if (source is None or undo is None or source.person_id != undo.person_id
-            or undo.revision != source.revision):
+    if (
+        source is None
+        or undo is None
+        or source.person_id != undo.person_id
+        or undo.revision != source.revision
+    ):
         raise HTTPException(409, "没有可撤销的同步记录")
     old = SourceSnapshot.model_validate(undo.previous) if undo.previous is not None else None
     current = SourceSnapshot.model_validate(source, from_attributes=True)
     plan = _preview(
-        person.id, payload, {e.native_work_id: e for e in current.entries},
+        person.id,
+        payload,
+        {e.native_work_id: e for e in current.entries},
         {e.native_work_id: e for e in old.entries} if old else {},
     )
     if not payload.token:
@@ -258,8 +294,11 @@ def undo_filmography(
 
 def _source_status(source: CatalogFilmographySource) -> SourceStatus:
     return SourceStatus(
-        provider=source.provider, native_person_id=source.native_person_id,
-        revision=source.revision, count=len(source.entries), complete=source.complete,
+        provider=source.provider,
+        native_person_id=source.native_person_id,
+        revision=source.revision,
+        count=len(source.entries),
+        complete=source.complete,
         synced_at=source.synced_at.replace(tzinfo=UTC),
         last_complete_at=source.last_complete_at.replace(tzinfo=UTC) if source.last_complete_at else None,
         monitored=sum(entry.get("monitor") is True for entry in source.entries),
@@ -267,16 +306,22 @@ def _source_status(source: CatalogFilmographySource) -> SourceStatus:
 
 
 def _library_credits(
-    session: Session, person: PersonDocument, identities: set[tuple[str, str]],
+    session: Session,
+    person: PersonDocument,
+    identities: set[tuple[str, str]],
 ) -> tuple[dict[str, FilmCredit], dict[tuple[str, str], str]]:
     linked: dict[tuple[str, str], str] = {}
     for batch in batched(identities, 300):
-        rows = session.execute(select(
-            ExternalIdentity.provider, ExternalIdentity.value, ExternalIdentity.work_id,
-        ).where(
-            ExternalIdentity.kind == IdentityKind.PROVIDER_ID.value,
-            tuple_(ExternalIdentity.provider, ExternalIdentity.value).in_(batch),
-        ))
+        rows = session.execute(
+            select(
+                ExternalIdentity.provider,
+                ExternalIdentity.value,
+                ExternalIdentity.work_id,
+            ).where(
+                ExternalIdentity.kind == IdentityKind.PROVIDER_ID.value,
+                tuple_(ExternalIdentity.provider, ExternalIdentity.value).in_(batch),
+            )
+        )
         for provider, native_id, work_id in rows:
             linked[provider, native_id] = work_id
     actors = set(person.work_ids)
@@ -284,9 +329,15 @@ def _library_credits(
     credits: dict[str, FilmCredit] = {}
     has_file = select(MediaAsset.id).where(MediaAsset.work_id == Work.id, MediaAsset.visible).exists()
     for ids in batched(actors | directors | set(linked.values()), 500):
-        works = session.execute(select(
-            Work.id, Work.title, Work.primary_code, Work.release_date, has_file,
-        ).where(Work.id.in_(ids)))
+        works = session.execute(
+            select(
+                Work.id,
+                Work.title,
+                Work.primary_code,
+                Work.release_date,
+                has_file,
+            ).where(Work.id.in_(ids))
+        )
         for key, title, code, released, available in works:
             roles: list[CreditRole] = []
             if key in actors:
@@ -294,28 +345,51 @@ def _library_credits(
             if key in directors:
                 roles.append("director")
             credits[key] = FilmCredit(
-                key=key, work_id=key, title=title, code=code, release_date=released,
-                roles=roles, has_file=available,
+                key=key,
+                work_id=key,
+                title=title,
+                code=code,
+                release_date=released,
+                roles=roles,
+                has_file=available,
             )
     return credits, linked
 
 
 def filmography(
-    session: Session, person: PersonDocument, shelf: Shelf = "all", offset: int = 0, limit: int = 12,
+    session: Session,
+    person: PersonDocument,
+    shelf: Shelf = "all",
+    offset: int = 0,
+    limit: int = 12,
 ) -> Filmography:
-    sources = list(session.scalars(select(CatalogFilmographySource).where(
-        CatalogFilmographySource.person_id.in_(_members(session, person.id)),
-    ).order_by(CatalogFilmographySource.provider, CatalogFilmographySource.native_person_id)))
+    sources = list(
+        session.scalars(
+            select(CatalogFilmographySource)
+            .where(
+                CatalogFilmographySource.person_id.in_(_members(session, person.id)),
+            )
+            .order_by(CatalogFilmographySource.provider, CatalogFilmographySource.native_person_id)
+        )
+    )
     statuses = [_source_status(source) for source in sources]
     if sources:
-        undoable = {(row.provider, row.native_person_id, row.revision) for row in session.scalars(
-            select(CatalogFilmographyUndo).where(
-                CatalogFilmographyUndo.person_id.in_({source.person_id for source in sources}),
-            ).options(load_only(
-                CatalogFilmographyUndo.provider, CatalogFilmographyUndo.native_person_id,
-                CatalogFilmographyUndo.revision,
-            ))
-        )}
+        undoable = {
+            (row.provider, row.native_person_id, row.revision)
+            for row in session.scalars(
+                select(CatalogFilmographyUndo)
+                .where(
+                    CatalogFilmographyUndo.person_id.in_({source.person_id for source in sources}),
+                )
+                .options(
+                    load_only(
+                        CatalogFilmographyUndo.provider,
+                        CatalogFilmographyUndo.native_person_id,
+                        CatalogFilmographyUndo.revision,
+                    )
+                )
+            )
+        }
         for status in statuses:
             status.can_undo = (status.provider, status.native_person_id, status.revision) in undoable
     external = [(source, StoredWork.model_validate(item)) for source in sources for item in source.entries]
@@ -330,17 +404,26 @@ def filmography(
         key = work_id or json.dumps([source.provider, entry.native_work_id], ensure_ascii=False)
         if key not in credits:
             credits[key] = FilmCredit(
-                key=key, work_id=None, title=entry.title, code=entry.code,
-                release_date=entry.release_date, roles=[],
+                key=key,
+                work_id=None,
+                title=entry.title,
+                code=entry.code,
+                release_date=entry.release_date,
+                roles=[],
             )
         credit = credits[key]
         credit.roles = list(dict.fromkeys([*credit.roles, *roles]))
         credit.code = credit.code or entry.code
         credit.release_date = credit.release_date or entry.release_date
-        credit.evidence.append(CreditEvidence(
-            provider=source.provider, native_person_id=source.native_person_id,
-            native_work_id=entry.native_work_id, credited_as=entry.credited_as, monitored=entry.monitor,
-        ))
+        credit.evidence.append(
+            CreditEvidence(
+                provider=source.provider,
+                native_person_id=source.native_person_id,
+                native_work_id=entry.native_work_id,
+                credited_as=entry.credited_as,
+                monitored=entry.monitor,
+            )
+        )
     counts: Counter[str] = Counter()
     items: list[FilmCredit] = []
     for credit in credits.values():
@@ -351,6 +434,10 @@ def filmography(
                 items.append(credit)
     items.sort(key=lambda item: (-(item.release_date or date.min).toordinal(), item.title, item.key))
     return Filmography(
-        person_id=person.id, revision=person.revision, counts=dict(counts), sources=statuses,
-        items=items[offset:offset + limit], last_sync=max((s.synced_at for s in statuses), default=None),
+        person_id=person.id,
+        revision=person.revision,
+        counts=dict(counts),
+        sources=statuses,
+        items=items[offset : offset + limit],
+        last_sync=max((s.synced_at for s in statuses), default=None),
     )

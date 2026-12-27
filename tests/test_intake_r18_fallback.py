@@ -90,7 +90,8 @@ def test_sibling_prefix_inference_finds_null_dvd_id_rows(tmp_path: Path) -> None
 
 
 def test_metadata_writes_can_use_local_dump_without_remote_quota(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     dump = _build_dump(tmp_path)
     monkeypatch.setenv("SHADOW_MDC_R18_DUMP_DB", str(dump))

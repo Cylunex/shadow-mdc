@@ -12,6 +12,7 @@ class QueryMode(StrEnum):
 
 class ContentFamily(StrEnum):
     """Legacy recognition/source families, not work types, languages or production regions."""
+
     JAV = "jav"
     CHINESE = "chinese"
     KOREAN = "korean"
@@ -22,6 +23,7 @@ class ContentFamily(StrEnum):
 
 class MediaCategory(StrEnum):
     """Legacy library routing partitions; Europe includes the western source family."""
+
     JAPAN = "Japan"
     CHINA = "China"
     KOREA = "Korea"
@@ -71,8 +73,12 @@ class TaskStatus(StrEnum):
     @property
     def terminal(self) -> bool:
         return self in (
-            TaskStatus.SUCCEEDED, TaskStatus.PARTIAL, TaskStatus.FAILED,
-            TaskStatus.CANCELLED, TaskStatus.INTERRUPTED, TaskStatus.PAUSED,
+            TaskStatus.SUCCEEDED,
+            TaskStatus.PARTIAL,
+            TaskStatus.FAILED,
+            TaskStatus.CANCELLED,
+            TaskStatus.INTERRUPTED,
+            TaskStatus.PAUSED,
         )
 
 

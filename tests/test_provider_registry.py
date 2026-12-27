@@ -53,12 +53,47 @@ async def test_pool_timeout_is_not_retried_or_attributed_to_upstream() -> None:
 
 @pytest.mark.asyncio
 async def test_access_denial_immediately_cools_down_source() -> None:
-    registry = ProviderRegistry([
-        FixtureProvider("blocked", failure=ProviderError("blocked", "blocked", "status=403")),
-    ])
+    registry = ProviderRegistry(
+        [
+            FixtureProvider("blocked", failure=ProviderError("blocked", "blocked", "status=403")),
+        ]
+    )
     hints = IdentityHints(term="TEST-123", mode=QueryMode.CODE, code="TEST-123")
     assert (await registry.search(hints)).failures[0].reason == "blocked"
     assert (await registry.search(hints)).failures[0].reason == "cooldown"
+
+
+@pytest.mark.parametrize("late_response", ["success", "shorter_limit"])
+async def test_inflight_response_cannot_shorten_provider_backoff(late_response: str) -> None:
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[str] = []
+
+    class ConcurrentProvider(FixtureProvider):
+        async def search(self, hints: IdentityHints) -> list[ProviderRecord]:
+            calls.append(hints.term)
+            if hints.term == "TEST-001":
+                entered.set()
+                await release.wait()
+                if late_response == "success":
+                    return []
+                raise ProviderError("fixture", "rate_limited", "busy", retry_after_seconds=1)
+            raise ProviderError("fixture", "rate_limited", "busy", retry_after_seconds=120)
+
+    registry = ProviderRegistry([ConcurrentProvider("fixture")])
+    first = IdentityHints(term="TEST-001", mode=QueryMode.CODE, code="TEST-001")
+    second = IdentityHints(term="TEST-002", mode=QueryMode.CODE, code="TEST-002")
+    pending = asyncio.create_task(registry.search(first))
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    try:
+        assert (await registry.search(second)).failures[0].reason == "rate_limited"
+    finally:
+        release.set()
+        await pending
+    retry_in = registry.health_snapshot()[0]["retry_in_seconds"]
+    assert isinstance(retry_in, int) and retry_in > 60
+    assert (await registry.search(second)).failures[0].reason == "cooldown"
+    assert calls == ["TEST-001", "TEST-002"]
 
 
 @dataclass(frozen=True)
@@ -87,9 +122,14 @@ class LimitedProvider:
 async def test_one_source_cannot_exhaust_its_pool_or_global_slots() -> None:
     counter = CallCounter()
     other = CallCounter()
-    registry = ProviderRegistry([
-        LimitedProvider("busy", counter), LimitedProvider("other", other),
-    ], max_concurrent_calls=8, max_concurrent_per_provider=2)
+    registry = ProviderRegistry(
+        [
+            LimitedProvider("busy", counter),
+            LimitedProvider("other", other),
+        ],
+        max_concurrent_calls=8,
+        max_concurrent_per_provider=2,
+    )
     hints = IdentityHints(term="TEST-123", mode=QueryMode.CODE, code="TEST-123")
     await asyncio.gather(
         *(registry.search(hints, provider_ids=("busy",)) for _ in range(8)),
@@ -105,7 +145,10 @@ async def test_same_query_shares_only_inflight_work_and_survives_one_cancel() ->
 
     class TrackingProvider:
         descriptor = ProviderDescriptor(
-            id="fixture", name="fixture", query_modes=frozenset({QueryMode.CODE}), families=frozenset(),
+            id="fixture",
+            name="fixture",
+            query_modes=frozenset({QueryMode.CODE}),
+            families=frozenset(),
         )
 
         async def search(self, hints: IdentityHints) -> list[ProviderRecord]:
@@ -132,8 +175,9 @@ async def test_same_query_shares_only_inflight_work_and_survives_one_cancel() ->
 
 @pytest.mark.asyncio
 async def test_source_queue_wait_is_bounded_without_blaming_upstream() -> None:
-    registry = ProviderRegistry([LimitedProvider("busy", CallCounter())],
-                                max_concurrent_per_provider=1, call_timeout_seconds=0.001)
+    registry = ProviderRegistry(
+        [LimitedProvider("busy", CallCounter())], max_concurrent_per_provider=1, call_timeout_seconds=0.001
+    )
     hints = IdentityHints(term="TEST-123", mode=QueryMode.CODE, code="TEST-123")
     # Hold all global capacity to distinguish queue pressure from an upstream timeout.
     for _ in range(16):

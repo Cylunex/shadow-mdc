@@ -91,7 +91,7 @@ class PlaybackSession:
                 else:
                     kept.append(raw)
             if not matched:
-                raise TvBoxError("HLS 备用档位已更新，请重新解析")
+                raise TvBoxError("HLS 备用档位已更新。请重新解析")
             text = "\n".join(kept)
         lines = []
         variant = False
@@ -116,8 +116,16 @@ class BrowserStreams:
         self.connections = asyncio.Semaphore(max_connections)
 
     def issue(
-        self, site_id: str, url: str, mime: str, headers: dict[str, str], *, allow_http: bool, prefix: str,
-        proxy: httpx.URL | None = None, allowed_hosts: frozenset[str] | None = None,
+        self,
+        site_id: str,
+        url: str,
+        mime: str,
+        headers: dict[str, str],
+        *,
+        allow_http: bool,
+        prefix: str,
+        proxy: httpx.URL | None = None,
+        allowed_hosts: frozenset[str] | None = None,
         fallback_variants: dict[str, tuple[str, str]] | None = None,
     ) -> str:
         now = monotonic()
@@ -127,7 +135,13 @@ class BrowserStreams:
             self.sessions.popitem(last=False)
         key = secrets.token_urlsafe(24)
         session = PlaybackSession(
-            site_id, prefix, now + _LEASE_SECONDS, allow_http, headers, proxy, allowed_hosts,
+            site_id,
+            prefix,
+            now + _LEASE_SECONDS,
+            allow_http,
+            headers,
+            proxy,
+            allowed_hosts,
             fallback_variants=fallback_variants or {},
         )
         self.sessions[key] = session
@@ -135,16 +149,26 @@ class BrowserStreams:
 
     def lookup(self, key: str, prefix: str) -> PlaybackSession:
         session = self.sessions.get(key)
-        if (session is None or session.prefix != prefix or session.deadline < monotonic()
-                or session.account != playback_account.get()):
+        if (
+            session is None
+            or session.prefix != prefix
+            or session.deadline < monotonic()
+            or session.account != playback_account.get()
+        ):
             raise LookupError("播放地址已过期")
         # Keep sessions in use; new probes and preloads must evict idle ones first.
         self.sessions.move_to_end(key)
         return session
 
     async def response(
-        self, session: PlaybackSession, resource: str, range_value: str | None, *,
-        method: str = "GET", manifest_prefix: str = "", timeout: float = 4,
+        self,
+        session: PlaybackSession,
+        resource: str,
+        range_value: str | None,
+        *,
+        method: str = "GET",
+        manifest_prefix: str = "",
+        timeout: float = 4,
     ) -> Response:
         target = session.resources.get(resource)
         if target is None:
@@ -162,8 +186,13 @@ class BrowserStreams:
                 async def connect() -> tuple[httpx.URL, httpx.Response]:
                     return await stack.enter_async_context(
                         open_remote(
-                            target.url, allow_http=session.allow_http, headers=headers, proxy=session.proxy,
-                            method=method, timeout=timeout, allowed_hosts=session.allowed_hosts,
+                            target.url,
+                            allow_http=session.allow_http,
+                            headers=headers,
+                            proxy=session.proxy,
+                            method=method,
+                            timeout=timeout,
+                            allowed_hosts=session.allowed_hosts,
                         ),
                     )
 
@@ -192,13 +221,16 @@ class BrowserStreams:
                 }
                 upstream_type = upstream.headers.get("content-type", "").split(";", 1)[0].lower()
                 media_type = target.mime or (
-                    upstream_type if upstream_type.startswith(("audio/", "video/"))
+                    upstream_type
+                    if upstream_type.startswith(("audio/", "video/"))
                     else "application/octet-stream"
                 )
                 if method == "HEAD":
                     await stack.aclose()
                     return Response(
-                        status_code=upstream.status_code, media_type=media_type, headers=response_headers,
+                        status_code=upstream.status_code,
+                        media_type=media_type,
+                        headers=response_headers,
                     )
                 chunks = upstream.aiter_raw(chunk_size=65536)
                 first = await anext(chunks, b"")

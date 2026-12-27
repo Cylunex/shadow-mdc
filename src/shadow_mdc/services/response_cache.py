@@ -210,7 +210,7 @@ class ResponseCache:
         raw = self._run(lambda backend: backend.get(full))
         if raw is not None and version:
             prefix = version + "\n"
-            raw = raw[len(prefix):] if raw.startswith(prefix) else None
+            raw = raw[len(prefix) :] if raw.startswith(prefix) else None
         if raw is None:
             with self._lock:
                 self._misses += 1
@@ -220,13 +220,23 @@ class ResponseCache:
         return raw
 
     def set_json(
-        self, key: str, value: Any, *, ttl_seconds: int | None = TTL_STATIC, version: str = "",
+        self,
+        key: str,
+        value: Any,
+        *,
+        ttl_seconds: int | None = TTL_STATIC,
+        version: str = "",
     ) -> None:
         payload = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
         self.set_raw(key, payload, ttl_seconds=ttl_seconds, version=version)
 
     def set_raw(
-        self, key: str, value: str, *, ttl_seconds: int | None = TTL_STATIC, version: str = "",
+        self,
+        key: str,
+        value: str,
+        *,
+        ttl_seconds: int | None = TTL_STATIC,
+        version: str = "",
     ) -> None:
         # Keep a single slot per filter even when writes are frequent. A stale
         # request finishing late cannot make an older snapshot valid again.

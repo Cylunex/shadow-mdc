@@ -1,3 +1,4 @@
+import { useStableCallback } from "../hooks/useStableCallback";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, appUrl } from "../api";
@@ -30,7 +31,7 @@ type Props = {
   onPlaybackError?: (reason: string) => void;
   onRefreshSource?: (source: PlayerSource, signal: AbortSignal) => Promise<PlayerSource | null>;
   className?: string;
-  /** Compact mode for swipe cards (no chrome chrome bar). */
+  /** Compact mode for swipe cards. */
   embedded?: boolean;
 };
 
@@ -76,13 +77,16 @@ function looksLikeHls(url: string): boolean {
   return /\.m3u8($|\?)/i.test(url) || /\/hls(\?|$)/i.test(url);
 }
 
-
 const DEEP_LINK_KINDS = new Set(["emby", "jellyfin", "external_site", "external", "app"]);
 
 /** Emby / Jellyfin / external playback-site deep links open in a new tab. */
 export function isDeepLinkSource(source: PlayerSource): boolean {
   if (DEEP_LINK_KINDS.has(source.kind)) return true;
-  if (source.playable_in_app === false && !looksLikeHls(source.url) && !/\.(mp4|mkv|webm)($|\?)/i.test(source.url)) {
+  if (
+    source.playable_in_app === false &&
+    !looksLikeHls(source.url) &&
+    !/\.(mp4|mkv|webm)($|\?)/i.test(source.url)
+  ) {
     return true;
   }
   return false;
@@ -160,10 +164,20 @@ function pickInitialIndex(sources: PlayerSource[], preferred?: number): number {
 }
 
 export function InAppPlayer(props: Props) {
-  const sessionKey = JSON.stringify([props.playbackKey, props.initialPosition, props.sources.map((source) => [
-    source.url, source.kind, source.referer, source.skip_proxy, source.playable_in_app,
-    source.version_id, source.source_id, source.mime_type,
-  ])]);
+  const sessionKey = JSON.stringify([
+    props.playbackKey,
+    props.initialPosition,
+    props.sources.map((source) => [
+      source.url,
+      source.kind,
+      source.referer,
+      source.skip_proxy,
+      source.playable_in_app,
+      source.version_id,
+      source.source_id,
+      source.mime_type,
+    ]),
+  ]);
   return <PlayerSession key={sessionKey} {...props} />;
 }
 
@@ -175,7 +189,7 @@ function PlayerSession({
   initialPosition,
   autoPlay = true,
   onClose,
-  onReport,
+  onReport: report,
   onEnded,
   onPlaybackStarted,
   confirmOnFirstFrame = false,
@@ -186,15 +200,20 @@ function PlayerSession({
 }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const frame = useRef<number | null>(null);
+  const onReport = useStableCallback((message: string) => report?.(message));
   const terminalError = useRef(onPlaybackError);
-  useEffect(() => { terminalError.current = onPlaybackError; }, [onPlaybackError]);
+  useEffect(() => {
+    terminalError.current = onPlaybackError;
+  }, [onPlaybackError]);
   const hlsRef = useRef<{ destroy: () => void } | null>(null);
   const [refreshed, setRefreshed] = useState<Record<string, PlayerSource>>({});
   const [recoveryEpoch, setRecoveryEpoch] = useState(0);
   const refreshAttempts = useRef(new Set<string>());
   const refreshing = useRef<AbortController | null>(null);
-  const allSources = useMemo(() => sources.filter(s => Boolean(s.url)).map(source =>
-    refreshed[sourceKey(source)] ?? source), [sources, refreshed]);
+  const allSources = useMemo(
+    () => sources.filter((s) => Boolean(s.url)).map((source) => refreshed[sourceKey(source)] ?? source),
+    [sources, refreshed],
+  );
   useEffect(() => () => refreshing.current?.abort(), []);
   const playable = useMemo(() => allSources.filter(isInAppMediaSource), [allSources]);
   const [index, setIndex] = useState(() => {
@@ -203,8 +222,13 @@ function PlayerSession({
       const idx = playable.indexOf(preferred);
       if (idx >= 0) return idx;
     }
-    const recent = mostRecentVersion(playbackKey, playable.filter(item => item.probe_ok !== false).map(item => item.version_id));
-    const remembered = recent ? playable.findIndex(item => item.version_id === recent && item.probe_ok !== false) : -1;
+    const recent = mostRecentVersion(
+      playbackKey,
+      playable.filter((item) => item.probe_ok !== false).map((item) => item.version_id),
+    );
+    const remembered = recent
+      ? playable.findIndex((item) => item.version_id === recent && item.probe_ok !== false)
+      : -1;
     return pickInitialIndex(playable, remembered);
   });
   const [status, setStatus] = useState<"idle" | "loading" | "playing" | "error">("idle");
@@ -233,9 +257,12 @@ function PlayerSession({
       if (!playable.length) return;
       triedRef.current.add(index);
       const currentVersion = playable[index]?.version_id;
-      const next = playable.findIndex((candidate, i) =>
-        candidate.probe_ok !== false && !triedRef.current.has(i) && (currentVersion
-          ? candidate.version_id === currentVersion : !candidate.version_id));
+      const next = playable.findIndex(
+        (candidate, i) =>
+          candidate.probe_ok !== false &&
+          !triedRef.current.has(i) &&
+          (currentVersion ? candidate.version_id === currentVersion : !candidate.version_id),
+      );
       if (next < 0) {
         setStatus("error");
         setErrorText(reason || "全部片源播放失败");
@@ -245,16 +272,23 @@ function PlayerSession({
       }
       const label = playable[next]?.label || `源 ${next + 1}`;
       onReport?.(`播放失败，自动切换：${label}`);
-      resumeAtRef.current = currentVersion ? transferPosition(videoRef.current) : null;
+      // The failover filter already excludes different cuts, including mixed
+      // versioned and legacy sources. Legacy mirrors also share a timeline.
+      resumeAtRef.current = transferPosition(videoRef.current) ?? resumeAtRef.current;
       setIndex(next);
     },
     [index, onReport, playable],
   );
 
-  const tryFailover = useCallback((reason: string) => {
+  const tryFailover = useStableCallback((reason: string) => {
     if (refreshing.current) return;
     const source = playable[index];
-    if (!onRefreshSource || !source?.source_id || !source.version_id || refreshAttempts.current.has(sourceKey(source))) {
+    if (
+      !onRefreshSource ||
+      !source?.source_id ||
+      !source.version_id ||
+      refreshAttempts.current.has(sourceKey(source))
+    ) {
       switchAfterFailure(reason);
       return;
     }
@@ -262,20 +296,30 @@ function PlayerSession({
     refreshAttempts.current.add(key);
     const request = new AbortController();
     refreshing.current = request;
-    resumeAtRef.current = transferPosition(videoRef.current);
+    resumeAtRef.current = transferPosition(videoRef.current) ?? resumeAtRef.current;
     setStatus("loading");
-    void onRefreshSource(source, request.signal).then(replacement => {
-      if (request.signal.aborted) return;
-      if (!replacement || replacement.version_id !== source.version_id || !isInAppMediaSource(replacement)) {
-        switchAfterFailure(reason);
-        return;
-      }
-      setRefreshed(previous => ({ ...previous, [key]: replacement }));
-      setRecoveryEpoch(epoch => epoch + 1);
-      onReport?.("已刷新当前版本播放地址");
-    }).catch(() => { if (!request.signal.aborted) switchAfterFailure(reason); })
-      .finally(() => { if (refreshing.current === request) refreshing.current = null; });
-  }, [index, onRefreshSource, onReport, playable, switchAfterFailure]);
+    void onRefreshSource(source, request.signal)
+      .then((replacement) => {
+        if (request.signal.aborted) return;
+        if (
+          !replacement ||
+          replacement.version_id !== source.version_id ||
+          !isInAppMediaSource(replacement)
+        ) {
+          switchAfterFailure(reason);
+          return;
+        }
+        setRefreshed((previous) => ({ ...previous, [key]: replacement }));
+        setRecoveryEpoch((epoch) => epoch + 1);
+        onReport?.("已刷新当前版本播放地址");
+      })
+      .catch(() => {
+        if (!request.signal.aborted) switchAfterFailure(reason);
+      })
+      .finally(() => {
+        if (refreshing.current === request) refreshing.current = null;
+      });
+  });
 
   const attachSource = useCallback(
     async (source: PlayerSource, signal: AbortSignal) => {
@@ -286,17 +330,42 @@ function PlayerSession({
       setErrorText(null);
       const mediaUrl = proxiedPlayUrl(source);
       setAudioLanguage(undefined);
-      type AudioList = EventTarget & ArrayLike<{ enabled: boolean; language?: string }>;
+      type AudioList = Partial<EventTarget> & ArrayLike<{ enabled: boolean; language?: string }>;
       const audio = (video as HTMLVideoElement & { audioTracks?: AudioList }).audioTracks;
       if (audio) {
         const update = () => {
           if (!signal.aborted && !hlsRef.current) {
-            setAudioLanguage(Array.from(audio).find(track => track.enabled)?.language);
+            setAudioLanguage(Array.from(audio).find((track) => track.enabled)?.language);
           }
         };
-        audio.addEventListener("change", update, { signal });
+        // Some engines expose a list without the AudioTrackList event API.
+        audio.addEventListener?.("change", update, { signal });
         video.addEventListener("loadedmetadata", update, { signal });
       }
+
+      const startPlayback = async () => {
+        if (signal.aborted) return;
+        if (autoPlay) {
+          try {
+            await video.play();
+            return;
+          } catch {
+            if (signal.aborted) return;
+            if (!video.muted) {
+              video.muted = true;
+              setMuted(true);
+              try {
+                await video.play();
+                if (!signal.aborted) onReport?.("浏览器限制自动有声播放，已静音启动");
+                return;
+              } catch {
+                // Leave the controls available for a manual start.
+              }
+            }
+          }
+        }
+        if (!signal.aborted) setStatus("idle");
+      };
 
       try {
         if (source.mime_type?.includes("mpegurl") || looksLikeHls(source.url) || looksLikeHls(mediaUrl)) {
@@ -320,22 +389,7 @@ function PlayerSession({
             hls.on(Hls.Events.MANIFEST_PARSED || "hlsManifestParsed", () => {
               if (signal.aborted) return;
               updateLanguage();
-              if (autoPlay) void video.play().catch(async () => {
-                if (signal.aborted) return;
-                if (!video.muted) {
-                  video.muted = true;
-                  setMuted(true);
-                  try {
-                    await video.play();
-                    onReport?.("浏览器限制自动有声播放，已静音启动");
-                    return;
-                  } catch {
-                    /* fall through */
-                  }
-                }
-                if (!signal.aborted) setStatus("idle");
-              });
-              else setStatus("idle");
+              void startPlayback();
             });
             let mediaRecovered = false;
             hls.on(Hls.Events.ERROR || "hlsError", (_evt, data) => {
@@ -353,35 +407,18 @@ function PlayerSession({
             });
             return;
           }
-          // Native HLS (Safari)
-          video.src = mediaUrl;
-        } else {
-          video.src = mediaUrl;
         }
-        if (autoPlay) await video.play().catch(async () => {
-          if (signal.aborted) return;
-          if (!video.muted) {
-            video.muted = true;
-            setMuted(true);
-            try {
-              await video.play();
-              onReport?.("浏览器限制自动有声播放，已静音启动");
-              return;
-            } catch {
-              /* fall through */
-            }
-          }
-          if (!signal.aborted) setStatus("idle");
-        });
-        else setStatus("idle");
+        // Native media, including HLS on Safari.
+        video.src = mediaUrl;
+        await startPlayback();
       } catch (err) {
         if (!signal.aborted) tryFailover(err instanceof Error ? err.message : String(err));
       }
     },
-    [autoPlay, destroyHls, tryFailover],
+    [autoPlay, destroyHls, tryFailover, onReport],
   );
 
-  useEffect(() => {
+  const bindSource = useStableCallback(() => {
     if (!current) {
       // Deep-link-only resolve: chips still work; do not flash a fatal empty error.
       if (!playable.length && allSources.length) {
@@ -397,16 +434,18 @@ function PlayerSession({
     const startAt = resumeAtRef.current;
     const controller = new AbortController();
     const video = videoRef.current;
-    const progressKey = playbackKey && current.version_id
-      ? playbackKey + ":version:" + current.version_id : playbackKey;
-    const stopTracking = video ? trackPlaybackProgress(video, progressKey, startAt, () => {
-      video.pause();
-      const message = "无法定位到指定时间，请检查播放版本和片长";
-      setErrorText(message);
-      setStatus("error");
-      onReport?.(message);
-      terminalError.current?.(message);
-    }) : undefined;
+    const progressKey =
+      playbackKey && current.version_id ? playbackKey + ":version:" + current.version_id : playbackKey;
+    const stopTracking = video
+      ? trackPlaybackProgress(video, progressKey, startAt, () => {
+          video.pause();
+          const message = "无法定位到指定时间，请检查播放版本和片长";
+          setErrorText(message);
+          setStatus("error");
+          onReport?.(message);
+          terminalError.current?.(message);
+        })
+      : undefined;
     if (video && autoPlay) observePlayback(video, controller.signal);
     void attachSource(current, controller.signal);
     return () => {
@@ -423,7 +462,12 @@ function PlayerSession({
         video.load();
       }
     };
-  }, [current?.url, current?.label, index, recoveryEpoch]); // eslint-disable-line react-hooks/exhaustive-deps
+  });
+  // Parent renders can replace the callback props without changing the media session.
+  useEffect(
+    () => bindSource(),
+    [bindSource, current?.url, current?.label, current?.version_id, playbackKey, index, recoveryEpoch],
+  );
 
   useEffect(() => {
     const video = videoRef.current;
@@ -460,8 +504,8 @@ function PlayerSession({
     if (next === index || next < 0 || next >= playable.length) return;
     refreshing.current?.abort();
     refreshing.current = null;
-    const sameVersion = playable[next]?.version_id && playable[next]?.version_id === playable[index]?.version_id;
-    resumeAtRef.current = sameVersion ? transferPosition(videoRef.current) : null;
+    const sameVersion = (playable[next]?.version_id || null) === (playable[index]?.version_id || null);
+    resumeAtRef.current = sameVersion ? (transferPosition(videoRef.current) ?? resumeAtRef.current) : null;
     triedRef.current.add(next);
     setIndex(next);
     onReport?.(`已切换：${playable[next]?.label || `源 ${next + 1}`}`);
@@ -486,7 +530,9 @@ function PlayerSession({
   }
 
   return (
-    <div className={`in-app-player ${embedded ? "in-app-player--embedded" : "in-app-player--overlay"} ${className || ""}`}>
+    <div
+      className={`in-app-player ${embedded ? "in-app-player--embedded" : "in-app-player--overlay"} ${className || ""}`}
+    >
       {!embedded ? (
         <div className="in-app-player-chrome">
           <div className="in-app-player-title">{title || current?.label || "在线播放"}</div>
@@ -513,7 +559,7 @@ function PlayerSession({
             muted={muted}
             preload="metadata"
             onEnded={onEnded}
-            onPlaying={event => {
+            onPlaying={(event) => {
               const video = event.currentTarget;
               if (!confirmOnFirstFrame || typeof video.requestVideoFrameCallback !== "function") {
                 onPlaybackStarted?.();
@@ -527,19 +573,25 @@ function PlayerSession({
               });
               frame.current = id;
             }}
-            onPause={embedded ? () => setStatus(prev => prev === "playing" ? "idle" : prev) : undefined}
-            onClick={embedded ? (event) => {
-              const video = event.currentTarget;
-              if (!video.paused) video.pause();
-              else void video.play().catch(() => onReport?.("无法恢复播放"));
-            } : undefined}
+            onPause={embedded ? () => setStatus((prev) => (prev === "playing" ? "idle" : prev)) : undefined}
+            onClick={
+              embedded
+                ? (event) => {
+                    const video = event.currentTarget;
+                    if (!video.paused) video.pause();
+                    else void video.play().catch(() => onReport?.("无法恢复播放"));
+                  }
+                : undefined
+            }
           >
             {subtitles.track}
           </video>
         ) : (
           <div className="in-app-player-status">无应用内片源 — 下方选择外站 / Emby 打开</div>
         )}
-        {playable.length && status === "loading" ? <div className="in-app-player-status">解析 / 缓冲中…</div> : null}
+        {playable.length && status === "loading" ? (
+          <div className="in-app-player-status">解析 / 缓冲中…</div>
+        ) : null}
         {playable.length && status === "error" ? (
           <div className="in-app-player-status in-app-player-status--error">
             {errorText || "播放失败"}
@@ -551,8 +603,12 @@ function PlayerSession({
           </div>
         ) : null}
         {embedded && playable.length > 0 && status === "idle" && (
-          <button type="button" className="swipe-resume" aria-label="播放"
-            onClick={() => void videoRef.current?.play().catch(() => onReport?.("无法恢复播放"))}>
+          <button
+            type="button"
+            className="swipe-resume"
+            aria-label="播放"
+            onClick={() => void videoRef.current?.play().catch(() => onReport?.("无法恢复播放"))}
+          >
             <Icon name="play" size={28} />
           </button>
         )}
@@ -583,9 +639,11 @@ function PlayerSession({
                   if (deep) openDeepLink(s);
                   else if (playableIdx >= 0) switchSource(playableIdx);
                 }}
-                title={deep ? `外开 · ${s.kind}` : (s.probe_reason || s.note || undefined)}
+                title={deep ? `外开 · ${s.kind}` : s.probe_reason || s.note || undefined}
               >
-                {s.label}{deep ? " ↗" : ""}{s.probe_ok === false ? " !" : ""}
+                {s.label}
+                {deep ? " ↗" : ""}
+                {s.probe_ok === false ? " !" : ""}
               </button>
             );
           })}

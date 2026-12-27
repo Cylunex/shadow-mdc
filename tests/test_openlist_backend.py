@@ -325,7 +325,6 @@ def test_password_login_caches_session_and_relogs_on_401(
     assert secret_file.stat().st_mode & 0o077 == 0
 
 
-
 def test_expired_static_token_relogs_with_password_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -370,9 +369,7 @@ def test_env_password_recovers_from_persisted_token_expiry_rejection(
     pan.set_openlist_credentials(token=TOKEN)
     # Simulate the prior failure mode: static token rejected, no password on disk.
     pan.auth_rejections.mark("openlist", "OpenList rejected the API token: token is expired")
-    pan.openlist_credentials.save(
-        pan.openlist_credentials.load().model_copy(update={"token": None})
-    )
+    pan.openlist_credentials.save(pan.openlist_credentials.load().model_copy(update={"token": None}))
     monkeypatch.setenv("SHADOW_MDC_OPENLIST_USERNAME", "admin")
     monkeypatch.setenv("SHADOW_MDC_OPENLIST_PASSWORD", PASSWORD)
 
@@ -430,11 +427,18 @@ def test_custom_target_survives_completion_and_allows_only_exported_relay_paths(
         monkeypatch.setattr(runtime.pan_poller, "_subtitles", None)
         pan = runtime.pan_service
         pan.openlist.set_transport(httpx.MockTransport(fake))
-        pan.save_settings({
-            "pan_backend": "openlist", "openlist_base_url": BASE, "openlist_offline_path": TARGET,
-            "strm_enabled": True, "strm_mode": "relay", "strm_token": "test-token",
-            "strm_public_base_url": "https://mdc.example.com", "strm_output_root": str(export),
-        })
+        pan.save_settings(
+            {
+                "pan_backend": "openlist",
+                "openlist_base_url": BASE,
+                "openlist_offline_path": TARGET,
+                "strm_enabled": True,
+                "strm_mode": "relay",
+                "strm_token": "test-token",
+                "strm_public_base_url": "https://mdc.example.com",
+                "strm_output_root": str(export),
+            }
+        )
         pan.set_openlist_credentials(token=TOKEN)
         with runtime.database.session() as session:
             repo = Repository(session)
@@ -454,9 +458,14 @@ def test_custom_target_survives_completion_and_allows_only_exported_relay_paths(
         task = response.json()
         assert task["directory_id"] == target
         assert client.post(route, json={"directory_id": target}).json()["id"] == task["id"]
-        conflict = client.post("/api/pan/offline/intake", json={
-            "code": "ABC-123", "url": MAGNET, "directory_id": TARGET,
-        })
+        conflict = client.post(
+            "/api/pan/offline/intake",
+            json={
+                "code": "ABC-123",
+                "url": MAGNET,
+                "directory_id": TARGET,
+            },
+        )
         assert conflict.status_code == 409 and target in conflict.json()["detail"]
         next_magnet = client.post(f"/api/pan/offline/tasks/{task['id']}/next")
         assert next_magnet.status_code == 409
@@ -474,7 +483,10 @@ def test_custom_target_survives_completion_and_allows_only_exported_relay_paths(
         completed = client.get(route).json()[0]
         assert completed["status"] == "done" and completed["directory_id"] == target
         locator = Path(completed["strm_path"]).read_text().strip()
-        assert locator == "https://mdc.example.com/api/strm/openlist/115/Archive/ABC-123/ABC-123.mp4?token=test-token"
+        assert (
+            locator
+            == "https://mdc.example.com/api/strm/openlist/115/Archive/ABC-123/ABC-123.mp4?token=test-token"
+        )
         relay = client.get(locator, follow_redirects=False)
         assert relay.status_code == 302
         assert relay.headers["location"] == f"{BASE}/d{target}/ABC-123/ABC-123.mp4"
@@ -491,16 +503,21 @@ def test_default_target_uses_release_month_only_for_identified_jav() -> None:
     assert target("jav", "ABC-123") == TARGET + "/jav/未知/ABC-123"
     assert target("jav", "ABC-123", TARGET + "/jav/") == TARGET + "/jav/未知/ABC-123"
     assert target("unknown", None) == target("chinese", "ABC-123") == TARGET
-    assert default_work_directory(
-        "123", backend="115_open", family="jav", code="ABC-123", release_date=date(2025, 8, 1)
-    ) == "123"
+    assert (
+        default_work_directory(
+            "123", backend="115_open", family="jav", code="ABC-123", release_date=date(2025, 8, 1)
+        )
+        == "123"
+    )
     with pytest.raises(OfflineEnqueueError):
         target("jav", "../invalid")
 
 
 @pytest.mark.parametrize("failure", ["storage_missing", "read_only", "invalid_listing"])
 def test_unusable_directory_never_falls_back_to_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
 ) -> None:
     _no_pacing(monkeypatch)
     fake = FakeOpenList()
@@ -600,7 +617,8 @@ def test_exists_error_accepts_before_result_is_visible(
 
 
 def test_adopted_task_uses_explicit_result_instead_of_guessing_by_time(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _no_pacing(monkeypatch)
     fake = FakeOpenList()
@@ -644,13 +662,16 @@ def test_adopted_task_uses_explicit_result_instead_of_guessing_by_time(
 @pytest.mark.parametrize("state", [5, 6, 7, 8, 9])
 @pytest.mark.parametrize("field", ["error", "status"])
 def test_duplicate_task_states_are_successful(state: int, field: str) -> None:
-    task = parse_task({
-        "id": "existing", "state": state,
-        field: (
-            "failed to add offline download task: code: 10008, "
-            "message: 任务已存在，请勿输入重复的链接地址"  # noqa: RUF001
-        ),
-    })
+    task = parse_task(
+        {
+            "id": "existing",
+            "state": state,
+            field: (
+                "failed to add offline download task: code: 10008, "
+                "message: 任务已存在，请勿输入重复的链接地址"  # noqa: RUF001
+            ),
+        }
+    )
     assert task.already_exists is True and task.local_status == "done"
 
 
@@ -712,8 +733,9 @@ def test_duplicate_task_exports_existing_result_without_failover(
             repo = Repository(session)
             work = repo.get_work(work_id)
             assert work is not None
-            repo.save_work_magnets(work, [{"uri": "magnet:?xt=urn:btih:" + "B" * 40,
-                                          "info_hash": "B" * 40}], provider="other")
+            repo.save_work_magnets(
+                work, [{"uri": "magnet:?xt=urn:btih:" + "B" * 40, "info_hash": "B" * 40}], provider="other"
+            )
             await enqueue_work_offline(repo, pan, work_id, url=MAGNET)
         fake.finish("tid-1", state=8, error="failed to add offline download task: code: 10008")
         async with httpx.AsyncClient() as http:
@@ -746,8 +768,7 @@ def test_snapshot_does_not_hide_success_with_failed_history(
     fake = FakeOpenList()
     fake.done = [
         {"id": "success", "name": fake.task_name(MAGNET, TARGET), "state": 2},
-        {"id": "old-failure", "name": fake.task_name(MAGNET, TARGET), "state": 7,
-         "error": "invalid torrent"},
+        {"id": "old-failure", "name": fake.task_name(MAGNET, TARGET), "state": 7, "error": "invalid torrent"},
     ]
     pan = _pan(tmp_path, fake)
 
@@ -776,8 +797,9 @@ def test_failover_stops_after_replacement_already_exists(
             repo = Repository(session)
             work = repo.get_work(work_id)
             assert work is not None
-            repo.save_work_magnets(work, [{"uri": "magnet:?xt=urn:btih:" + "B" * 40,
-                                          "info_hash": "B" * 40}], provider="other")
+            repo.save_work_magnets(
+                work, [{"uri": "magnet:?xt=urn:btih:" + "B" * 40, "info_hash": "B" * 40}], provider="other"
+            )
             await enqueue_work_offline(repo, pan, work_id, url=MAGNET)
         fake.finish("tid-1", state=7, error="code: 10004, message: 错误的链接")
         fake.add_error = "code: 10008, message: 任务已存在"
@@ -809,7 +831,8 @@ def _poller(database: Database, pan: PanService, data_dir: Path, http: httpx.Asy
 
 @pytest.mark.parametrize("resumable", ["new", "manual", "started", "submit"])
 async def test_idle_poll_skips_unstarted_legacy_auto_switch_without_blocking_recovery(
-    tmp_path: Path, resumable: str,
+    tmp_path: Path,
+    resumable: str,
 ) -> None:
     database, work_id = _database(tmp_path)
     candidate = WorkMagnet(id="next", info_hash=HASH, uri=MAGNET)
@@ -818,7 +841,8 @@ async def test_idle_poll_skips_unstarted_legacy_auto_switch_without_blocking_rec
         for key in ("B", "C"):
             state = begin_switch(
                 seed_recovery(info_hash=key * 40, magnet_id=None, url=None),
-                reason=SWITCH_REASON_FAILED, next_magnet=candidate,
+                reason=SWITCH_REASON_FAILED,
+                next_magnet=candidate,
             )
             checkpoint = state.to_dict()
             if key == "C" or resumable != "new":
@@ -829,8 +853,13 @@ async def test_idle_poll_skips_unstarted_legacy_auto_switch_without_blocking_rec
                 if resumable == "submit":
                     checkpoint["action"] = "submit"
             row = repo.create_pan_offline_task(
-                work_id=work_id, info_hash=key * 40, directory_id=TARGET, backend="openlist",
-                remote_task_id=key, status="failed", recovery_json=checkpoint,
+                work_id=work_id,
+                info_hash=key * 40,
+                directory_id=TARGET,
+                backend="openlist",
+                remote_task_id=key,
+                status="failed",
+                recovery_json=checkpoint,
             )
         legacy_id = row.id
     pan = Mock(spec=PanService)
@@ -856,7 +885,8 @@ async def test_idle_poll_skips_unstarted_legacy_auto_switch_without_blocking_rec
 
 @pytest.mark.parametrize("backend", ["openlist", "115_open"])
 async def test_idle_poll_resumes_one_pending_action_only_on_connected_backend(
-    tmp_path: Path, backend: str,
+    tmp_path: Path,
+    backend: str,
 ) -> None:
     database, work_id = _database(tmp_path)
     other = "openlist" if backend == "115_open" else "115_open"
@@ -865,14 +895,21 @@ async def test_idle_poll_resumes_one_pending_action_only_on_connected_backend(
         for key, source in (("A", backend), ("B", backend), ("C", other)):
             checkpoint = seed_recovery(info_hash=key * 40, magnet_id=None, url=None)
             repo.create_pan_offline_task(
-                work_id=work_id, info_hash=key * 40, directory_id=TARGET,
+                work_id=work_id,
+                info_hash=key * 40,
+                directory_id=TARGET,
                 backend=None if source == "115_open" and key == "A" else source,
-                remote_task_id=key, status="failed", recovery_json=begin_cancel(checkpoint).to_dict(),
+                remote_task_id=key,
+                status="failed",
+                recovery_json=begin_cancel(checkpoint).to_dict(),
             )
         # These newer, completed rows must not hide a persisted action after a restart.
         session.add_all(
             PanOfflineTask(
-                work_id=work_id, info_hash=f"{index:040x}", directory_id=TARGET, status="done",
+                work_id=work_id,
+                info_hash=f"{index:040x}",
+                directory_id=TARGET,
+                status="done",
                 backend=backend,
             )
             for index in range(201)
@@ -908,14 +945,22 @@ async def test_idle_poll_resumes_one_pending_action_only_on_connected_backend(
 
 @pytest.mark.parametrize("locked", [True, False])
 def test_archive_keeps_original_and_replaces_only_an_unlocked_placeholder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, locked: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    locked: bool,
 ) -> None:
     _no_pacing(monkeypatch)
     fake = FakeOpenList()
     fake.add_error = "failed to add offline download task: 任务已存在"
     export = tmp_path / "output"
-    pan = _pan(tmp_path, fake, strm_enabled=True, strm_output_root=str(export),
-               strm_emby_root="/media/strm", openlist_strm_base_url="https://example.com")
+    pan = _pan(
+        tmp_path,
+        fake,
+        strm_enabled=True,
+        strm_output_root=str(export),
+        strm_emby_root="/media/strm",
+        openlist_strm_base_url="https://example.com",
+    )
     database, _ = _database(tmp_path)
     digest = "F" * 40
     placeholder = "magnet-" + digest[:12].lower()
@@ -929,10 +974,16 @@ def test_archive_keeps_original_and_replaces_only_an_unlocked_placeholder(
     async def scenario() -> None:
         with database.session() as session:
             repo = Repository(session)
-            work = repo.upsert_provider_record(ProviderRecord(
-                provider="magnet-ingest", external_id=digest, title=placeholder,
-                family=ContentFamily.UNKNOWN, category=MediaCategory.OTHER,
-            ), overwrite=False)
+            work = repo.upsert_provider_record(
+                ProviderRecord(
+                    provider="magnet-ingest",
+                    external_id=digest,
+                    title=placeholder,
+                    family=ContentFamily.UNKNOWN,
+                    category=MediaCategory.OTHER,
+                ),
+                overwrite=False,
+            )
             if locked:
                 work.field_locks = ["title"]
             work_id = work.id
@@ -988,7 +1039,8 @@ def test_poll_progress_completion_export_rewrite_reconcile(
             fake.finish("tid-1")
             fake.add_result(
                 "[HD] ABC-123",
-                [("ABC-123-CD2.mp4", 900), ("ABC-123-CD1.mp4", 1000), ("sample.mp4", 10)], target=JAV_TARGET,
+                [("ABC-123-CD2.mp4", 900), ("ABC-123-CD1.mp4", 1000), ("sample.mp4", 10)],
+                target=JAV_TARGET,
             )
             fake.tree[JAV_TARGET].append({"name": "OTHER-999", "is_dir": True, "size": 0})
             assert await poller.poll_once() is True
@@ -1170,15 +1222,19 @@ def test_settings_credentials_test_and_relay_endpoints(
             follow_redirects=False,
         )
         assert relay.status_code == 302
-        assert relay.headers["location"] == (
-            f"{BASE}/d/115/%E4%BA%91%E4%B8%8B%E8%BD%BD/ABC-123/ABC-123.mp4"
+        assert relay.headers["location"] == (f"{BASE}/d/115/%E4%BA%91%E4%B8%8B%E8%BD%BD/ABC-123/ABC-123.mp4")
+        assert (
+            client.get(
+                "/api/strm/openlist/115/云下载/ABC-123/ABC-123.mp4", follow_redirects=False
+            ).status_code
+            == 403
         )
-        assert client.get(
-            "/api/strm/openlist/115/云下载/ABC-123/ABC-123.mp4", follow_redirects=False
-        ).status_code == 403
-        assert client.get(
-            "/api/strm/openlist/other/x.mp4", params={"token": "tok"}, follow_redirects=False
-        ).status_code == 404
+        assert (
+            client.get(
+                "/api/strm/openlist/other/x.mp4", params={"token": "tok"}, follow_redirects=False
+            ).status_code
+            == 404
+        )
 
         # Wrong token → test reports failure without leaking secrets.
         client.post("/api/pan/openlist/credentials", json={"token": "nope"})

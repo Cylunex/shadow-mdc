@@ -20,31 +20,46 @@ from shadow_mdc.services.playback import (
 
 
 def test_unified_catalog_facets_and_actor_intersection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'catalog.db'}")
     with TestClient(app) as client:
         with app.state.runtime.database.session() as session:
-            session.add_all([
-                Work(id="a", title="One", release_date=date(2015, 1, 1),
-                     actors=["A", "B"], tags=["海滩", "剧情"]),
-                Work(id="b", title="Two", release_date=date(2020, 1, 1), actors=["A"], tags=["海滩"]),
-                Work(id="c", title="Unknown year", actors=[], tags=[]),
-                Actor(id="aa", name="A", normalized_name="a"),
-                Actor(id="bb", name="B", normalized_name="b"),
-                Collection(id="studio", name="Studio", normalized_name="studio", kind="studio"),
-            ])
+            session.add_all(
+                [
+                    Work(
+                        id="a",
+                        title="One",
+                        release_date=date(2015, 1, 1),
+                        actors=["A", "B"],
+                        tags=["海滩", "剧情"],
+                    ),
+                    Work(id="b", title="Two", release_date=date(2020, 1, 1), actors=["A"], tags=["海滩"]),
+                    Work(id="c", title="Unknown year", actors=[], tags=[]),
+                    Actor(id="aa", name="A", normalized_name="a"),
+                    Actor(id="bb", name="B", normalized_name="b"),
+                    Collection(id="studio", name="Studio", normalized_name="studio", kind="studio"),
+                ]
+            )
             session.flush()
-            session.add_all([
-                WorkActor(work_id="a", actor_id="aa"), WorkActor(work_id="a", actor_id="bb"),
-                WorkActor(work_id="b", actor_id="aa"),
-                WorkCollection(work_id="a", collection_id="studio"),
-                WorkCollection(work_id="b", collection_id="studio"),
-            ])
-        result = client.post("/api/catalog/works/query", json={
-            "actors": ["aa", "bb"], "actors_all": True,
-        })
+            session.add_all(
+                [
+                    WorkActor(work_id="a", actor_id="aa"),
+                    WorkActor(work_id="a", actor_id="bb"),
+                    WorkActor(work_id="b", actor_id="aa"),
+                    WorkCollection(work_id="a", collection_id="studio"),
+                    WorkCollection(work_id="b", collection_id="studio"),
+                ]
+            )
+        result = client.post(
+            "/api/catalog/works/query",
+            json={
+                "actors": ["aa", "bb"],
+                "actors_all": True,
+            },
+        )
         assert result.status_code == 200, result.text
         assert [w["id"] for w in result.json()["items"]] == ["a"]
         facets = client.post("/api/catalog/facets", json={"organizations": ["studio"]})
@@ -53,17 +68,35 @@ def test_unified_catalog_facets_and_actor_intersection(
         assert {f["id"] for f in facets.json()["decades"]} == {"2010", "2020"}
         assert client.post("/api/catalog/works/query", json={"unknown_year": True}).json()["total"] == 1
         first = client.post("/api/catalog/works/query", json={"limit": 1}).json()
-        assert client.post("/api/catalog/works/query", json={
-            "cursor": first["next_cursor"], "q": "changed",
-        }).status_code == 400
+        assert (
+            client.post(
+                "/api/catalog/works/query",
+                json={
+                    "cursor": first["next_cursor"],
+                    "q": "changed",
+                },
+            ).status_code
+            == 400
+        )
         assert client.get("/api/media/v1/catalog/people").status_code == 503
-        assert client.put("/api/catalog/works/c/taxonomy", json={
-            "forms": ["forms:vr"],
-            "regions": ["regions:jp"], "release_year": 2012,
-        }).status_code == 200
-        selected = client.post("/api/catalog/works/query", json={
-            "forms": ["forms:vr"], "year_from": 2010,
-        })
+        assert (
+            client.put(
+                "/api/catalog/works/c/taxonomy",
+                json={
+                    "forms": ["forms:vr"],
+                    "regions": ["regions:jp"],
+                    "release_year": 2012,
+                },
+            ).status_code
+            == 200
+        )
+        selected = client.post(
+            "/api/catalog/works/query",
+            json={
+                "forms": ["forms:vr"],
+                "year_from": 2010,
+            },
+        )
         assert selected.json()["items"][0]["id"] == "c"
         assert selected.json()["items"][0]["year"] == 2012
         assert client.post("/api/catalog/works/query", json={"unknown_year": True}).json()["total"] == 0
@@ -86,37 +119,64 @@ def test_unified_catalog_facets_and_actor_intersection(
 
 
 def test_category_counts_and_tag_queries_share_canonical_aliases(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'aliases.db'}")
     monkeypatch.setenv("SHADOW_MDC_REDIS_URL", "")
     with TestClient(app) as client:
         with app.state.runtime.database.session() as session:
-            session.add_all([
-                Work(id="a", title="A", tags=["素人", "Amateur", " Amateur ", "POV", "jav"]),
-                Work(id="b", title="B", tags=["\uff21\uff2d\uff21\uff34\uff25\uff35\uff32"]),
-                Work(id="c", title="C", tags=["素人", "主観"]),
-                Work(id="d", title="D", tags=["自定义", "jav"]),
-            ])
+            session.add_all(
+                [
+                    Work(id="a", title="A", tags=["素人", "Amateur", " Amateur ", "POV", "jav"]),
+                    Work(id="b", title="B", tags=["\uff21\uff2d\uff21\uff34\uff25\uff35\uff32"]),
+                    Work(id="c", title="C", tags=["素人", "主観"]),
+                    Work(id="d", title="D", tags=["自定义", "jav"]),
+                ]
+            )
         categories = client.get("/api/categories").json()["categories"]
         assert next(row["work_count"] for row in categories if row["label"] == "素人") == 3
         for selected in ["素人", "Amateur"]:
             first = client.post("/api/catalog/works/query", json={"tags": [selected], "limit": 1}).json()
             assert first["total"] == 3
-            second = client.post("/api/catalog/works/query", json={
-                "tags": [selected], "limit": 1, "cursor": first["next_cursor"],
-            }).json()
+            second = client.post(
+                "/api/catalog/works/query",
+                json={
+                    "tags": [selected],
+                    "limit": 1,
+                    "cursor": first["next_cursor"],
+                },
+            ).json()
             assert first["items"][0]["id"] != second["items"][0]["id"]
-        assert client.post("/api/catalog/works/query", json={
-            "tags": ["素人", "POV"], "tags_all": True,
-        }).json()["total"] == 2
-        assert client.post("/api/catalog/works/query", json={
-            "tags": ["自定义", "素人"],
-        }).json()["total"] == 4
-        assert client.post("/api/catalog/works/query", json={
-            "exclude_tags": ["素人"],
-        }).json()["total"] == 1
+        assert (
+            client.post(
+                "/api/catalog/works/query",
+                json={
+                    "tags": ["素人", "POV"],
+                    "tags_all": True,
+                },
+            ).json()["total"]
+            == 2
+        )
+        assert (
+            client.post(
+                "/api/catalog/works/query",
+                json={
+                    "tags": ["自定义", "素人"],
+                },
+            ).json()["total"]
+            == 4
+        )
+        assert (
+            client.post(
+                "/api/catalog/works/query",
+                json={
+                    "exclude_tags": ["素人"],
+                },
+            ).json()["total"]
+            == 1
+        )
         facets = client.post("/api/catalog/facets", json={}).json()["tags"]
         assert {row["name"]: row["count"] for row in facets} == {"素人": 3, "POV": 2, "自定义": 1}
 
@@ -124,34 +184,66 @@ def test_category_counts_and_tag_queries_share_canonical_aliases(
 @pytest.mark.asyncio
 async def test_online_candidates_require_exact_identity_and_isolate_parts() -> None:
     def response(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"list": [
-            {"vod_id": 1, "type_id": 1, "vod_name": "ABC-1234",
-             "vod_play_url": "https://example.com/wrong.m3u8"},
-            {"vod_id": 2, "type_id": 1, "vod_name": "ABC-123",
-             "vod_play_url": "CD1$https://example.com/one.m3u8#CD2$https://example.com/two.m3u8"},
-        ]})
+        return httpx.Response(
+            200,
+            json={
+                "list": [
+                    {
+                        "vod_id": 1,
+                        "type_id": 1,
+                        "vod_name": "ABC-1234",
+                        "vod_play_url": "https://example.com/wrong.m3u8",
+                    },
+                    {
+                        "vod_id": 2,
+                        "type_id": 1,
+                        "vod_name": "ABC-123",
+                        "vod_play_url": "CD1$https://example.com/one.m3u8#CD2$https://example.com/two.m3u8",
+                    },
+                ]
+            },
+        )
+
     async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
-        sources = await search_vod_provider(VodProviderConfig(
-            name="fixture", base_url="https://example.com/api", whitelist_type_ids=[1],
-        ), client, code="ABC-123")
+        sources = await search_vod_provider(
+            VodProviderConfig(
+                name="fixture",
+                base_url="https://example.com/api",
+                whitelist_type_ids=[1],
+            ),
+            client,
+            code="ABC-123",
+        )
     assert len(sources) == 2
     assert sources[0].version_id != sources[1].version_id
     assert all("wrong" not in source.url for source in sources)
 
 
 def test_persistent_people_merge_undo_and_private_fields(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'people.db'}")
     with TestClient(app) as client:
-        first = client.post("/api/catalog/people", json={
-            "name": "Same Name", "aliases": ["First Alias"], "notes": "private",
-            "match_names": ["private-path"], "revision": 1,
-        }).json()
-        second = client.post("/api/catalog/people", json={
-            "name": "Same Name", "aliases": ["Second Alias"], "revision": 1,
-        }).json()
+        first = client.post(
+            "/api/catalog/people",
+            json={
+                "name": "Same Name",
+                "aliases": ["First Alias"],
+                "notes": "private",
+                "match_names": ["private-path"],
+                "revision": 1,
+            },
+        ).json()
+        second = client.post(
+            "/api/catalog/people",
+            json={
+                "name": "Same Name",
+                "aliases": ["Second Alias"],
+                "revision": 1,
+            },
+        ).json()
         assert first["id"] != second["id"]
         found = client.get("/api/catalog/people-cards", params={"q": "second alias", "sort": "name"}).json()
         assert [(p["id"], p["same_name"], p["work_count"]) for p in found["items"]] == [
@@ -159,17 +251,29 @@ def test_persistent_people_merge_undo_and_private_fields(
         ]
         assert found["total"] == 1
         assert client.get("/api/catalog/people-cards", params={"q": "no match"}).json()["total"] == 0
-        assert client.put(f"/api/catalog/people/{first['id']}/preference", json={
-            "favorite": True, "blacklist": False,
-        }).status_code == 200
+        assert (
+            client.put(
+                f"/api/catalog/people/{first['id']}/preference",
+                json={
+                    "favorite": True,
+                    "blacklist": False,
+                },
+            ).status_code
+            == 200
+        )
         followed = client.get("/api/catalog/people-cards", params={"followed": True}).json()
         assert [p["id"] for p in followed["items"]] == [first["id"]]
         assert followed["total"] == 1
         assert len(client.get("/api/catalog/people").json()) == 2
-        merged = client.post("/api/catalog/people-merge", json={
-            "target_id": first["id"], "source_id": second["id"],
-            "target_revision": 1, "source_revision": 1,
-        })
+        merged = client.post(
+            "/api/catalog/people-merge",
+            json={
+                "target_id": first["id"],
+                "source_id": second["id"],
+                "target_revision": 1,
+                "source_revision": 1,
+            },
+        )
         assert merged.status_code == 200, merged.text
         assert len(client.get("/api/catalog/people").json()) == 1
         alias_page = client.get("/api/catalog/people-cards", params={"q": "second alias"}).json()
@@ -179,14 +283,21 @@ def test_persistent_people_merge_undo_and_private_fields(
         redirected = client.get("/api/catalog/people/" + second["id"]).json()
         assert redirected["id"] == first["id"]
         assert "Second Alias" in redirected["aliases"]
-        stale = client.put("/api/catalog/people/" + first["id"], json={
-            "name": "Stale edit", "revision": 1,
-        })
+        stale = client.put(
+            "/api/catalog/people/" + first["id"],
+            json={
+                "name": "Stale edit",
+                "revision": 1,
+            },
+        )
         assert stale.status_code == 409
         app.state.runtime.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_TEST"))
-        mobile = client.get("/api/media/v1/catalog/people", headers={
-            "Authorization": "Bearer REPLACE_TEST",
-        }).json()
+        mobile = client.get(
+            "/api/media/v1/catalog/people",
+            headers={
+                "Authorization": "Bearer REPLACE_TEST",
+            },
+        ).json()
         assert mobile[0]["notes"] == ""
         assert mobile[0]["match_names"] == []
         undo = "/api/catalog/people-merges/" + merged.json()["merge_id"] + "/undo"
@@ -196,26 +307,34 @@ def test_persistent_people_merge_undo_and_private_fields(
 
 
 def test_ordered_playlists_scopes_revisions_and_organization_cycles(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'lists.db'}")
     with TestClient(app) as client:
         with app.state.runtime.database.session() as session:
-            session.add_all([
-                Work(id="a", title="A"), Work(id="b", title="B"),
-                Collection(id="first", name="One", normalized_name="one", kind="studio"),
-                Collection(id="second", name="Two", normalized_name="two", kind="organization"),
-            ])
+            session.add_all(
+                [
+                    Work(id="a", title="A"),
+                    Work(id="b", title="B"),
+                    Collection(id="first", name="One", normalized_name="one", kind="studio"),
+                    Collection(id="second", name="Two", normalized_name="two", kind="organization"),
+                ]
+            )
         independent = client.post("/api/catalog/organizations", json={"name": "Independent"})
         assert independent.status_code == 201, independent.text
         assert independent.json()["kind"] == "organization"
         assert independent.json()["work_count"] == 0
         assert client.get("/api/collections").status_code == 200
         client.headers["X-Catalog-Owner"] = "device-a"
-        created = client.post("/api/catalog/playlists", json={
-            "name": "My list", "work_ids": ["b", "a", "b"],
-        })
+        created = client.post(
+            "/api/catalog/playlists",
+            json={
+                "name": "My list",
+                "work_ids": ["b", "a", "b"],
+            },
+        )
         assert created.status_code == 201, created.text
         playlist = created.json()
         assert playlist["work_ids"] == ["b", "a"]
@@ -228,24 +347,52 @@ def test_ordered_playlists_scopes_revisions_and_organization_cycles(
         assert client.get("/api/catalog/playlists").json() == []
         assert client.get(path + "/works").status_code == 404
         assert client.put(path, json={"name": "Other", "work_ids": [], "revision": 2}).status_code == 404
-        assert client.put("/api/catalog/organizations/first", json={
-            "name": "One", "parent_id": "second", "revision": 0,
-        }).status_code == 200
-        assert client.put("/api/catalog/organizations/second", json={
-            "name": "Two", "parent_id": "first", "revision": 0,
-        }).status_code == 409
-        assert client.put("/api/catalog/organizations/first/works", json={
-            "work_id": "a", "role": "distributor",
-        }).status_code == 200
-        queried = client.post("/api/catalog/works/query", json={
-            "organizations": ["first"], "organization_role": "distributor",
-        })
+        assert (
+            client.put(
+                "/api/catalog/organizations/first",
+                json={
+                    "name": "One",
+                    "parent_id": "second",
+                    "revision": 0,
+                },
+            ).status_code
+            == 200
+        )
+        assert (
+            client.put(
+                "/api/catalog/organizations/second",
+                json={
+                    "name": "Two",
+                    "parent_id": "first",
+                    "revision": 0,
+                },
+            ).status_code
+            == 409
+        )
+        assert (
+            client.put(
+                "/api/catalog/organizations/first/works",
+                json={
+                    "work_id": "a",
+                    "role": "distributor",
+                },
+            ).status_code
+            == 200
+        )
+        queried = client.post(
+            "/api/catalog/works/query",
+            json={
+                "organizations": ["first"],
+                "organization_role": "distributor",
+            },
+        )
         assert queried.status_code == 200, queried.text
         assert [work["id"] for work in queried.json()["items"]] == ["a"]
 
 
 def test_manual_credits_and_renames_keep_the_same_identity(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'credits.db'}")
@@ -263,13 +410,30 @@ def test_manual_credits_and_renames_keep_the_same_identity(
         assert "Original" in renamed.json()["aliases"]
         assert client.get("/api/catalog/people?work_id=work").json()[0]["name"] == "New name"
         assert client.get("/api/catalog/migration").json()["new_people"] == 0
-        assert client.put(path + "/works", json={
-            "work_id": "work", "included": False, "revision": 3,
-        }).status_code == 200
+        assert (
+            client.put(
+                path + "/works",
+                json={
+                    "work_id": "work",
+                    "included": False,
+                    "revision": 3,
+                },
+            ).status_code
+            == 200
+        )
         assert client.get("/api/catalog/people?work_id=work").json() == []
-        assert client.put(path + "/works", json={
-            "work_id": "work", "included": True, "role": "director", "revision": 4,
-        }).status_code == 200
+        assert (
+            client.put(
+                path + "/works",
+                json={
+                    "work_id": "work",
+                    "included": True,
+                    "role": "director",
+                    "revision": 4,
+                },
+            ).status_code
+            == 200
+        )
         assert client.get(path).json()["directed_work_ids"] == ["work"]
         image = BytesIO()
         Image.new("RGB", (8, 8)).save(image, format="PNG")
@@ -277,7 +441,6 @@ def test_manual_credits_and_renames_keep_the_same_identity(
         assert uploaded.status_code == 200, uploaded.text
         assert client.get(path + "/image").content == image.getvalue()
         assert client.post(path + "/image?revision=6", content=b"invalid").status_code == 415
-
 
 
 @pytest.mark.asyncio
@@ -291,27 +454,42 @@ async def test_video_probe_is_bounded_and_track_identity_survives_reorder() -> N
     assert first[0].identity == second[1].identity
     assert first[1].identity == second[0].identity
     assert first[0].identity != first[1].identity
-    async with httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda request: httpx.Response(206, content=b"\x00\x00\x00\x18ftypisom" + b"0" * 2048),
-    )) as client:
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(206, content=b"\x00\x00\x00\x18ftypisom" + b"0" * 2048),
+        )
+    ) as client:
         assert (await probe_video_url(client, "https://example.com/file", timeout_seconds=1)).ok
 
 
 def test_merge_history_can_be_undone_in_reverse_order(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'merge-chain.db'}")
     with TestClient(app) as client:
-        created = [client.post("/api/catalog/people", json={
-            "name": name, "revision": 1,
-        }).json() for name in ("A", "B", "C", "D")]
+        created = [
+            client.post(
+                "/api/catalog/people",
+                json={
+                    "name": name,
+                    "revision": 1,
+                },
+            ).json()
+            for name in ("A", "B", "C", "D")
+        ]
         histories = []
         for index, source in enumerate(created[1:], start=1):
-            response = client.post("/api/catalog/people-merge", json={
-                "target_id": created[0]["id"], "source_id": source["id"],
-                "target_revision": index, "source_revision": 1,
-            })
+            response = client.post(
+                "/api/catalog/people-merge",
+                json={
+                    "target_id": created[0]["id"],
+                    "source_id": source["id"],
+                    "target_revision": index,
+                    "source_revision": 1,
+                },
+            )
             assert response.status_code == 200, response.text
             histories.append(response.json()["merge_id"])
         for merge_id in reversed(histories):
@@ -321,7 +499,8 @@ def test_merge_history_can_be_undone_in_reverse_order(
 
 
 def test_curated_rename_preserves_private_notes_old_ref_and_zero_work_profile(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'legacy.db'}")
@@ -331,9 +510,14 @@ def test_curated_rename_preserves_private_notes_old_ref_and_zero_work_profile(
         old = client.get("/api/catalog/people").json()[0]
         assert old["notes"] == "private"
         assert old["work_ids"] == []
-        changed = client.patch("/api/non-jav-actors/Original", json={
-            "name": "Renamed", "notes": "private", "aliases": ["Original"],
-        })
+        changed = client.patch(
+            "/api/non-jav-actors/Original",
+            json={
+                "name": "Renamed",
+                "notes": "private",
+                "aliases": ["Original"],
+            },
+        )
         assert changed.status_code == 200, changed.text
         new = client.get("/api/catalog/people").json()
         assert len(new) == 1
@@ -343,7 +527,8 @@ def test_curated_rename_preserves_private_notes_old_ref_and_zero_work_profile(
 
 
 def test_dynamic_playlist_reuses_mobile_contract_and_tracks_new_works(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'rules.db'}")
@@ -354,10 +539,14 @@ def test_dynamic_playlist_reuses_mobile_contract_and_tracks_new_works(
             session.add_all([Work(id="first", title="Zulu", tags=["剧情"]), Work(id="other", title="Other")])
         owner = {"X-Catalog-Owner": "same-device-space"}
         mobile = {**owner, "Authorization": "Bearer REPLACE_TEST"}
-        created = client.post("/api/catalog/playlists", headers=owner, json={
-            "name": "Dynamic",
-            "filters": {"tags": ["剧情"], "sort": "title", "limit": 1, "cursor": "ignored"},
-        })
+        created = client.post(
+            "/api/catalog/playlists",
+            headers=owner,
+            json={
+                "name": "Dynamic",
+                "filters": {"tags": ["剧情"], "sort": "title", "limit": 1, "cursor": "ignored"},
+            },
+        )
         assert created.status_code == 201, created.text
         playlist = created.json()
         assert playlist["work_ids"] == ["first"]
@@ -373,7 +562,9 @@ def test_dynamic_playlist_reuses_mobile_contract_and_tracks_new_works(
         assert compact["work_ids"] == [] and compact["work_count"] == 2
         assert compact["filters"] == playlist["filters"]
         stale = client.delete(
-            "/api/catalog/playlists/" + playlist["id"], params={"revision": 0}, headers=owner,
+            "/api/catalog/playlists/" + playlist["id"],
+            params={"revision": 0},
+            headers=owner,
         )
         assert stale.status_code == 409
         assert [row["id"] for row in client.get(path, headers=mobile).json()] == ["added", "first"]
@@ -383,7 +574,9 @@ def test_dynamic_playlist_reuses_mobile_contract_and_tracks_new_works(
 
 @pytest.mark.parametrize("sort", ["random", "swipe"])
 def test_shuffled_short_ids_keep_page_order_and_use_the_whole_seed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sort: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sort: str,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'catalog.db'}")
@@ -405,19 +598,27 @@ def test_shuffled_short_ids_keep_page_order_and_use_the_whole_seed(
 
 
 def test_web_catalog_uses_existing_artwork_and_legacy_filters(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'catalog.db'}")
     with TestClient(app) as client:
         with app.state.runtime.database.session() as session:
-            session.add_all([
-                Work(id="a", title="Local thumbnail", category="Japan", primary_code="AAA-001"),
-                Work(id="b", title="Remote cover", category="China", primary_code="BBB-002",
-                     artwork=[{"kind": "poster", "url": "https://example.com/cover.jpg"}]),
-                Work(id="c", title="No cover", category="Europe"),
-                Collection(id="series", name="Fixture", normalized_name="fixture", kind="series"),
-            ])
+            session.add_all(
+                [
+                    Work(id="a", title="Local thumbnail", category="Japan", primary_code="AAA-001"),
+                    Work(
+                        id="b",
+                        title="Remote cover",
+                        category="China",
+                        primary_code="BBB-002",
+                        artwork=[{"kind": "poster", "url": "https://example.com/cover.jpg"}],
+                    ),
+                    Work(id="c", title="No cover", category="Europe"),
+                    Collection(id="series", name="Fixture", normalized_name="fixture", kind="series"),
+                ]
+            )
             session.flush()
             session.add(WorkCollection(work_id="a", collection_id="series"))
         image_dir = tmp_path / "artwork" / "a"
@@ -433,9 +634,15 @@ def test_web_catalog_uses_existing_artwork_and_legacy_filters(
         assert rows["c"]["poster"] == ""
         assert client.post("/api/catalog/works/query", json={"status": "want"}).json()["total"] == 1
         assert client.post("/api/catalog/works/query", json={"category": "China"}).json()["total"] == 1
-        assert client.post("/api/catalog/works/query", json={
-            "collection": "series:Fixture",
-        }).json()["total"] == 1
+        assert (
+            client.post(
+                "/api/catalog/works/query",
+                json={
+                    "collection": "series:Fixture",
+                },
+            ).json()["total"]
+            == 1
+        )
         assert client.post("/api/catalog/facets", json={}).json()["collections"] == [
             {"id": "series:Fixture", "name": "Fixture", "count": 1, "role": ""},
         ]
@@ -445,9 +652,15 @@ def test_web_catalog_uses_existing_artwork_and_legacy_filters(
             ids: list[str] = []
             cursor = None
             for _ in range(3):
-                page = client.post("/api/catalog/works/query", json={
-                    "sort": sort, "seed": 10, "limit": 1, "cursor": cursor,
-                })
+                page = client.post(
+                    "/api/catalog/works/query",
+                    json={
+                        "sort": sort,
+                        "seed": 10,
+                        "limit": 1,
+                        "cursor": cursor,
+                    },
+                )
                 assert page.status_code == 200, page.text
                 ids.extend(row["id"] for row in page.json()["items"])
                 cursor = page.json()["next_cursor"]
@@ -468,7 +681,8 @@ def test_nfo_structured_cast_and_series_round_trip_to_new_database(
         "<set>Bonus set</set><actor><name>Actor One</name><role>Lead &amp; narrator</role>"
         "<order>0</order><thumb>https://images.example/portrait.jpg</thumb></actor>"
         "<actor><name>Actor Two</name><role>Guest</role><order>2</order>"
-        "<thumb>../private.jpg</thumb></actor></movie>", encoding="utf-8",
+        "<thumb>../private.jpg</thumb></actor></movie>",
+        encoding="utf-8",
     )
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'one.db'}")
@@ -503,8 +717,10 @@ def test_nfo_structured_cast_and_series_round_trip_to_new_database(
         assert imported.status_code == 200, imported.text
         result = client.get(f"/api/works/{imported.json()['work_id']}/nfo")
         copy = ET.fromstring(result.content)
-        assert [(node.findtext("name"), node.findtext("role"), node.findtext("thumb"))
-                for node in copy.findall("actor")] == [
+        assert [
+            (node.findtext("name"), node.findtext("role"), node.findtext("thumb"))
+            for node in copy.findall("actor")
+        ] == [
             ("Actor One", "Lead & narrator", "https://images.example/portrait.jpg"),
             ("Actor Two", "Guest", None),
         ]
@@ -512,7 +728,8 @@ def test_nfo_structured_cast_and_series_round_trip_to_new_database(
 
 
 def test_mobile_people_only_reprojects_affected_profiles_and_survives_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from sqlalchemy.orm import Session
 
@@ -525,14 +742,20 @@ def test_mobile_people_only_reprojects_affected_profiles_and_survives_restart(
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'cards.db'}")
     endpoint = "/api/media/v1/catalog/people-cards"
     with TestClient(app) as client:
-        app.state.runtime.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_MOBILE_TOKEN"))
+        app.state.runtime.media_server_store.save(
+            MediaServerSettings(media_client_token="REPLACE_MOBILE_TOKEN")
+        )
         client.headers["Authorization"] = "Bearer REPLACE_MOBILE_TOKEN"
         with app.state.runtime.database.session() as session:
-            session.add_all([
-                Actor(id="a", name="First", normalized_name="first", image_url="https://example.com/old.jpg"),
-                Actor(id="b", name="Second", normalized_name="second"),
-                Work(id="w", title="Fixture work", actors=["First"]),
-            ])
+            session.add_all(
+                [
+                    Actor(
+                        id="a", name="First", normalized_name="first", image_url="https://example.com/old.jpg"
+                    ),
+                    Actor(id="b", name="Second", normalized_name="second"),
+                    Work(id="w", title="Fixture work", actors=["First"]),
+                ]
+            )
             session.flush()
             session.add(WorkActor(actor_id="a", work_id="w"))
         response = client.get(endpoint, params={"limit": 1})
@@ -542,8 +765,11 @@ def test_mobile_people_only_reprojects_affected_profiles_and_survives_restart(
         assert original["id"] == "a" and original["work_count"] == 1
 
         calls: list[set[str]] = []
+
         def tracked(
-            session: Session, *, root_ids: set[str] | None = None,
+            session: Session,
+            *,
+            root_ids: set[str] | None = None,
             pending_links: set[tuple[str, str]] | None = None,
         ) -> list[PersonDocument]:
             assert root_ids is not None
@@ -574,7 +800,8 @@ def test_mobile_people_only_reprojects_affected_profiles_and_survives_restart(
 
 
 def test_people_cards_clear_deleted_credits_from_a_remapped_reference(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from sqlalchemy import delete
 
@@ -585,10 +812,12 @@ def test_people_cards_clear_deleted_credits_from_a_remapped_reference(
     with TestClient(app) as client:
         database = app.state.runtime.database
         with database.session() as session:
-            session.add_all([
-                Actor(id="old", name="Fixture actor", normalized_name="fixture actor"),
-                Work(id="work", title="Fixture work"),
-            ])
+            session.add_all(
+                [
+                    Actor(id="old", name="Fixture actor", normalized_name="fixture actor"),
+                    Work(id="work", title="Fixture work"),
+                ]
+            )
             session.flush()
             session.add(WorkActor(actor_id="old", work_id="work"))
             import_people(session, [PersonDocument(id="person", ref="jav:old", name="Fixture actor")])
@@ -603,7 +832,8 @@ def test_people_cards_clear_deleted_credits_from_a_remapped_reference(
 
 
 def test_people_page_and_revision_share_the_same_sqlite_snapshot(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from shadow_mdc.catalog_api import _card_snapshot
     from shadow_mdc.services.people_index import page_cards
@@ -626,7 +856,8 @@ def test_people_page_and_revision_share_the_same_sqlite_snapshot(
 
 
 def test_catalog_separates_export_receipts_from_local_assets(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'catalog.db'}")
@@ -634,14 +865,26 @@ def test_catalog_separates_export_receipts_from_local_assets(
         with app.state.runtime.database.session() as session:
             session.add_all([Work(id="a", title="Cloud"), Work(id="b", title="Metadata")])
             session.flush()
-            for i, (work_id, status, path) in enumerate((
-                ("a", "done", "a.strm"), ("a", "completed", "b.strm"),
-                ("b", "failed", "c.strm"), ("b", "done", ""),
-            )):
-                session.add(PanOfflineTask(work_id=work_id, directory_id="d", status=status,
-                                           info_hash=str(i), strm_path=path))
-        for key, expected in (("local", []), ("files", ["a"]), ("strm", ["a"]),
-                              ("metadata", ["b"]), ("undownloaded", ["b"])):
+            for i, (work_id, status, path) in enumerate(
+                (
+                    ("a", "done", "a.strm"),
+                    ("a", "completed", "b.strm"),
+                    ("b", "failed", "c.strm"),
+                    ("b", "done", ""),
+                )
+            ):
+                session.add(
+                    PanOfflineTask(
+                        work_id=work_id, directory_id="d", status=status, info_hash=str(i), strm_path=path
+                    )
+                )
+        for key, expected in (
+            ("local", []),
+            ("files", ["a"]),
+            ("strm", ["a"]),
+            ("metadata", ["b"]),
+            ("undownloaded", ["b"]),
+        ):
             result = client.post("/api/catalog/works/query", json={"availability": key}).json()
             assert [item["id"] for item in result["items"]] == expected
             if expected:

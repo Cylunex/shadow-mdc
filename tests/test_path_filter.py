@@ -118,7 +118,10 @@ def test_incremental_rescan_preserves_manual_ignore_across_a_filter_change(tmp_p
     with database.session() as session:
         repo = Repository(session)
         library = repo.create_library(
-            name="Fixture", root_path=str(tmp_path), recursive=True, organize_template="{title}",
+            name="Fixture",
+            root_path=str(tmp_path),
+            recursive=True,
+            organize_template="{title}",
         )
         Scanner(repo).scan(library)
         asset = repo.list_assets()[0]

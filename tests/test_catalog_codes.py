@@ -26,27 +26,35 @@ def test_catalog_number_boundaries() -> None:
 
 
 def test_pasted_codes_resolve_in_order_without_changing_playlists(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'lists.db'}")
     with TestClient(app) as client:
         client.headers["X-Catalog-Owner"] = "tests"
         with app.state.runtime.database.session() as session:
-            session.add_all([
-                Work(id="a", title="First", primary_code="ABC-012"),
-                Work(id="b", title="Second", primary_code="abc012A"),
-                Work(id="c", title="Third", primary_code="XYZ-012"),
-                Work(id="d", title="Fourth", primary_code="XYZ 012"),
-                Work(id="e", title="ABC-567 appears only in the title"),
-            ])
+            session.add_all(
+                [
+                    Work(id="a", title="First", primary_code="ABC-012"),
+                    Work(id="b", title="Second", primary_code="abc012A"),
+                    Work(id="c", title="Third", primary_code="XYZ-012"),
+                    Work(id="d", title="Fourth", primary_code="XYZ 012"),
+                    Work(id="e", title="ABC-567 appears only in the title"),
+                ]
+            )
         playlist = client.post("/api/catalog/playlists", json={"name": "Manual", "work_ids": ["b"]}).json()
         api = "/api/catalog/works/resolve-codes"
         codes = ["ABC_012A", "abc012", "xyz012", "ABC-567", "012", "abc 012"]
         rows = client.post(api, json={"codes": codes}).json()
         assert [row["code"] for row in rows] == codes
         assert [row["status"] for row in rows] == [
-            "matched", "matched", "ambiguous", "missing", "invalid", "matched",
+            "matched",
+            "matched",
+            "ambiguous",
+            "missing",
+            "invalid",
+            "matched",
         ]
         assert [(row["work"] or {}).get("id") for row in rows] == ["b", "a", None, None, None, "a"]
         assert client.post(api, json={"codes": ["abc012"] * 501}).status_code == 422

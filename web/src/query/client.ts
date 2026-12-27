@@ -1,4 +1,5 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, type Query } from "@tanstack/react-query";
+import type { LibraryPrefs } from "../model";
 
 export const queryKeys = {
   all: ["mdc"] as const,
@@ -26,29 +27,54 @@ export const queryKeys = {
 
 /** One client for imperative readers and React observers; no disk persistence. */
 export const queryClient = new QueryClient({
-  defaultOptions: { queries: {
-    networkMode: "always",
-    retry: false,
-    staleTime: 30_000,
-    gcTime: 5 * 60_000,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-    // Parsed large library responses need not be recursively compared with old rows.
-    structuralSharing: false,
-  } },
+  defaultOptions: {
+    queries: {
+      networkMode: "always",
+      retry: false,
+      staleTime: 30_000,
+      gcTime: 5 * 60_000,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      // Parsed large library responses need not be recursively compared with old rows.
+      structuralSharing: false,
+    },
+  },
 });
 
-const libraryGroups = new Set(["works", "actors", "non-jav-actors", "person-cards", "detail", "related", "categories", "classifications", "tag-dictionary", "tag-tree", "taxonomy", "actor-works", "inbox"]);
+// API writes already publish the returned snapshot. Skip duplicate observer notifications.
+export function cachePreferences(next: LibraryPrefs) {
+  if (queryClient.getQueryData(queryKeys.prefs) !== next) queryClient.setQueryData(queryKeys.prefs, next);
+}
+
+const libraryGroups = new Set([
+  "works",
+  "actors",
+  "non-jav-actors",
+  "person-cards",
+  "detail",
+  "related",
+  "categories",
+  "classifications",
+  "tag-dictionary",
+  "tag-tree",
+  "taxonomy",
+  "actor-works",
+  "inbox",
+]);
 async function invalidateGroups(groups: ReadonlySet<string>): Promise<void> {
-  const filters = { predicate: (query: { queryKey: readonly unknown[] }) =>
-    query.queryKey[0] === "mdc" && groups.has(String(query.queryKey[1])) };
+  const filters = {
+    predicate: (query: { queryKey: readonly unknown[] }) =>
+      query.queryKey[0] === "mdc" && groups.has(String(query.queryKey[1])),
+  };
   // Cancel old reads before refetching: a response begun before a write must not win.
   await queryClient.cancelQueries(filters);
   void queryClient.invalidateQueries(filters);
 }
 export const invalidateLibrary = (): Promise<void> => invalidateGroups(libraryGroups);
 export const invalidateCatalogEntity = (): Promise<void> =>
-  invalidateGroups(new Set(["detail", "related", "actor-works", "actors", "non-jav-actors", "categories", "person-cards"]));
+  invalidateGroups(
+    new Set(["detail", "related", "actor-works", "actors", "non-jav-actors", "categories", "person-cards"]),
+  );
 
 /** Successful API mutations share the same invalidation path as background tasks. */
 export async function invalidateMutation(path: string): Promise<void> {
@@ -82,15 +108,19 @@ export async function invalidateMutation(path: string): Promise<void> {
   void queryClient.invalidateQueries({ queryKey: queryKeys.tasks });
 }
 
-// Time-based GC alone can retain many distinct details during fast browsing.
-queryClient.getQueryCache().subscribe((event) => {
-  if (event.type !== "updated") return;
-  const all = queryClient.getQueryCache().getAll();
-  if (all.length <= 96) return;
-  const inactive = all
-    .filter((query) => query.getObserversCount() === 0 && query.state.fetchStatus === "idle")
-    .sort((a, b) => a.state.dataUpdatedAt - b.state.dataUpdatedAt);
-  for (const query of inactive.slice(0, Math.max(0, inactive.length - 96))) {
-    queryClient.removeQueries({ queryKey: query.queryKey, exact: true });
+// Bound inactive entries in last-use order. Do not scan or sort the whole cache
+// on every progress notification, and never evict a live observer or pending read.
+const cache = queryClient.getQueryCache();
+const inactive = new Set<Query>();
+const inactiveLimit = 96;
+cache.subscribe(({ type, query }) => {
+  if (type !== "updated" && type !== "observerAdded" && type !== "observerRemoved" && type !== "removed")
+    return;
+  inactive.delete(query);
+  if (type === "removed" || query.getObserversCount() || query.state.fetchStatus !== "idle") return;
+  inactive.add(query);
+  if (inactive.size > inactiveLimit) {
+    const oldest = inactive.values().next().value;
+    if (oldest) cache.remove(oldest);
   }
 });

@@ -35,14 +35,24 @@ def test_watch_uses_work_identity_through_edits_and_pruning(tmp_path: Path) -> N
     database.initialize()
     with database.session() as session:
         repo = Repository(session)
-        work = repo.upsert_provider_record(ProviderRecord(
-            provider="metadata", external_id="1", title="Same", actors=("One", "Two"),
-        ), overwrite=False)
+        work = repo.upsert_provider_record(
+            ProviderRecord(
+                provider="metadata",
+                external_id="1",
+                title="Same",
+                actors=("One", "Two"),
+            ),
+            overwrite=False,
+        )
         actors = repo.actors_for_work(work.id)
         for actor in actors:
-            store.upsert_subscription(ActorSubscription(
-                actor_key=actor.id, actor_name=actor.name, start_date=date(2026, 1, 1),
-            ))
+            store.upsert_subscription(
+                ActorSubscription(
+                    actor_key=actor.id,
+                    actor_name=actor.name,
+                    start_date=date(2026, 1, 1),
+                )
+            )
         _, prefs = scan_subscription_queue(store, repo)
         assert len(prefs.queue) == 2
         first, second = prefs.queue
@@ -54,7 +64,8 @@ def test_watch_uses_work_identity_through_edits_and_pruning(tmp_path: Path) -> N
             session.flush()
             _, prefs = scan_subscription_queue(store, repo)
             assert {item.id: item.status for item in prefs.queue} == {
-                first.id: "dismissed", second.id: "accepted",
+                first.id: "dismissed",
+                second.id: "accepted",
             }
             assert all(item.code == code for item in prefs.queue)
             assert collect_watch_work_ids(prefs, repo) == [work.id]
@@ -66,9 +77,15 @@ def test_watch_uses_work_identity_through_edits_and_pruning(tmp_path: Path) -> N
         work.primary_code = None
         work.title = "Changed"
         for key in ("2", "3"):
-            repo.upsert_provider_record(ProviderRecord(
-                provider="metadata", external_id=key, title="Same", actors=("One",),
-            ), overwrite=False)
+            repo.upsert_provider_record(
+                ProviderRecord(
+                    provider="metadata",
+                    external_id=key,
+                    title="Same",
+                    actors=("One",),
+                ),
+                overwrite=False,
+            )
         _, prefs = scan_subscription_queue(store, repo)
         assert len(prefs.queue) == 2
         assert len({item.work_id for item in prefs.queue}) == 2
@@ -113,9 +130,7 @@ def test_seen_codes_survive_subscription_edit(tmp_path: Path) -> None:
 
 def test_append_queue_and_mark_seen_persists(tmp_path: Path) -> None:
     store = LibraryPrefsStore(tmp_path / "prefs.json")
-    store.upsert_subscription(
-        ActorSubscription(actor_key="a", actor_name="A", start_date=date(2026, 1, 1))
-    )
+    store.upsert_subscription(ActorSubscription(actor_key="a", actor_name="A", start_date=date(2026, 1, 1)))
     item = SubscriptionQueueItem(
         id="1",
         actor_key="a",
@@ -269,8 +284,6 @@ def test_scan_skips_seen_after_queue_cleared(tmp_path: Path) -> None:
         matched = filter_works_for_subscription(
             payloads, start_date=sub.effective_start_date(), max_cast=sub.max_cast
         )
-        known = merge_seen_codes(
-            sub.seen_codes, [queue_item_seen_key(i) for i in prefs.queue]
-        )
+        known = merge_seen_codes(sub.seen_codes, [queue_item_seen_key(i) for i in prefs.queue])
         fresh, _ = filter_unseen_works(matched, seen_codes=known)
         assert fresh == []

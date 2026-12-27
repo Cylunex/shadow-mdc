@@ -53,8 +53,12 @@ def _initialize_library_revisions(connection: Connection) -> None:
     # Random tokens prevent an uncommitted read from sharing a version with
     # an unrelated change made after a rollback.
     for table_name, counter in (
-        ("works", "works"), ("collections", "collections"), ("work_collections", "collections"),
-        ("actors", "actors"), ("work_actors", "actors"), ("media_assets", "media"),
+        ("works", "works"),
+        ("collections", "collections"),
+        ("work_collections", "collections"),
+        ("actors", "actors"),
+        ("work_actors", "actors"),
+        ("media_assets", "media"),
     ):
         for operation in ("INSERT", "DELETE", "UPDATE"):
             suffix = ""
@@ -73,16 +77,17 @@ def _initialize_library_revisions(connection: Connection) -> None:
 
 
 def library_version(
-    session: Session, scope: Literal["search", "works", "collections", "actors"],
+    session: Session,
+    scope: Literal["search", "works", "collections", "actors"],
 ) -> str:
     # sqlite3 legacy mode does not open a read transaction for SELECT.
     # Pin the version, candidate ids and hydrated rows to the same snapshot.
     if not session.in_transaction():
         session.connection().exec_driver_sql("BEGIN")
     session.flush()
-    library, works, collections, actors, media = session.execute(text(
-        "SELECT library, works, collections, actors, media FROM mdc_library_revisions WHERE id=1"
-    )).one()
+    library, works, collections, actors, media = session.execute(
+        text("SELECT library, works, collections, actors, media FROM mdc_library_revisions WHERE id=1")
+    ).one()
     if scope == "collections":
         return f"{library}:{collections}"
     if scope == "actors":
@@ -96,10 +101,12 @@ def refresh_work_codes(session: Session) -> None:
     """Normalize only changed rows. An empty key is an already checked, unsupported code."""
     session.flush()
     if session.scalar(text("SELECT 1 FROM mdc_work_codes WHERE code_key IS NULL LIMIT 1")):
-        session.execute(text(
-            "UPDATE mdc_work_codes SET code_key=(SELECT mdc_code_key(primary_code) FROM works "
-            "WHERE id=mdc_work_codes.work_id) WHERE code_key IS NULL"
-        ))
+        session.execute(
+            text(
+                "UPDATE mdc_work_codes SET code_key=(SELECT mdc_code_key(primary_code) FROM works "
+                "WHERE id=mdc_work_codes.work_id) WHERE code_key IS NULL"
+            )
+        )
 
 
 def _initialize_fts(connection: Connection) -> None:
@@ -130,7 +137,8 @@ def _initialize_fts(connection: Connection) -> None:
     add = f"INSERT INTO mdc_works_fts(rowid,{columns}) VALUES(new.rowid,{new});"
     drop = f"INSERT INTO mdc_works_fts(mdc_works_fts,rowid,{columns}) VALUES('delete',old.rowid,{old});"
     for suffix, operation, statements in (
-        ("insert", "INSERT", add), ("delete", "DELETE", drop),
+        ("insert", "INSERT", add),
+        ("delete", "DELETE", drop),
         ("update", f"UPDATE OF {columns}", drop + add),
     ):
         connection.exec_driver_sql(

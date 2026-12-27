@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-import sys
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -21,6 +20,7 @@ from ..db.repository import Repository
 from ..domain import ProviderRecord
 from ..enums import ContentFamily, IdentityKind, MediaCategory
 from ..identity import normalize_identity_value
+from ..portraits import is_placeholder
 from .non_jav_actor_catalog import (
     NonJavActorCatalogStore,
     build_non_jav_actor_profile,
@@ -361,23 +361,15 @@ def _ensure_actor_avatar(name: str, actor_images_dir: Path) -> str | None:
     """Reuse an existing real portrait file; never generate placeholder avatars."""
     actor_images_dir.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(_normalize(name).encode("utf-8")).hexdigest()
-    scripts = Path(__file__).resolve().parents[3] / "scripts"
-    if scripts.is_dir() and str(scripts) not in sys.path:
-        sys.path.insert(0, str(scripts))
-    try:
-        from actor_avatars import is_designed_identicon, is_solid_placeholder
-    except Exception:  # pragma: no cover - optional helper
-        is_designed_identicon = None  # type: ignore[assignment]
-        is_solid_placeholder = None  # type: ignore[assignment]
-
     for path in sorted(actor_images_dir.glob(f"{digest}.*")):
         if path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
             continue
         if not path.is_file():
             continue
-        if is_solid_placeholder is not None and is_solid_placeholder(path):
-            continue
-        if is_designed_identicon is not None and is_designed_identicon(path):
+        try:
+            if is_placeholder(path):
+                continue
+        except (OSError, ValueError):
             continue
         return path.name
     return None

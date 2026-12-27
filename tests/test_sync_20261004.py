@@ -280,8 +280,12 @@ def test_relay_uses_sidecar_pick_code_so_only_downurl_hits_api(tmp_path: Path) -
     from shadow_mdc.services.pan import SourceFingerprint
 
     source = SourceFingerprint(account_id="a", directory_id="d", auth_version=1, backend="115_open")
-    export_work(settings=_relay(root), code="ABC-9", videos=[_video("77", "a.mp4")],
-                source_scope=strm_export.export_source_scope(source))
+    export_work(
+        settings=_relay(root),
+        code="ABC-9",
+        videos=[_video("77", "a.mp4")],
+        source_scope=strm_export.export_source_scope(source),
+    )
     calls: list[str] = []
     future = 1_900_000_000
 
@@ -311,13 +315,18 @@ def test_relay_uses_sidecar_pick_code_so_only_downurl_hits_api(tmp_path: Path) -
     assert calls == ["downurl:pc77"]
     restarted = StrmRelay(pan, index_dir=index_dir)  # type: ignore[arg-type]
     with pytest.MonkeyPatch.context() as patch:
+
         def no_walk(*_args: object) -> None:
             pytest.fail("A known manifest should be resolved without walking the export tree after restart")
 
         patch.setattr(restarted, "_build_sidecar_index", no_walk)
         assert asyncio.run(restarted.resolve("77", "Preloader")).url.startswith("https://cdn.115/pc77")
-        export_work(settings=_relay(root), code="NEW-3", videos=[_video("83", "movie.mp4")],
-                    source_scope=strm_export.export_source_scope(source))
+        export_work(
+            settings=_relay(root),
+            code="NEW-3",
+            videos=[_video("83", "movie.mp4")],
+            source_scope=strm_export.export_source_scope(source),
+        )
         assert asyncio.run(restarted.resolve("83", "Emby")).url.startswith("https://cdn.115/pc83")
         assert "info:83" not in calls
     # Unknown id (never exported) still falls back to the API lookup.

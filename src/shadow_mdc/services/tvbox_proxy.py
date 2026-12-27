@@ -14,8 +14,12 @@ def connect_proxy(value: str | None) -> httpx.URL:
     """Only accept a server-side HTTP CONNECT endpoint without credentials or path."""
     proxy = httpx.URL(value or "")
     if (
-        proxy.scheme != "http" or not proxy.host or proxy.userinfo or proxy.path not in ("", "/")
-        or proxy.query or proxy.fragment
+        proxy.scheme != "http"
+        or not proxy.host
+        or proxy.userinfo
+        or proxy.path not in ("", "/")
+        or proxy.query
+        or proxy.fragment
     ):
         raise ValueError("需要可用的 HTTP CONNECT 代理")
     return proxy
@@ -38,7 +42,11 @@ class ConnectBackend(httpcore.AnyIOBackend):
             raise httpcore.ProxyError("CONNECT requires a public destination")
         authority = f"[{host}]:{port}" if address.version == 6 else f"{host}:{port}"
         stream = await super().connect_tcp(
-            self.proxy.host, self.proxy.port or 80, timeout, local_address, socket_options,
+            self.proxy.host,
+            self.proxy.port or 80,
+            timeout,
+            local_address,
+            socket_options,
         )
         try:
             await stream.write(f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n".encode(), timeout)
@@ -81,20 +89,26 @@ async def open_proxy(proxy: httpx.URL, request: httpx.Request) -> AsyncIterator[
     url = request.url
     origin = httpcore.Origin(url.raw_scheme, url.raw_host, url.port or (443 if url.scheme == "https" else 80))
     connection = httpcore.AsyncHTTPConnection(
-        origin=origin, ssl_context=_tls_context(), network_backend=ConnectBackend(proxy),
+        origin=origin,
+        ssl_context=_tls_context(),
+        network_backend=ConnectBackend(proxy),
     )
     try:
-        result = await connection.handle_async_request(httpcore.Request(
-            request.method.encode("ascii"),
-            httpcore.URL(scheme=url.raw_scheme, host=url.raw_host, port=url.port, target=url.raw_path),
-            headers=request.headers.raw,
-            content=request.content,
-            extensions=request.extensions,
-        ))
+        result = await connection.handle_async_request(
+            httpcore.Request(
+                request.method.encode("ascii"),
+                httpcore.URL(scheme=url.raw_scheme, host=url.raw_host, port=url.port, target=url.raw_path),
+                headers=request.headers.raw,
+                content=request.content,
+                extensions=request.extensions,
+            )
+        )
         try:
             yield httpx.Response(
-                result.status, headers=result.headers,
-                stream=ProxyBody(result.aiter_stream()), request=request,
+                result.status,
+                headers=result.headers,
+                stream=ProxyBody(result.aiter_stream()),
+                request=request,
             )
         finally:
             await result.aclose()

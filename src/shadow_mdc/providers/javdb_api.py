@@ -43,6 +43,7 @@ APP_VERSION_NUMBER = "10928"
 APP_USER_AGENT = "Dart/3.4 (dart:io)"
 DEFAULT_API_HOSTS: tuple[str, ...] = ("https://jdforrepam.com", "https://javdb.com")
 
+
 class RankingZone(StrEnum):
     """JavDB's own ranking segments, not work types or production countries."""
 
@@ -59,7 +60,10 @@ class RankingPeriod(StrEnum):
 
 
 ZONES: dict[RankingZone, int] = {
-    RankingZone.CENSORED: 0, RankingZone.UNCENSORED: 1, RankingZone.WESTERN: 2, RankingZone.FC2: 3,
+    RankingZone.CENSORED: 0,
+    RankingZone.UNCENSORED: 1,
+    RankingZone.WESTERN: 2,
+    RankingZone.FC2: 3,
 }
 PERIODS = tuple(RankingPeriod)
 _PERIOD_ALIASES = {"day": "daily", "week": "weekly", "month": "monthly"}
@@ -71,8 +75,21 @@ _AUTH_ACTIONS = frozenset(
 _FEMALE = 0
 # Category words that must never be stored as performers (see ca2675e nav bug).
 _NON_PERFORMER_LABELS = frozenset(
-    {"有碼", "有码", "無碼", "无码", "歐美", "欧美", "FC2", "動漫", "动漫", "素人",
-     "censored", "uncensored", "western"}
+    {
+        "有碼",
+        "有码",
+        "無碼",
+        "无码",
+        "歐美",
+        "欧美",
+        "FC2",
+        "動漫",
+        "动漫",
+        "素人",
+        "censored",
+        "uncensored",
+        "western",
+    }
 )
 
 
@@ -104,8 +121,13 @@ class JavDBApiError(RuntimeError):
     """The app API answered ``success: 0`` or a non-JSON / HTTP error body."""
 
     def __init__(
-        self, message: str, *, action: str | None = None, status: int | None = None,
-        transport_failure: bool = False, retry_after: float | None = None,
+        self,
+        message: str,
+        *,
+        action: str | None = None,
+        status: int | None = None,
+        transport_failure: bool = False,
+        retry_after: float | None = None,
     ) -> None:
         super().__init__(message)
         self.action = action
@@ -250,7 +272,9 @@ def female_actor_names(actors: object) -> tuple[str, ...]:
 
 
 def parse_movie_detail(
-    data: Mapping[str, Any], *, site_base_url: str = "https://javdb.com",
+    data: Mapping[str, Any],
+    *,
+    site_base_url: str = "https://javdb.com",
 ) -> ProviderRecord:
     """Map ``/api/v4/movies/{id}`` ``data`` into a provider record (``provider=javdb``)."""
 
@@ -343,7 +367,6 @@ def parse_magnets(data: Mapping[str, Any]) -> tuple[MagnetLink, ...]:
             )
         )
     return tuple(found)
-
 
 
 def parse_reviews(
@@ -443,7 +466,11 @@ class JavDBAppApi:
         return headers
 
     async def get_json(
-        self, path: str, params: Mapping[str, str] | None = None, *, respect_rate_limit: bool = False,
+        self,
+        path: str,
+        params: Mapping[str, str] | None = None,
+        *,
+        respect_rate_limit: bool = False,
     ) -> dict[str, Any]:
         """Signed GET; returns the envelope ``data`` object. Tries each host on transport errors."""
 
@@ -455,7 +482,10 @@ class JavDBAppApi:
         for host in self._hosts:
             try:
                 response = await self._client.get(
-                    f"{host}{path}", params=query, headers=self._headers(), follow_redirects=False,
+                    f"{host}{path}",
+                    params=query,
+                    headers=self._headers(),
+                    follow_redirects=False,
                 )
             except httpx.HTTPError as exc:
                 last_error = JavDBApiError(
@@ -466,7 +496,8 @@ class JavDBAppApi:
             if response.status_code >= 500 or response.status_code in {403, 429}:
                 retry_after = retry_after_seconds(response.headers.get("Retry-After"))
                 last_error = JavDBApiError(
-                    f"{host}: HTTP {response.status_code}", status=response.status_code,
+                    f"{host}: HTTP {response.status_code}",
+                    status=response.status_code,
                     retry_after=retry_after,
                 )
                 if respect_rate_limit and (

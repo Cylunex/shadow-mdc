@@ -28,6 +28,7 @@ import logging
 import os
 import re
 import time as time_module
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -325,8 +326,14 @@ def parse_task(item: dict[str, Any]) -> OpenListTask:
 
 def _entry_from_obj(parent: str, item: dict[str, Any]) -> OpenListEntry | None:
     name = item.get("name")
-    if (not isinstance(name, str) or not name or name in {".", ".."} or "/" in name or "\\" in name
-            or item.get("is_dir") not in (True, False)):
+    if (
+        not isinstance(name, str)
+        or not name
+        or name in {".", ".."}
+        or "/" in name
+        or "\\" in name
+        or item.get("is_dir") not in (True, False)
+    ):
         return None
     size = item.get("size")
     sign = item.get("sign")
@@ -723,8 +730,13 @@ class OpenListClient:
             if isinstance(item, dict) and (entry := _entry_from_obj(path, item)) is not None
         ]
         total_raw = data.get("total")
-        if (len(entries) != len(content) or not isinstance(total_raw, int) or isinstance(total_raw, bool)
-                or total_raw < 0 or data.get("page", page) != page):
+        if (
+            len(entries) != len(content)
+            or not isinstance(total_raw, int)
+            or isinstance(total_raw, bool)
+            or total_raw < 0
+            or data.get("page", page) != page
+        ):
             raise OpenListApiError("incomplete directory entries or total")
         return entries, total_raw
 
@@ -835,9 +847,16 @@ class OpenListService:
         """Pin a read to the account and mount without retaining credentials or rotating JWTs."""
         cfg = self.config()
         creds = self.credentials.load()
-        identity = json.dumps([
-            cfg.base_url, cfg.offline_path, self._read_generation, creds.username, creds.token, creds.password,
-        ])
+        identity = json.dumps(
+            [
+                cfg.base_url,
+                cfg.offline_path,
+                self._read_generation,
+                creds.username,
+                creds.token,
+                creds.password,
+            ]
+        )
         return hashlib.sha256(identity.encode()).hexdigest()
 
     def _require_scope(self, scope: str) -> None:
@@ -912,7 +931,6 @@ class OpenListService:
             logger.debug("OpenList transfer task listing failed", exc_info=True)
         return snapshot
 
-
     async def cancel_offline_task(self, tid: str) -> None:
         """Cancel then delete one offline_download task so a failover can submit next."""
 
@@ -965,7 +983,10 @@ class OpenListService:
                 return self._result(digest, existing.id, adopted=True, message="adopted running task")
             if existing.local_status == "done":
                 return self._result(
-                    digest, existing.id, adopted=True, message="adopted finished task",
+                    digest,
+                    existing.id,
+                    adopted=True,
+                    message="adopted finished task",
                     already_exists=existing.already_exists,
                 )
         if url.lower().startswith("ed2k://") and cfg.tool in OPENLIST_TOOLS_HINT:
@@ -985,7 +1006,10 @@ class OpenListService:
         if not tasks or not tasks[0].id:
             raise OpenListApiError("OpenList offline submit returned no task")
         return self._result(
-            digest, tasks[0].id, adopted=tasks[0].already_exists, message="submitted",
+            digest,
+            tasks[0].id,
+            adopted=tasks[0].already_exists,
+            message="submitted",
             already_exists=tasks[0].already_exists,
         )
 
@@ -1030,9 +1054,16 @@ class OpenListService:
                 expected = total
             found.extend(entries)
             paths.update(entry.path for entry in entries)
-            if (not isinstance(total, int) or isinstance(total, bool) or total < 0
-                    or total != expected or len(paths) != len(found) or total > max_entries
-                    or len(found) > total or (not entries and len(found) < total)):
+            if (
+                not isinstance(total, int)
+                or isinstance(total, bool)
+                or total < 0
+                or total != expected
+                or len(paths) != len(found)
+                or total > max_entries
+                or len(found) > total
+                or (not entries and len(found) < total)
+            ):
                 raise OpenListApiError("incomplete or inconsistent directory pagination")
             if len(found) == total:
                 return found
@@ -1118,18 +1149,23 @@ class OpenListService:
                 return [_video(root_entry)]
             if PurePosixPath(root_entry.name).suffix.lower() in ARCHIVES:
                 archives.append(root_entry)
-        queue: list[tuple[str, int]] = [(root_entry.path, 0)] if root_entry.is_dir else []
+        queue: deque[tuple[str, int]] = deque()
+        if root_entry.is_dir:
+            queue.append((root_entry.path, 0))
         seen = 0
         visited = {root_entry.path}
         while queue:
-            folder, depth = queue.pop(0)
+            folder, depth = queue.popleft()
             self._require_scope(scope)
             children = await self.list_all(folder, pacer=pace)
             self._require_scope(scope)
             for entry in children:
                 seen += 1
-                if (seen > max_entries or entry.path in visited
-                        or PurePosixPath(entry.path).parent != PurePosixPath(folder)):
+                if (
+                    seen > max_entries
+                    or entry.path in visited
+                    or PurePosixPath(entry.path).parent != PurePosixPath(folder)
+                ):
                     found.complete = False
                     return found
                 visited.add(entry.path)

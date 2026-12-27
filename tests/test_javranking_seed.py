@@ -63,17 +63,13 @@ def test_videos_for_seed_order_and_filters() -> None:
 
     slug_filtered = videos_for_seed(index.videos, ranking_slug="javdb-top250-2023")
     assert slug_filtered
-    assert all(
-        any(a.slug == "javdb-top250-2023" for a in v.ranking_appearances) for v in slug_filtered
-    )
+    assert all(any(a.slug == "javdb-top250-2023" for a in v.ranking_appearances) for v in slug_filtered)
 
 
 def test_select_missing_targets_skips_existing() -> None:
     index = parse_search_index(_load_fixture_index())
     ordered = videos_for_seed(index.videos)
-    selected, skipped = select_missing_targets(
-        ordered, limit=2, existing_keys={"IPX811"}
-    )
+    selected, skipped = select_missing_targets(ordered, limit=2, existing_keys={"IPX811"})
     assert [v.code for v in selected] == ["IPX-580", "STARS-804"]
     reasons = {s.code: s.reason for s in skipped}
     assert reasons["IPX-811"] == "existing_work_by_code"
@@ -86,9 +82,7 @@ def test_ranking_tags_include_javranking_and_slugs() -> None:
             "code": "ABF-017",
             "title": "x",
             "score": 1,
-            "rankingAppearances": [
-                {"slug": "javdb-top250-2023", "name": "JAVDB TOP250 2023", "position": 3}
-            ],
+            "rankingAppearances": [{"slug": "javdb-top250-2023", "name": "JAVDB TOP250 2023", "position": 3}],
             "hasPreviewVideo": False,
             "actorLinks": [],
             "coverUrl": None,
@@ -108,14 +102,10 @@ async def test_index_cache_writes_honors(tmp_path: Path) -> None:
         url = str(request.url)
         if url.endswith("search-index-manifest.json"):
             hits["manifest"] += 1
-            return httpx.Response(
-                200, text=manifest_payload, headers={"content-type": "application/json"}
-            )
+            return httpx.Response(200, text=manifest_payload, headers={"content-type": "application/json"})
         if url.endswith("search-index.json"):
             hits["index"] += 1
-            return httpx.Response(
-                200, text=index_payload, headers={"content-type": "application/json"}
-            )
+            return httpx.Response(200, text=index_payload, headers={"content-type": "application/json"})
         return httpx.Response(404, text="missing")
 
     transport = httpx.MockTransport(handler)

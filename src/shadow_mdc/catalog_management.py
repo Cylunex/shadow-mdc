@@ -46,7 +46,6 @@ class OrganizationEdit(BaseModel):
     parent_id: str | None = None
     revision: int = Field(default=0, ge=0)
 
-
     @field_validator("name")
     @classmethod
     def nonempty_name(cls, value: str) -> str:
@@ -54,7 +53,6 @@ class OrganizationEdit(BaseModel):
         if not cleaned:
             raise ValueError("name cannot be blank")
         return cleaned
-
 
 
 class OrganizationCreate(OrganizationEdit):
@@ -138,8 +136,10 @@ class CatalogFilter(ClassificationSelection):
         if self.availability is not MediaAvailability.ALL:
             return self.availability
         return {
-            "files": MediaAvailability.FILES, "downloaded": MediaAvailability.FILES,
-            "emby": MediaAvailability.EMBY, "metadata": MediaAvailability.METADATA,
+            "files": MediaAvailability.FILES,
+            "downloaded": MediaAvailability.FILES,
+            "emby": MediaAvailability.EMBY,
+            "metadata": MediaAvailability.METADATA,
             "undownloaded": MediaAvailability.UNDOWNLOADED,
         }.get(self.status, MediaAvailability.ALL)
 
@@ -149,8 +149,11 @@ class CatalogFilter(ClassificationSelection):
 
     @model_validator(mode="after")
     def validate_duration(self) -> CatalogFilter:
-        if (self.duration_min is not None and self.duration_max is not None
-                and self.duration_min >= self.duration_max):
+        if (
+            self.duration_min is not None
+            and self.duration_max is not None
+            and self.duration_min >= self.duration_max
+        ):
             raise ValueError("maximum duration must exceed minimum duration")
         if self.unknown_duration and (self.duration_min is not None or self.duration_max is not None):
             raise ValueError("unknown duration cannot be combined with a duration range")
@@ -170,7 +173,6 @@ class PlaylistEdit(BaseModel):
         if not cleaned:
             raise ValueError("name cannot be blank")
         return cleaned
-
 
 
 class PlaylistOut(PlaylistEdit):
@@ -229,9 +231,14 @@ def resolve_catalog_codes(session: Session, codes: list[str]) -> list[CodeMatch]
     matches: dict[str, PlaylistMember | None] = {}
     if unique:
         refresh_work_codes(session)
-        statement = select(work_codes.c.code_key, Work.id, Work.title).join(
-            Work, Work.id == work_codes.c.work_id,
-        ).where(work_codes.c.code_key.in_(unique))
+        statement = (
+            select(work_codes.c.code_key, Work.id, Work.title)
+            .join(
+                Work,
+                Work.id == work_codes.c.work_id,
+            )
+            .where(work_codes.c.code_key.in_(unique))
+        )
         for key, work_id, title in session.execute(statement):
             matches[key] = None if key in matches else PlaylistMember(id=work_id, title=title)
     result = []
@@ -247,32 +254,47 @@ def resolve_catalog_codes(session: Session, codes: list[str]) -> list[CodeMatch]
     return result
 
 
-
 def organization_relationships() -> Subquery:
     """Organization credits, including subsidiaries; series membership is a separate relation."""
     direct = union(
-        select(WorkCollection.collection_id.label("organization_id"), WorkCollection.work_id,
-               Collection.kind.label("role")).join(Collection, Collection.id == WorkCollection.collection_id)
+        select(
+            WorkCollection.collection_id.label("organization_id"),
+            WorkCollection.work_id,
+            Collection.kind.label("role"),
+        )
+        .join(Collection, Collection.id == WorkCollection.collection_id)
         .where(Collection.kind.in_(ORGANIZATION_KINDS)),
-        select(CatalogWorkOrganization.organization_id, CatalogWorkOrganization.work_id,
-               CatalogWorkOrganization.role).join(
-                   Collection, Collection.id == CatalogWorkOrganization.organization_id,
-               )
+        select(
+            CatalogWorkOrganization.organization_id,
+            CatalogWorkOrganization.work_id,
+            CatalogWorkOrganization.role,
+        )
+        .join(
+            Collection,
+            Collection.id == CatalogWorkOrganization.organization_id,
+        )
         .where(Collection.kind.in_(ORGANIZATION_KINDS), CatalogWorkOrganization.role != "series"),
     ).cte()
     ancestors = select(direct).cte(recursive=True)
-    ancestors = ancestors.union(select(
-        CatalogOrganization.parent_id, ancestors.c.work_id, ancestors.c.role,
-    ).join(CatalogOrganization, CatalogOrganization.id == ancestors.c.organization_id)
+    ancestors = ancestors.union(
+        select(
+            CatalogOrganization.parent_id,
+            ancestors.c.work_id,
+            ancestors.c.role,
+        )
+        .join(CatalogOrganization, CatalogOrganization.id == ancestors.c.organization_id)
         .join(Collection, Collection.id == CatalogOrganization.parent_id)
-        .where(Collection.kind.in_(ORGANIZATION_KINDS)))
+        .where(Collection.kind.in_(ORGANIZATION_KINDS))
+    )
     return select(ancestors).subquery()
 
 
 def build_management_router(
     runtime: Callable[[Request], Runtime],
     ordered_works: Callable[[CatalogFilter, Request, Session], Select[tuple[Work]]],
-    *, prefix: str, writable: bool,
+    *,
+    prefix: str,
+    writable: bool,
 ) -> APIRouter:
     router = APIRouter(prefix=prefix)
 
@@ -289,72 +311,131 @@ def build_management_router(
     def series_out(row: CatalogSeries, session: Session, count: int | None = None) -> SeriesOut:
         if count is None:
             links = series_relationships()
-            count = session.scalar(select(func.count()).select_from(links).where(
-                links.c.series_id == row.id,
-            )) or 0
-        return SeriesOut(id=row.id, name=row.name, aliases=row.aliases, description=row.description,
-                         organization_id=row.organization_id, revision=row.revision, work_count=count)
+            count = (
+                session.scalar(
+                    select(func.count())
+                    .select_from(links)
+                    .where(
+                        links.c.series_id == row.id,
+                    )
+                )
+                or 0
+            )
+        return SeriesOut(
+            id=row.id,
+            name=row.name,
+            aliases=row.aliases,
+            description=row.description,
+            organization_id=row.organization_id,
+            revision=row.revision,
+            work_count=count,
+        )
 
     @router.get("/series")
     def series(request: Request) -> list[SeriesOut]:
         with runtime(request).database.session() as session:
             links = series_relationships()
-            counts: dict[str, int] = {key: count for key, count in session.execute(select(
-                links.c.series_id, func.count(),
-            ).group_by(
-                links.c.series_id,
-            ))}
-            return [series_out(row, session, counts.get(row.id, 0)) for row in session.scalars(
-                select(CatalogSeries).order_by(CatalogSeries.name, CatalogSeries.id),
-            )]
+            counts: dict[str, int] = {
+                key: count
+                for key, count in session.execute(
+                    select(
+                        links.c.series_id,
+                        func.count(),
+                    ).group_by(
+                        links.c.series_id,
+                    )
+                )
+            }
+            return [
+                series_out(row, session, counts.get(row.id, 0))
+                for row in session.scalars(
+                    select(CatalogSeries).order_by(CatalogSeries.name, CatalogSeries.id),
+                )
+            ]
 
     @router.get("/organizations")
     def organizations(request: Request) -> list[OrganizationOut]:
         with runtime(request).database.session() as session:
             extras = {row.id: row for row in session.scalars(select(CatalogOrganization))}
             links = organization_relationships()
-            counts: dict[str, int] = {key: count for key, count in session.execute(select(
-                links.c.organization_id, func.count(func.distinct(links.c.work_id)),
-            ).group_by(links.c.organization_id))}
-            return [OrganizationOut(
-                id=row.id, kind=OrganizationKind(row.kind), name=row.name,
-                aliases=extras[row.id].aliases if row.id in extras else row.aliases,
-                description=extras[row.id].description if row.id in extras else row.description,
-                parent_id=extras[row.id].parent_id if row.id in extras else None,
-                revision=extras[row.id].revision if row.id in extras else 0,
-                work_count=counts.get(row.id, 0),
-            ) for row in session.scalars(select(Collection).where(
-                Collection.kind.in_(ORGANIZATION_KINDS),
-            ).order_by(Collection.name, Collection.id))]
+            counts: dict[str, int] = {
+                key: count
+                for key, count in session.execute(
+                    select(
+                        links.c.organization_id,
+                        func.count(func.distinct(links.c.work_id)),
+                    ).group_by(links.c.organization_id)
+                )
+            }
+            return [
+                OrganizationOut(
+                    id=row.id,
+                    kind=OrganizationKind(row.kind),
+                    name=row.name,
+                    aliases=extras[row.id].aliases if row.id in extras else row.aliases,
+                    description=extras[row.id].description if row.id in extras else row.description,
+                    parent_id=extras[row.id].parent_id if row.id in extras else None,
+                    revision=extras[row.id].revision if row.id in extras else 0,
+                    work_count=counts.get(row.id, 0),
+                )
+                for row in session.scalars(
+                    select(Collection)
+                    .where(
+                        Collection.kind.in_(ORGANIZATION_KINDS),
+                    )
+                    .order_by(Collection.name, Collection.id)
+                )
+            ]
 
     if writable:
+
         @router.post("/organizations", status_code=201)
         def create_organization(payload: OrganizationCreate, request: Request) -> OrganizationOut:
             with runtime(request).database.session() as session:
                 session.connection().exec_driver_sql("BEGIN IMMEDIATE")
                 normalized = normalize_collection_name(payload.name)
-                if session.scalar(select(Collection.id).where(
-                    Collection.kind == payload.kind, Collection.normalized_name == normalized,
-                )):
+                if session.scalar(
+                    select(Collection.id).where(
+                        Collection.kind == payload.kind,
+                        Collection.normalized_name == normalized,
+                    )
+                ):
                     raise HTTPException(409, "organization with this name already exists")
                 if payload.parent_id:
                     require_parent(session, payload.parent_id)
-                row = Collection(name=payload.name, normalized_name=normalized, kind=payload.kind,
-                                 aliases=payload.aliases, description=payload.description)
+                row = Collection(
+                    name=payload.name,
+                    normalized_name=normalized,
+                    kind=payload.kind,
+                    aliases=payload.aliases,
+                    description=payload.description,
+                )
                 session.add(row)
                 session.flush()
-                session.add(CatalogOrganization(
-                    id=row.id, aliases=payload.aliases, description=payload.description,
-                    parent_id=payload.parent_id, revision=1,
-                ))
+                session.add(
+                    CatalogOrganization(
+                        id=row.id,
+                        aliases=payload.aliases,
+                        description=payload.description,
+                        parent_id=payload.parent_id,
+                        revision=1,
+                    )
+                )
                 return OrganizationOut(
-                    id=row.id, kind=payload.kind, name=payload.name, aliases=payload.aliases,
-                    description=payload.description, parent_id=payload.parent_id, revision=1,
+                    id=row.id,
+                    kind=payload.kind,
+                    name=payload.name,
+                    aliases=payload.aliases,
+                    description=payload.description,
+                    parent_id=payload.parent_id,
+                    revision=1,
                 )
 
         @router.put("/organizations/{organization_id}")
         def edit_organization(
-            organization_id: str, payload: OrganizationEdit, request: Request,
+            organization_id: str,
+            payload: OrganizationEdit,
+            request: Request,
         ) -> OrganizationOut:
             with runtime(request).database.session() as session:
                 # Serialize hierarchy validation with its update on the supported SQLite store.
@@ -374,15 +455,23 @@ def build_management_router(
                         ancestor = session.get(CatalogOrganization, parent)
                         parent = ancestor.parent_id if ancestor else None
                 normalized = normalize_collection_name(payload.name)
-                duplicate = session.scalar(select(Collection.id).where(
-                    Collection.id != organization_id, Collection.kind == collection.kind,
-                    Collection.normalized_name == normalized,
-                ))
+                duplicate = session.scalar(
+                    select(Collection.id).where(
+                        Collection.id != organization_id,
+                        Collection.kind == collection.kind,
+                        Collection.normalized_name == normalized,
+                    )
+                )
                 if duplicate:
                     raise HTTPException(409, "organization with this name already exists")
-                aliases = list(dict.fromkeys([
-                    *payload.aliases, *([collection.name] if collection.name != payload.name else []),
-                ]))
+                aliases = list(
+                    dict.fromkeys(
+                        [
+                            *payload.aliases,
+                            *([collection.name] if collection.name != payload.name else []),
+                        ]
+                    )
+                )
                 collection.name = payload.name
                 collection.normalized_name = normalized
                 collection.description = payload.description
@@ -391,31 +480,53 @@ def build_management_router(
                 values["revision"] = payload.revision + 1
                 values["aliases"] = aliases
                 statement = insert(CatalogOrganization).values(id=organization_id, **values)
-                changed = session.execute(statement.on_conflict_do_update(
-                    index_elements=["id"], set_=values,
-                    where=CatalogOrganization.revision == payload.revision,
-                ))
+                changed = session.execute(
+                    statement.on_conflict_do_update(
+                        index_elements=["id"],
+                        set_=values,
+                        where=CatalogOrganization.revision == payload.revision,
+                    )
+                )
                 if cast(CursorResult[tuple[object, ...]], changed).rowcount != 1:
                     raise HTTPException(409, "organization changed; reload")
                 relationships = organization_relationships()
-                work_count = session.scalar(select(func.count(func.distinct(
-                    relationships.c.work_id,
-                ))).where(relationships.c.organization_id == organization_id)) or 0
-                return OrganizationOut(id=organization_id, kind=OrganizationKind(collection.kind),
-                                       work_count=work_count, **{
-                    **payload.model_dump(), "revision": payload.revision + 1, "aliases": aliases,
-                })
+                work_count = (
+                    session.scalar(
+                        select(
+                            func.count(
+                                func.distinct(
+                                    relationships.c.work_id,
+                                )
+                            )
+                        ).where(relationships.c.organization_id == organization_id)
+                    )
+                    or 0
+                )
+                return OrganizationOut(
+                    id=organization_id,
+                    kind=OrganizationKind(collection.kind),
+                    work_count=work_count,
+                    **{
+                        **payload.model_dump(),
+                        "revision": payload.revision + 1,
+                        "aliases": aliases,
+                    },
+                )
 
         @router.put("/organizations/{organization_id}/works")
         def link_work(
-            organization_id: str, payload: OrganizationLink, request: Request,
+            organization_id: str,
+            payload: OrganizationLink,
+            request: Request,
         ) -> dict[str, str]:
             with runtime(request).database.session() as session:
                 require_organization(session, organization_id)
                 if session.get(Work, payload.work_id) is None:
                     raise HTTPException(404, "work not found")
                 statement = insert(CatalogWorkOrganization).values(
-                    organization_id=organization_id, work_id=payload.work_id, role=payload.role,
+                    organization_id=organization_id,
+                    work_id=payload.work_id,
+                    role=payload.role,
                 )
                 session.execute(statement.on_conflict_do_nothing())
             return {"work_id": payload.work_id, "role": payload.role}
@@ -446,14 +557,22 @@ def build_management_router(
                 if payload.organization_id:
                     require_organization(session, payload.organization_id)
                 normalized = normalize_collection_name(payload.name)
-                if session.scalar(select(Collection.id).where(
-                    Collection.kind == "series", Collection.normalized_name == normalized,
-                    Collection.id != series_id,
-                )):
+                if session.scalar(
+                    select(Collection.id).where(
+                        Collection.kind == "series",
+                        Collection.normalized_name == normalized,
+                        Collection.id != series_id,
+                    )
+                ):
                     raise HTTPException(409, "series with this name already exists")
-                row.aliases = list(dict.fromkeys([
-                    *payload.aliases, *([row.name] if row.name != payload.name else []),
-                ]))
+                row.aliases = list(
+                    dict.fromkeys(
+                        [
+                            *payload.aliases,
+                            *([row.name] if row.name != payload.name else []),
+                        ]
+                    )
+                )
                 row.name, row.normalized_name = payload.name, normalized
                 row.description, row.organization_id = payload.description, payload.organization_id
                 row.revision += 1
@@ -467,8 +586,10 @@ def build_management_router(
         @router.put("/series/{series_id}/works")
         def add_series_member(series_id: str, payload: SeriesMember, request: Request) -> dict[str, str]:
             with runtime(request).database.session() as session:
-                if (session.get(CatalogSeries, series_id) is None
-                        or session.get(Work, payload.work_id) is None):
+                if (
+                    session.get(CatalogSeries, series_id) is None
+                    or session.get(Work, payload.work_id) is None
+                ):
                     raise HTTPException(404, "series or work not found")
                 link_series(session, payload.work_id, series_id)
             return {"work_id": payload.work_id, "series_id": series_id}
@@ -479,19 +600,28 @@ def build_management_router(
             return resolve_catalog_codes(session, payload.codes)
 
     def playlist_members(
-        row: CatalogPlaylist, rule: CatalogPlaylistRule | None, request: Request, session: Session,
+        row: CatalogPlaylist,
+        rule: CatalogPlaylistRule | None,
+        request: Request,
+        session: Session,
     ) -> list[PlaylistMember]:
         if rule is not None:
             statement = ordered_works(CatalogFilter.model_validate(rule.filters), request, session)
-            return [PlaylistMember(id=key, title=title) for key, title in
-                    session.execute(statement.with_only_columns(Work.id, Work.title))]
+            return [
+                PlaylistMember(id=key, title=title)
+                for key, title in session.execute(statement.with_only_columns(Work.id, Work.title))
+            ]
         manual = select(Work.id, Work.title).where(Work.id.in_(row.work_ids))
         titles = {key: title for key, title in session.execute(manual)}
         return [PlaylistMember(id=key, title=titles[key]) for key in row.work_ids if key in titles]
 
     def playlist_out(
-        row: CatalogPlaylist, rule: CatalogPlaylistRule | None, request: Request, session: Session,
-        *, compact: bool,
+        row: CatalogPlaylist,
+        rule: CatalogPlaylistRule | None,
+        request: Request,
+        session: Session,
+        *,
+        compact: bool,
     ) -> PlaylistOut:
         filters = CatalogFilter.model_validate(rule.filters) if rule else None
         work_ids = row.work_ids
@@ -506,20 +636,33 @@ def build_management_router(
                 work_ids = list(session.scalars(statement))
                 count = len(work_ids)
         return PlaylistOut(
-            id=row.id, name=row.name, revision=row.revision, work_ids=work_ids,
-            filters=filters, work_count=count,
+            id=row.id,
+            name=row.name,
+            revision=row.revision,
+            work_ids=work_ids,
+            filters=filters,
+            work_count=count,
         )
 
     @router.get("/playlists")
     def playlists(
-        request: Request, x_catalog_owner: str | None = Header(default=None), compact: bool = False,
+        request: Request,
+        x_catalog_owner: str | None = Header(default=None),
+        compact: bool = False,
     ) -> list[PlaylistOut]:
         namespace = playlist_owner(x_catalog_owner)
         with runtime(request).database.session() as session:
-            statement = select(CatalogPlaylist, CatalogPlaylistRule).outerjoin(
-                CatalogPlaylistRule, CatalogPlaylistRule.playlist_id == CatalogPlaylist.id,
-            ).where(CatalogPlaylist.owner == namespace).order_by(
-                CatalogPlaylist.created_at, CatalogPlaylist.id,
+            statement = (
+                select(CatalogPlaylist, CatalogPlaylistRule)
+                .outerjoin(
+                    CatalogPlaylistRule,
+                    CatalogPlaylistRule.playlist_id == CatalogPlaylist.id,
+                )
+                .where(CatalogPlaylist.owner == namespace)
+                .order_by(
+                    CatalogPlaylist.created_at,
+                    CatalogPlaylist.id,
+                )
             )
             return [
                 playlist_out(row, rule, request, session, compact=compact)
@@ -527,25 +670,47 @@ def build_management_router(
             ]
 
     if not writable:
+
         @router.get("/playlist-summaries")
         def playlist_summaries(
-            request: Request, x_catalog_owner: str | None = Header(default=None),
+            request: Request,
+            x_catalog_owner: str | None = Header(default=None),
             work_id: str | None = Query(default=None, min_length=1, max_length=128),
         ) -> PlaylistDirectory:
             """Omit member arrays and rules. The quick picker only needs editable manual lists."""
             namespace = playlist_owner(x_catalog_owner)
             with runtime(request).database.session() as session:
                 members = func.json_each(CatalogPlaylist.work_ids).table_valued("value")
-                contains = exists(select(1).select_from(members).where(
-                    members.c.value == work_id,
-                )) if work_id is not None else false()
-                statement = select(
-                    CatalogPlaylist.id, CatalogPlaylist.name, CatalogPlaylist.revision,
-                    func.json_array_length(CatalogPlaylist.work_ids), contains, CatalogPlaylistRule,
-                ).select_from(CatalogPlaylist).outerjoin(
-                    CatalogPlaylistRule, CatalogPlaylistRule.playlist_id == CatalogPlaylist.id,
-                ).where(CatalogPlaylist.owner == namespace).order_by(
-                    CatalogPlaylist.created_at, CatalogPlaylist.id,
+                contains = (
+                    exists(
+                        select(1)
+                        .select_from(members)
+                        .where(
+                            members.c.value == work_id,
+                        )
+                    )
+                    if work_id is not None
+                    else false()
+                )
+                statement = (
+                    select(
+                        CatalogPlaylist.id,
+                        CatalogPlaylist.name,
+                        CatalogPlaylist.revision,
+                        func.json_array_length(CatalogPlaylist.work_ids),
+                        contains,
+                        CatalogPlaylistRule,
+                    )
+                    .select_from(CatalogPlaylist)
+                    .outerjoin(
+                        CatalogPlaylistRule,
+                        CatalogPlaylistRule.playlist_id == CatalogPlaylist.id,
+                    )
+                    .where(CatalogPlaylist.owner == namespace)
+                    .order_by(
+                        CatalogPlaylist.created_at,
+                        CatalogPlaylist.id,
+                    )
                 )
                 if work_id is not None:
                     statement = statement.where(CatalogPlaylistRule.playlist_id.is_(None))
@@ -556,15 +721,23 @@ def build_management_router(
                         rows = ordered_works(filters, request, session).with_only_columns(Work.id)
                         matching = rows.order_by(None).subquery()
                         count = session.scalar(select(func.count()).select_from(matching))
-                    items.append(PlaylistSummary(
-                        id=key, name=name, revision=revision, work_count=count or 0,
-                        dynamic=rule is not None, contains_work=present,
-                    ))
+                    items.append(
+                        PlaylistSummary(
+                            id=key,
+                            name=name,
+                            revision=revision,
+                            work_count=count or 0,
+                            dynamic=rule is not None,
+                            contains_work=present,
+                        )
+                    )
                 return PlaylistDirectory(items=items)
 
         @router.post("/playlists/{playlist_id}/membership")
         def set_membership(
-            playlist_id: str, change: PlaylistMembership, request: Request,
+            playlist_id: str,
+            change: PlaylistMembership,
+            request: Request,
             x_catalog_owner: str | None = Header(default=None),
         ) -> PlaylistSummary:
             namespace = playlist_owner(x_catalog_owner)
@@ -589,13 +762,19 @@ def build_management_router(
                         row.work_ids = [wid for wid in row.work_ids if wid != change.work_id]
                     row.revision += 1
                 return PlaylistSummary(
-                    id=row.id, name=row.name, revision=row.revision, work_count=len(row.work_ids),
-                    dynamic=False, contains_work=change.present,
+                    id=row.id,
+                    name=row.name,
+                    revision=row.revision,
+                    work_count=len(row.work_ids),
+                    dynamic=False,
+                    contains_work=change.present,
                 )
 
     @router.get("/playlists/{playlist_id}/works")
     def playlist_works(
-        playlist_id: str, request: Request, x_catalog_owner: str | None = Header(default=None),
+        playlist_id: str,
+        request: Request,
+        x_catalog_owner: str | None = Header(default=None),
     ) -> list[PlaylistMember]:
         namespace = playlist_owner(x_catalog_owner)
         with runtime(request).database.session() as session:
@@ -606,8 +785,10 @@ def build_management_router(
 
     @router.post("/playlists", status_code=201)
     def create_playlist(
-        payload: PlaylistEdit, request: Request,
-        x_catalog_owner: str | None = Header(default=None), compact: bool = False,
+        payload: PlaylistEdit,
+        request: Request,
+        x_catalog_owner: str | None = Header(default=None),
+        compact: bool = False,
         request_id: UUID | None = None,
     ) -> PlaylistOut:
         namespace = playlist_owner(x_catalog_owner)
@@ -620,11 +801,15 @@ def build_management_router(
                 existing = session.get(CatalogPlaylist, identity)
                 if existing is not None:
                     saved = session.get(CatalogPlaylistRule, identity)
-                    expected = (payload.filters.model_dump(exclude={"cursor", "limit"})
-                                if payload.filters else None)
-                    if (existing.owner != namespace or existing.name != payload.name
-                            or existing.work_ids != ids
-                            or (saved.filters if saved else None) != expected):
+                    expected = (
+                        payload.filters.model_dump(exclude={"cursor", "limit"}) if payload.filters else None
+                    )
+                    if (
+                        existing.owner != namespace
+                        or existing.name != payload.name
+                        or existing.work_ids != ids
+                        or (saved.filters if saved else None) != expected
+                    ):
                         raise HTTPException(409, "片单已变更。请刷新后查看")
                     return playlist_out(existing, saved, request, session, compact=compact)
             known = set(session.scalars(select(Work.id).where(Work.id.in_(ids))))
@@ -636,15 +821,19 @@ def build_management_router(
             rule = None
             if payload.filters is not None:
                 rule = CatalogPlaylistRule(
-                    playlist_id=row.id, filters=payload.filters.model_dump(exclude={"cursor", "limit"}),
+                    playlist_id=row.id,
+                    filters=payload.filters.model_dump(exclude={"cursor", "limit"}),
                 )
                 session.add(rule)
             return playlist_out(row, rule, request, session, compact=compact)
 
     @router.put("/playlists/{playlist_id}")
     def edit_playlist(
-        playlist_id: str, payload: PlaylistEdit, request: Request,
-        x_catalog_owner: str | None = Header(default=None), compact: bool = False,
+        playlist_id: str,
+        payload: PlaylistEdit,
+        request: Request,
+        x_catalog_owner: str | None = Header(default=None),
+        compact: bool = False,
     ) -> PlaylistOut:
         namespace = playlist_owner(x_catalog_owner)
         with runtime(request).database.session() as session:
@@ -657,17 +846,25 @@ def build_management_router(
             known = set(session.scalars(select(Work.id).where(Work.id.in_(ids))))
             if set(ids) != known:
                 raise HTTPException(404, "one or more works no longer exist")
-            changed = session.execute(update(CatalogPlaylist).where(
-                CatalogPlaylist.id == playlist_id, CatalogPlaylist.owner == namespace,
-                CatalogPlaylist.revision == payload.revision,
-            ).values(name=payload.name, work_ids=ids, revision=payload.revision + 1))
+            changed = session.execute(
+                update(CatalogPlaylist)
+                .where(
+                    CatalogPlaylist.id == playlist_id,
+                    CatalogPlaylist.owner == namespace,
+                    CatalogPlaylist.revision == payload.revision,
+                )
+                .values(name=payload.name, work_ids=ids, revision=payload.revision + 1)
+            )
             if cast(CursorResult[tuple[object, ...]], changed).rowcount != 1:
                 raise HTTPException(409, "playlist changed; reload before saving")
             rule = session.get(CatalogPlaylistRule, playlist_id)
             if payload.filters is not None:
-                rule = session.merge(CatalogPlaylistRule(
-                    playlist_id=playlist_id, filters=payload.filters.model_dump(exclude={"cursor", "limit"}),
-                ))
+                rule = session.merge(
+                    CatalogPlaylistRule(
+                        playlist_id=playlist_id,
+                        filters=payload.filters.model_dump(exclude={"cursor", "limit"}),
+                    )
+                )
             elif rule is not None:
                 session.delete(rule)
                 rule = None
@@ -676,13 +873,16 @@ def build_management_router(
 
     @router.delete("/playlists/{playlist_id}", status_code=204)
     def remove_playlist(
-        playlist_id: str, request: Request, x_catalog_owner: str | None = Header(default=None),
+        playlist_id: str,
+        request: Request,
+        x_catalog_owner: str | None = Header(default=None),
         revision: int | None = Query(default=None, ge=0),
     ) -> None:
         namespace = playlist_owner(x_catalog_owner)
         with runtime(request).database.session() as session:
             scoped = select(CatalogPlaylist.id).where(
-                CatalogPlaylist.id == playlist_id, CatalogPlaylist.owner == namespace,
+                CatalogPlaylist.id == playlist_id,
+                CatalogPlaylist.owner == namespace,
             )
             owned = scoped if revision is None else scoped.where(CatalogPlaylist.revision == revision)
             session.execute(delete(CatalogPlaylistRule).where(CatalogPlaylistRule.playlist_id.in_(owned)))

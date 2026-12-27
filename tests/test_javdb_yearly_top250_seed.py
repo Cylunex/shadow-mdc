@@ -30,9 +30,7 @@ def test_parse_code_from_jinjier_name_standard_and_uncensored() -> None:
 
 def _write_mini_sqlite(path: Path) -> None:
     conn = sqlite3.connect(str(path))
-    conn.execute(
-        "CREATE TABLE ranks (number TEXT, name TEXT, date TEXT, icon_url TEXT, note TEXT)"
-    )
+    conn.execute("CREATE TABLE ranks (number TEXT, name TEXT, date TEXT, icon_url TEXT, note TEXT)")
     rows = [
         ("1", "DDK-023 title a", "2008-10-19", "https://example/a.jpg", "JavDB 2008 TOP250"),
         ("2", "n0299  無碼 title b", "2008-02-08", "https://example/b.jpg", "JavDB 2008 TOP250"),

@@ -43,10 +43,19 @@ class Catalog:
             if address.path == "/list-only" and not address.params:
                 categories = []
             ids = self.pages.get(address.params.get("pg", "1"), [1])
-            data = {"class": categories, "list": [{
-                "type_id": 1 if i > 0 else 2, "vod_id": i, "vod_name": str(i),
-                "vod_play_from": "A$$$B", "vod_play_url": self.tracks,
-            } for i in ids]}
+            data = {
+                "class": categories,
+                "list": [
+                    {
+                        "type_id": 1 if i > 0 else 2,
+                        "vod_id": i,
+                        "vod_name": str(i),
+                        "vod_play_from": "A$$$B",
+                        "vod_play_url": self.tracks,
+                    }
+                    for i in ids
+                ],
+            }
         return Download(url, "application/json", json.dumps(data).encode())
 
     async def probe(self, url: str, **kwargs: object) -> str:
@@ -79,7 +88,9 @@ async def service(catalog: Catalog) -> AsyncIterator[tvbox.TvBoxService]:
 
 @pytest.mark.parametrize("malformed", [None, {}, {"sites": {}}, {"sites": [{"type": 3}]}])
 async def test_partial_pack_keeps_previous_members(
-    service: tvbox.TvBoxService, catalog: Catalog, malformed: object,
+    service: tvbox.TvBoxService,
+    catalog: Catalog,
+    malformed: object,
 ) -> None:
     await service.import_config(ROOT, None, False)
     catalog.files["/right"] = malformed
@@ -96,7 +107,10 @@ async def test_partial_pack_keeps_previous_members(
 @pytest.mark.parametrize("shared", [False, True])
 @pytest.mark.parametrize("empty_child", [False, True])
 async def test_withdrawal_updates_search_and_published_revisions(
-    service: tvbox.TvBoxService, catalog: Catalog, shared: bool, empty_child: bool,
+    service: tvbox.TvBoxService,
+    catalog: Catalog,
+    shared: bool,
+    empty_child: bool,
 ) -> None:
     await service.import_config(ROOT, None, False)
     if shared:
@@ -128,9 +142,14 @@ async def test_withdrawal_updates_search_and_published_revisions(
 
 
 async def test_manifest_alias_budget_and_query_scope(service: tvbox.TvBoxService, catalog: Catalog) -> None:
-    catalog.files["/root"] = {"storeHouse": [{"sourceUrl": "left"}], "sites": [
-        site("list-only"), site("A?ac=detail"), site("B", searchable=0),
-    ]}
+    catalog.files["/root"] = {
+        "storeHouse": [{"sourceUrl": "left"}],
+        "sites": [
+            site("list-only"),
+            site("A?ac=detail"),
+            site("B", searchable=0),
+        ],
+    }
     await service.import_config(ROOT, None, False)
     assert len(service.sites()) == 4
     assert sum(u.params.get("ac") == "list" for u in catalog.calls) == 1
@@ -164,20 +183,23 @@ async def test_cursorless_paging_and_request_sharing(service: tvbox.TvBoxService
     await asyncio.gather(*(service.detail(key, first.items[0].id) for _ in range(2)))
     assert len(catalog.calls) == 1
     catalog.files["/A"] = {
-        "list": [{"type_id": 1, "vod_id": "first", "vod_name": "重复页"}], "pagecount": 3,
+        "list": [{"type_id": 1, "vod_id": "first", "vod_name": "重复页"}],
+        "pagecount": 3,
     }
     assert (await service.page(key, "1", "", 1)).next_page == 2
     duplicate = await service.page(key, "1", "", 2)
     assert not duplicate.items and duplicate.next_page == 3
     catalog.files["/A"] = {
-        "list": [{"type_id": 1, "vod_id": "last", "vod_name": "第三页"}], "pagecount": 3,
+        "list": [{"type_id": 1, "vod_id": "last", "vod_name": "第三页"}],
+        "pagecount": 3,
     }
     last = await service.page(key, "1", "", 3)
     assert last.items[0].title == "第三页" and last.next_page is None
 
 
 async def test_auto_fallback_reports_actual_track_and_locked_does_not_switch(
-    service: tvbox.TvBoxService, catalog: Catalog,
+    service: tvbox.TvBoxService,
+    catalog: Catalog,
 ) -> None:
     await service.import_config(ROOT, None, False)
     key = service.sites()[0].id
@@ -198,7 +220,9 @@ async def test_auto_fallback_reports_actual_track_and_locked_does_not_switch(
 
 
 async def test_refresh_does_not_restore_pack_deleted_during_probe(
-    service: tvbox.TvBoxService, catalog: Catalog, monkeypatch: pytest.MonkeyPatch,
+    service: tvbox.TvBoxService,
+    catalog: Catalog,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await service.import_config(ROOT, None, False)
     pack_id = service.packs()[0].id
@@ -218,11 +242,18 @@ async def test_refresh_does_not_restore_pack_deleted_during_probe(
     assert "C" not in {row.name for row in service.sites(all_sites=True)}
 
 
-@pytest.mark.parametrize("response", [
-    {"code": 403, "class": []}, {"class": [{"type_id": 1, "type_name": "儿童"}]}, {"class": "invalid"},
-])
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"code": 403, "class": []},
+        {"class": [{"type_id": 1, "type_name": "儿童"}]},
+        {"class": "invalid"},
+    ],
+)
 async def test_category_fallback_never_loosens_filter_or_retries_denial(
-    service: tvbox.TvBoxService, catalog: Catalog, response: object,
+    service: tvbox.TvBoxService,
+    catalog: Catalog,
+    response: object,
 ) -> None:
     catalog.files["/A"] = response
     result = await service.import_config(None, json.dumps({"sites": [site("A")]}), False)
@@ -230,7 +261,8 @@ async def test_category_fallback_never_loosens_filter_or_retries_denial(
 
 
 async def test_retry_only_replays_failed_search_in_original_scope(
-    service: tvbox.TvBoxService, catalog: Catalog,
+    service: tvbox.TvBoxService,
+    catalog: Catalog,
 ) -> None:
     await service.import_config(ROOT, None, False)
     catalog.calls.clear()
@@ -251,7 +283,9 @@ async def test_retry_only_replays_failed_search_in_original_scope(
 
 
 async def test_shared_fetch_survives_one_reader_cancelling(
-    service: tvbox.TvBoxService, catalog: Catalog, monkeypatch: pytest.MonkeyPatch,
+    service: tvbox.TvBoxService,
+    catalog: Catalog,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await service.import_config(ROOT, None, False)
     key = service.sites()[0].id
@@ -277,7 +311,9 @@ async def test_shared_fetch_survives_one_reader_cancelling(
 
 @pytest.mark.parametrize("wrapper", [{"list": []}, {"class": []}])
 async def test_unverified_direct_cms_cannot_replace_manifest_members(
-    service: tvbox.TvBoxService, catalog: Catalog, wrapper: object,
+    service: tvbox.TvBoxService,
+    catalog: Catalog,
+    wrapper: object,
 ) -> None:
     await service.import_config(ROOT, None, False)
     for path, expected_status in (("/right", "partial"), ("/root", "failed")):
@@ -293,18 +329,34 @@ async def test_unverified_direct_cms_cannot_replace_manifest_members(
     assert [row.name for row in service.sites()] == ["example.com"]
 
 
-@pytest.mark.parametrize("lines", [
-    "第一季$$$第二季", "S01$$$S02", "Season 1$$$Season 2", "正片$$$加长版", "上篇$$$下篇",
-])
+@pytest.mark.parametrize(
+    "lines",
+    [
+        "第一季$$$第二季",
+        "S01$$$S02",
+        "Season 1$$$Season 2",
+        "正片$$$加长版",
+        "上篇$$$下篇",
+    ],
+)
 async def test_same_title_does_not_bridge_seasons_or_editions(
-    service: tvbox.TvBoxService, catalog: Catalog, lines: str,
+    service: tvbox.TvBoxService,
+    catalog: Catalog,
+    lines: str,
 ) -> None:
     await service.import_config(ROOT, None, False)
     key = service.sites()[0].id
-    catalog.files["/A"] = {"list": [{
-        "type_id": 1, "vod_id": "1", "vod_name": "示例", "vod_play_from": lines,
-        "vod_play_url": "第1集$/bad$$$第1集$/good",
-    }]}
+    catalog.files["/A"] = {
+        "list": [
+            {
+                "type_id": 1,
+                "vod_id": "1",
+                "vod_name": "示例",
+                "vod_play_from": lines,
+                "vod_play_url": "第1集$/bad$$$第1集$/good",
+            }
+        ]
+    }
     first, second = (await service.detail(key, "MQ")).episodes
     catalog.probes.clear()
     with pytest.raises(TvBoxError):

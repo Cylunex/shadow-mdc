@@ -55,10 +55,15 @@ class OfflineHub(SwipeHub):
         return Page(items=[card(key) for key in row[0]], nextCursor=row[1]) if row else None
 
     async def search(
-        self, cursor: str | None = None, query: str = "Q", limit: int = 12, owner: str = "",
+        self,
+        cursor: str | None = None,
+        query: str = "Q",
+        limit: int = 12,
+        owner: str = "",
     ) -> FeedPage:
-        request = FeedRequest(sites=["hpp:" + name for name in self.answers], query=query,
-                              cursor=cursor, limit=limit)
+        request = FeedRequest(
+            sites=["hpp:" + name for name in self.answers], query=query, cursor=cursor, limit=limit
+        )
         return await self.feed(
             cast(httpx.AsyncClient, None), cast(TvBoxService, None), request, "/test", owner=owner
         )
@@ -66,8 +71,9 @@ class OfflineHub(SwipeHub):
 
 @pytest.mark.parametrize("middle", [[], ["1", "2"]])
 async def test_skip_duplicate_or_empty_and_keep_pending(tmp_path: Path, middle: list[str]) -> None:
-    hub = OfflineHub(tmp_path, a={None: (["1", "2"], "second"), "second": (middle, "third"),
-                                  "third": (["3"], None)})
+    hub = OfflineHub(
+        tmp_path, a={None: (["1", "2"], "second"), "second": (middle, "third"), "third": (["3"], None)}
+    )
     first = await hub.search(limit=1)
     second = await hub.search(first.nextCursor, limit=1)
     last = await hub.search(second.nextCursor)
@@ -94,8 +100,12 @@ async def test_empty_cursor_cycle_and_zero_new_budget(tmp_path: Path) -> None:
 
 
 async def test_retry_is_bound_to_failed_page_query_and_revision(tmp_path: Path) -> None:
-    hub = OfflineHub(tmp_path, a={None: (["1"], "2"), "2": (["3"], None)},
-                     b={None: (["1"], "opaque"), "opaque": None}, c={None: (["1"], None)})
+    hub = OfflineHub(
+        tmp_path,
+        a={None: (["1"], "2"), "2": (["3"], None)},
+        b={None: (["1"], "opaque"), "opaque": None},
+        c={None: (["1"], None)},
+    )
     first = await hub.search()
     page = await hub.search(first.nextCursor)
     assert page.failures == ["b"] and not page.hasMore

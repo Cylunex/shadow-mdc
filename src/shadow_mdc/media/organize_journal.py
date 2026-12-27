@@ -93,7 +93,10 @@ def prepare_nfo_write(path: Path, *, detail: str | None = "nfo") -> JournalEntry
     except UnicodeError as exc:
         raise ValueError(f"cannot backup non-UTF-8 NFO: {target}") from exc
     return JournalEntry(
-        action=ReverseAction.RESTORE_TEXT, path=str(target), previous_text=text, detail=detail,
+        action=ReverseAction.RESTORE_TEXT,
+        path=str(target),
+        previous_text=text,
+        detail=detail,
     )
 
 
@@ -148,8 +151,11 @@ class OrganizeJournal:
         # Several parts may share a movie.nfo. Keep the pre-run backup and guard
         # it against the last successful write, including during a dry run.
         previous = self._nfo_writes.get(entry.path)
-        if previous and entry.previous_text is not None and previous.fingerprint == (
-            "sha256:" + hashlib.sha256(entry.previous_text.encode("utf-8")).hexdigest()
+        if (
+            previous
+            and entry.previous_text is not None
+            and previous.fingerprint
+            == ("sha256:" + hashlib.sha256(entry.previous_text.encode("utf-8")).hexdigest())
         ):
             entry = previous
         else:
@@ -224,7 +230,9 @@ def _undo_one(entry: JournalEntry, *, dry_run: bool) -> UndoStep:
         if entry.size is not None and entry.size != info.st_size:
             return step("skipped", "file changed since organize")
         if entry.fingerprint is not None and entry.fingerprint != _file_fingerprint(
-            path, info, full=entry.fingerprint.startswith("sha256:"),
+            path,
+            info,
+            full=entry.fingerprint.startswith("sha256:"),
         ):
             return step("skipped", "file changed since organize")
         if entry.action in {ReverseAction.MOVE_BACK, ReverseAction.RESTORE_TRASHED}:

@@ -22,6 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+  "httpx2>=2,<3",
   "mypy>=1.17,<2",
   "pytest>=8.4,<10",
   "pytest-asyncio>=1.1,<2",
@@ -46,6 +47,7 @@ exclude = ["/src/shadow_mdc/data/**", "/shadow_mdc/data/**"]
 [tool.pytest.ini_options]
 addopts = "-q --basetemp=.pytest-tmp"
 testpaths = ["tests"]
+pythonpath = ["."]
 asyncio_mode = "auto"
 
 [tool.ruff]
@@ -58,6 +60,6 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "scripts"]
 explicit_package_bases = true
-mypy_path = ["$MYPY_CONFIG_FILE_DIR/src", "$MYPY_CONFIG_FILE_DIR/scripts"]
+mypy_path = ["$MYPY_CONFIG_FILE_DIR/src"]

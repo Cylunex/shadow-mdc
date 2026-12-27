@@ -18,16 +18,17 @@ import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+if str(Path(__file__).resolve().parents[1] / "src") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from shadow_mdc.services.javranking_client import (  # noqa: E402
+from shadow_mdc.services.javranking_client import (
     CURATED_LIST_SLUGS,
     JavRankingIndexCache,
     curated_list_kind,
     enrich_curated_videos_with_covers,
 )
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def main() -> int:
@@ -60,8 +61,10 @@ def main() -> int:
         print(f"ERROR: missing search-index under {cache_dir}", file=sys.stderr)
         return 2
 
-    slugs = tuple(args.slugs) if args.slugs else tuple(
-        slug for slug in CURATED_LIST_SLUGS if curated_list_kind(slug) == "videos"
+    slugs = (
+        tuple(args.slugs)
+        if args.slugs
+        else tuple(slug for slug in CURATED_LIST_SLUGS if curated_list_kind(slug) == "videos")
     )
     total_filled = 0
     for slug in slugs:

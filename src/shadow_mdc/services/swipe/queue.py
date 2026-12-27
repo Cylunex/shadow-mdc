@@ -109,10 +109,14 @@ class Group:
             for ep in choices:
                 suffix = "-" + link_key((ep.playlistId or "") + "\0" + ep.id)[:20]
                 title = " · ".join(filter(None, [name, ep.line, ep.title]))
-                row = ep.model_copy(update={
-                    "id": "site-" + key + suffix, "line": "在线", "title": title[:200],
-                    "playlistId": self.playlist_key(card, ep.playlistId) if ep.playlistId else None,
-                })
+                row = ep.model_copy(
+                    update={
+                        "id": "site-" + key + suffix,
+                        "line": "在线",
+                        "title": title[:200],
+                        "playlistId": self.playlist_key(card, ep.playlistId) if ep.playlistId else None,
+                    }
+                )
                 streams.append((row, card, ep))
         return streams
 
@@ -178,9 +182,21 @@ def locations(rt: Runtime, work_id: str) -> list[Location]:
             if stat.st_ino and inode in seen:
                 continue
             seen.add(inode)
-            result.append(Location("local", row.asset_id, path.name, path, revision=(
-                stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
-            )))
+            result.append(
+                Location(
+                    "local",
+                    row.asset_id,
+                    path.name,
+                    path,
+                    revision=(
+                        stat.st_dev,
+                        stat.st_ino,
+                        stat.st_size,
+                        stat.st_mtime_ns,
+                        stat.st_ctime_ns,
+                    ),
+                )
+            )
     if not exports:
         return result
     try:
@@ -216,10 +232,14 @@ def queue_tracks(rt: Runtime, work: str, loc: Location) -> tuple[LocalSubtitle, 
         code = db.scalar(select(Work.primary_code).where(Work.id == work))
         files = Repository(db).playback_files(work)
     try:
-        return next((
-            cut.subtitles for cut in local_playback(files, code, MIMES)
-            if cut.asset_id == loc.key and cut.path == loc.path
-        ), ())
+        return next(
+            (
+                cut.subtitles
+                for cut in local_playback(files, code, MIMES)
+                if cut.asset_id == loc.key and cut.path == loc.path
+            ),
+            (),
+        )
     except (OSError, ValueError):
         return ()
 
@@ -238,7 +258,8 @@ def _library(
         or_(
             online,
             exists().where(
-                MediaAsset.work_id == Work.id, MediaAsset.visible,
+                MediaAsset.work_id == Work.id,
+                MediaAsset.visible,
                 or_(*(MediaAsset.path.iendswith(extension) for extension in MIMES)),
             ),
             exists().where(
@@ -257,8 +278,9 @@ def _library(
             or_(
                 func.instr(func.mdc_query(Work.title), needle) > 0,
                 func.instr(func.mdc_query(Work.original_title), needle) > 0,
-                func.mdc_code_key(Work.primary_code) == code if code else
-                func.instr(func.mdc_query(Work.primary_code), needle) > 0,
+                func.mdc_code_key(Work.primary_code) == code
+                if code
+                else func.instr(func.mdc_query(Work.primary_code), needle) > 0,
             )
         )
     if after[1]:
@@ -308,7 +330,10 @@ def _card_codes(card: Card) -> set[str]:
 
 
 def _associate(
-    rt: Runtime, local: dict[str, list[Location]], cards: list[Card], focus: str | None = None,
+    rt: Runtime,
+    local: dict[str, list[Location]],
+    cards: list[Card],
+    focus: str | None = None,
     recent: list[Card] | None = None,
 ) -> tuple[list[Group], dict[tuple[str, str], str]]:
     unique = {(c.site, c.id): c for c in cards}
@@ -549,8 +574,11 @@ class PlaybackQueue:
             current = {(c.site, c.id) for c in remote}
             now = monotonic()
             recent = [
-                card for (scope_prefix, account, site, item), (expiry, card) in self.recent.items()
-                if scope_prefix == prefix and account == owner and expiry > now
+                card
+                for (scope_prefix, account, site, item), (expiry, card) in self.recent.items()
+                if scope_prefix == prefix
+                and account == owner
+                and expiry > now
                 and (not included or site in included)
                 and (site, item) not in current
             ]
@@ -587,16 +615,20 @@ class PlaybackQueue:
         handle = None
         recent_tickets = dict(list(seen.items())[-2048:])
         for retry in retries:
-            retry.cursor = self._save(Position(
-                scope, monotonic() + 3600, None, retry.cursor, sites, recent_tickets
-            ))
+            retry.cursor = self._save(
+                Position(scope, monotonic() + 3600, None, retry.cursor, sites, recent_tickets)
+            )
         if after or cursor is not None:
-            handle = self._save(Position(
-                scope, monotonic() + 3600, after, cursor, sites, recent_tickets, bool(local)
-            ))
+            handle = self._save(
+                Position(scope, monotonic() + 3600, after, cursor, sites, recent_tickets, bool(local))
+            )
         return FeedPage(
-            items=items, failures=failures, nextCursor=handle, hasMore=bool(handle),
-            retries=retries, stops=stops,
+            items=items,
+            failures=failures,
+            nextCursor=handle,
+            hasMore=bool(handle),
+            retries=retries,
+            stops=stops,
         )
 
     @staticmethod
@@ -617,7 +649,11 @@ class PlaybackQueue:
             return
 
     async def detail(
-        self, rt: Runtime, client: httpx.AsyncClient, prefix: str, ticket: str,
+        self,
+        rt: Runtime,
+        client: httpx.AsyncClient,
+        prefix: str,
+        ticket: str,
     ) -> Detail:
         group = self.get(ticket, prefix)
 
@@ -636,14 +672,20 @@ class PlaybackQueue:
         )
 
     async def episodes(
-        self, rt: Runtime, prefix: str, request: EpisodeRequest,
+        self,
+        rt: Runtime,
+        prefix: str,
+        request: EpisodeRequest,
     ) -> EpisodePage:
         group = self.get(request.ticket, prefix)
         for public, card, line in group.lists():
             if public.id != request.playlistId or line.nextCursor != request.cursor:
                 continue
             page = await rt.swipe.plugins.episodes(
-                card.site.removeprefix("hpp:"), card.ticket, line.id, request.cursor,
+                card.site.removeprefix("hpp:"),
+                card.ticket,
+                line.id,
+                request.cursor,
                 prefix=prefix + "/plugins",
             )
             key = card.site, card.id
@@ -655,14 +697,19 @@ class PlaybackQueue:
             return EpisodePage(
                 playlist=page.playlist.model_copy(update={"id": public.id, "label": public.label}),
                 episodes=[
-                    row for row, source, ep in group.streams()
+                    row
+                    for row, source, ep in group.streams()
                     if source is card and ep and ep.playlistId == line.id and ep.id in ids
                 ],
             )
         raise LookupError
 
     async def resolve(
-        self, rt: Runtime, client: httpx.AsyncClient, params: PlayRequest, prefix: str,
+        self,
+        rt: Runtime,
+        client: httpx.AsyncClient,
+        params: PlayRequest,
+        prefix: str,
     ) -> QueuePlayback:
         group = self.get(params.ticket, prefix)
         current = await asyncio.to_thread(locations, rt, group.work_id) if group.locations else []
@@ -682,23 +729,32 @@ class PlaybackQueue:
                     for _ in range(4):
                         if any(row.id == selected for row, _, _ in group.streams()):
                             break
-                        line = next((
-                            item for item, _, _ in group.lists()
-                            if item.id == params.selection.playlistId
-                        ), None)
+                        line = next(
+                            (item for item, _, _ in group.lists() if item.id == params.selection.playlistId),
+                            None,
+                        )
                         if not line or not line.nextCursor:
                             break
-                        await self.episodes(rt, prefix, EpisodeRequest(
-                            ticket=params.ticket, playlistId=line.id, cursor=line.nextCursor,
-                        ))
+                        await self.episodes(
+                            rt,
+                            prefix,
+                            EpisodeRequest(
+                                ticket=params.ticket,
+                                playlistId=line.id,
+                                cursor=line.nextCursor,
+                            ),
+                        )
             elif params.selection:
                 # Older TVBox cards had no explicit playlist. Only their full,
                 # independently identifiable episode IDs have a safe upgrade path.
                 matches = [
-                    row.id for row, card, ep in group.streams()
-                    if card.site.startswith("tvbox:") and ep and not ep.ambiguous_line
-                    and selected == "site-" + link_key(card.site + "\0" + card.id)[:32]
-                    + "-" + link_key("\0" + ep.id)[:20]
+                    row.id
+                    for row, card, ep in group.streams()
+                    if card.site.startswith("tvbox:")
+                    and ep
+                    and not ep.ambiguous_line
+                    and selected
+                    == "site-" + link_key(card.site + "\0" + card.id)[:32] + "-" + link_key("\0" + ep.id)[:20]
                 ]
                 if len(matches) == 1:
                     selected = matches[0]
@@ -724,8 +780,11 @@ class PlaybackQueue:
             default = "entry-" + link_key(card.site + "\0" + card.id)[:32]
             if (selected and row.id != selected and selected != default) or key in attempted:
                 continue
-            if (params.selection and params.selection.playlistId
-                    and row.playlistId != params.selection.playlistId):
+            if (
+                params.selection
+                and params.selection.playlistId
+                and row.playlistId != params.selection.playlistId
+            ):
                 raise LookupError
             attempted.add(key)
             try:
@@ -738,7 +797,10 @@ class PlaybackQueue:
                     client,
                     rt.tvbox,
                     ResolveRequest(
-                        ticket=card.ticket, site=card.site, reason=params.reason, selection=choice,
+                        ticket=card.ticket,
+                        site=card.site,
+                        reason=params.reason,
+                        selection=choice,
                         policy=params.policy or ("locked" if selected else "auto"),
                     ),
                     prefix,
@@ -752,20 +814,34 @@ class PlaybackQueue:
             if not group.episodes.get(key) or card.site.startswith("tvbox:"):
                 group.episodes[key] = resolved.episodes
             episodes = group.choices()
-            picked = next((
-                option for option, source, episode in group.streams()
-                if source is card and episode and episode.id == resolved.chosen.id
-                and episode.playlistId == resolved.chosen.playlistId
-            ), None)
+            picked = next(
+                (
+                    option
+                    for option, source, episode in group.streams()
+                    if source is card
+                    and episode
+                    and episode.id == resolved.chosen.id
+                    and episode.playlistId == resolved.chosen.playlistId
+                ),
+                None,
+            )
             if picked is None or (
-                choice and selected and selected.startswith("site-") and picked.id != selected
+                choice
+                and selected
+                and selected.startswith("site-")
+                and picked.id != selected
                 and params.policy not in ("auto", "prefer")
             ):
                 raise LookupError("分集已变化。请重新选择")
             return QueuePlayback(
-                episodes=episodes, chosen=picked, qualities=resolved.qualities, expiresAt=resolved.expiresAt,
+                episodes=episodes,
+                chosen=picked,
+                qualities=resolved.qualities,
+                expiresAt=resolved.expiresAt,
                 subtitles=resolved.subtitles,
-                requested_episode_id=row.id, actual_source_id=resolved.actual_source_id,
-                fallback_reason=resolved.fallback_reason, attempt_id=resolved.attempt_id,
+                requested_episode_id=row.id,
+                actual_source_id=resolved.actual_source_id,
+                fallback_reason=resolved.fallback_reason,
+                attempt_id=resolved.attempt_id,
             )
         raise LookupError

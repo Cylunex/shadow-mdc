@@ -71,16 +71,39 @@ describe("frontend UX optimizations", () => {
 
   it("submits incremental and full scans from the library controls", async () => {
     vi.mocked(api.scan).mockResolvedValue({
-      id: "task", kind: "scan", scope: "example", status: "queued", summary: {},
-      error: null, created_at: "", finished_at: null,
+      id: "task",
+      kind: "scan",
+      scope: "example",
+      status: "queued",
+      summary: {},
+      error: null,
+      created_at: "",
+      finished_at: null,
     });
     const report = vi.fn();
-    await act(async () => root.render(<Libraries libraries={[{
-      id: "lib", name: "Fixture", root_path: "/example", category: "Other",
-      recursive: true, recognition_scope: "all", organize_template: "{title}", created_at: "",
-    }]} busy={null} run={async (_key, action) => action()} report={report} />));
+    await act(async () =>
+      root.render(
+        <Libraries
+          libraries={[
+            {
+              id: "lib",
+              name: "Fixture",
+              root_path: "/example",
+              category: "Other",
+              recursive: true,
+              recognition_scope: "all",
+              organize_template: "{title}",
+              created_at: "",
+            },
+          ]}
+          busy={null}
+          run={async (_key, action) => action()}
+          report={report}
+        />,
+      ),
+    );
     for (const label of ["增量扫描", "全量扫描"]) {
-      const action = [...container.querySelectorAll("button")].find(node => node.textContent === label)!;
+      const action = [...container.querySelectorAll("button")].find((node) => node.textContent === label)!;
       await act(async () => action.click());
       expect(api.scan).toHaveBeenLastCalledWith("lib", { only_new: label === "增量扫描" });
       expect(report).toHaveBeenLastCalledWith(expect.stringContaining(label));
@@ -99,7 +122,9 @@ describe("frontend UX optimizations", () => {
 
   it("starts modal InAppPlayer unmuted, falls back to muted on autoplay block, and toggles subtitles", async () => {
     let playCalls = 0;
-    const playSpy = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (
+      this: HTMLMediaElement,
+    ) {
       playCalls += 1;
       if (playCalls === 1) {
         return Promise.reject(new DOMException("Autoplay blocked", "NotAllowedError"));
@@ -134,7 +159,9 @@ describe("frontend UX optimizations", () => {
     const video = container.querySelector("video")!;
     expect(video.muted).toBe(true);
 
-    const subToggle = [...container.querySelectorAll("button")].find((btn) => btn.textContent?.includes("字幕"));
+    const subToggle = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("字幕"),
+    );
     expect(subToggle?.textContent).toBe("隐藏字幕");
     expect(container.querySelector("track")).not.toBeNull();
 
@@ -149,15 +176,30 @@ describe("frontend UX optimizations", () => {
   });
 
   it("restores the selected queue status when returning from a work", async () => {
-    const prefs = libraryPrefsSchema.parse({ queue: ["pending", "accepted"].map(status => ({
-      id: status, title: status, actor_key: "actor", actor_name: "演员", status, created_at: "",
-    })) });
-    const render = () => root.render(<SubscriptionsView prefs={prefs} busy={null} report={vi.fn()} onChanged={vi.fn()} />);
+    const prefs = libraryPrefsSchema.parse({
+      queue: ["pending", "accepted"].map((status) => ({
+        id: status,
+        title: status,
+        actor_key: "actor",
+        actor_name: "演员",
+        status,
+        created_at: "",
+      })),
+    });
+    const render = () =>
+      root.render(<SubscriptionsView prefs={prefs} busy={null} report={vi.fn()} onChanged={vi.fn()} />);
     await act(async () => render());
-    await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent?.includes("影片队列"))!.click());
+    await act(async () =>
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent?.includes("影片队列"))!
+        .click(),
+    );
     expect(container.querySelector(".queue-card h2")?.textContent).toBe("pending");
     const filter = container.querySelector("select")!;
-    await act(async () => { filter.value = "accepted"; filter.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => {
+      filter.value = "accepted";
+      filter.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     await act(async () => root.render(null));
     await act(async () => render());
     expect(container.querySelector("select")?.value).toBe("accepted");
@@ -208,7 +250,9 @@ describe("frontend UX optimizations", () => {
     });
 
     const nameInput = container.querySelector<HTMLInputElement>('input[placeholder="演员姓名"]')!;
-    const keyInput = container.querySelector<HTMLInputElement>('input[placeholder="稳定键（留空默认同姓名）"]')!;
+    const keyInput = container.querySelector<HTMLInputElement>(
+      'input[placeholder="稳定键（留空默认同姓名）"]',
+    )!;
 
     await act(async () => setInputValue(nameInput, "河"));
     await act(async () => setInputValue(nameInput, "河北彩伽"));
@@ -218,7 +262,9 @@ describe("frontend UX optimizations", () => {
     await act(async () => setInputValue(nameInput, "河北彩花"));
     expect(keyInput.value).toBe("saika-kawakita");
 
-    const queueTab = [...container.querySelectorAll("button")].find((btn) => btn.textContent?.includes("影片队列"))!;
+    const queueTab = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("影片队列"),
+    )!;
     await act(async () => queueTab.click());
 
     const detailBtn = [...container.querySelectorAll("button")].find((btn) => btn.textContent === "详情")!;

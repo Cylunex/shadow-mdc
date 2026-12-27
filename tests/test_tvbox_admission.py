@@ -28,7 +28,11 @@ class Media:
 
     @asynccontextmanager
     async def remote(
-        self, url: str, *, headers: dict[str, str], **kwargs: object,
+        self,
+        url: str,
+        *,
+        headers: dict[str, str],
+        **kwargs: object,
     ) -> AsyncIterator[tuple[httpx.URL, httpx.Response]]:
         address = httpx.URL(url)
         self.calls.append((address.path, headers.get("Range")))
@@ -42,10 +46,16 @@ class Media:
             start, end = map(int, headers["Range"].removeprefix("bytes=").split("-"))
             status = 206
             response_headers["content-range"] = f"bytes {start}-{end}/{len(body)}"
-            body = body[start:end + 1]
+            body = body[start : end + 1]
             response_headers["content-length"] = str(len(body))
-        yield address, httpx.Response(
-            status, headers=response_headers, stream=httpx.ByteStream(body), request=httpx.Request("GET", url)
+        yield (
+            address,
+            httpx.Response(
+                status,
+                headers=response_headers,
+                stream=httpx.ByteStream(body),
+                request=httpx.Request("GET", url),
+            ),
         )
 
     async def probe(self) -> str:
@@ -73,8 +83,7 @@ async def test_hls_audio_and_variant_fallback(media: Media) -> None:
     assert await media.probe() == HLS
     assert ("/audio.ts", None) in media.calls
     media.files["/main"] = (
-        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100\ndead\n"
-        b"#EXT-X-STREAM-INF:BANDWIDTH=200\nvideo.m3u8\n"
+        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100\ndead\n#EXT-X-STREAM-INF:BANDWIDTH=200\nvideo.m3u8\n"
     )
     assert await media.probe() == HLS
 

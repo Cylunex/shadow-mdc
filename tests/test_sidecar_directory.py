@@ -32,7 +32,8 @@ def test_ambiguous_folded_sidecars_do_not_fall_back_to_generic_metadata(tmp_path
     (tmp_path / "poster.jpg").touch()
     # Supply a case-sensitive listing even on a case-insensitive test volume.
     layout = SidecarDirectory.from_names(
-        tmp_path, [media.name],
+        tmp_path,
+        [media.name],
         ["FILM.nfo", "film.NFO", "movie.nfo", "Film-Poster.JPG", "film-poster.jpg", "poster.jpg"],
     )
     assert resolve_sidecar_nfo(media, layout) is None
@@ -172,7 +173,10 @@ def test_incremental_scan_detects_owned_sidecars_after_database_upgrade(tmp_path
     with database.session() as session:
         repo = Repository(session)
         initial_library = repo.create_library(
-            name="test", root_path=str(media), recursive=True, organize_template="{title}",
+            name="test",
+            root_path=str(media),
+            recursive=True,
+            organize_template="{title}",
         )
         assert Scanner(repo, artwork_dir=cache).scan(initial_library).queued == 2
         library_id = initial_library.id
@@ -199,7 +203,11 @@ def test_incremental_scan_detects_owned_sidecars_after_database_upgrade(tmp_path
             nfo.write_text("<movie><num>SSIS-123</num><title>First</title></movie>", encoding="utf-8")
             result = scanner.scan(library, only_new=True, release_writes=repo.commit)
             assert (result.discovered, result.updated, result.identified, result.queued, result.errors) == (
-                0, 1, 1, 0, (),
+                0,
+                1,
+                1,
+                0,
+                (),
             )
             (work,) = repo.list_works()
             assert work.title == "First"
@@ -219,8 +227,10 @@ def test_incremental_scan_detects_owned_sidecars_after_database_upgrade(tmp_path
             # Old scanner records had only these three fields.
             work.artwork = [{key: work.artwork[0][key] for key in ("url", "kind", "local_path")}]
             repo.update_work_fields(work, title="My edit")
-            nfo.write_text("<movie><title>External</title><studio>New studio</studio>"
-                           "<lockdata>true</lockdata></movie>", encoding="utf-8")
+            nfo.write_text(
+                "<movie><title>External</title><studio>New studio</studio><lockdata>true</lockdata></movie>",
+                encoding="utf-8",
+            )
             Image.new("RGB", (40, 60), "blue").save(poster)
             assert scanner.scan(library, only_new=True, release_writes=repo.commit).updated == 1
             assert work.title == "My edit" and work.studio == "New studio"
