@@ -19,8 +19,13 @@ vi.mock("../api", () => ({
     workPlayResolve: vi.fn(),
   },
 }));
-vi.mock("../components/CoverImage", () => ({ CoverImage: () => null }));
+vi.mock("../components/CoverImage", () => ({
+  CoverImage: ({ src, fetchPriority }: { src: string; fetchPriority?: string }) => (
+    <img alt="" src={src} data-priority={fetchPriority} />
+  ),
+}));
 vi.mock("../components/InAppPlayer", () => ({
+  prepareSwipePlayer: vi.fn(),
   InAppPlayer: ({
     sources,
     playbackKey,
@@ -314,6 +319,25 @@ describe("SwipeFeedView request lifecycle", () => {
     expect(vi.mocked(api.swipeResolve).mock.calls.at(-1)?.[0].selection).toBeUndefined();
     await click("模拟播完");
     expect(scroll).toHaveBeenCalledTimes(1);
+  });
+
+  it("loads only the current poster until playback starts and then warms one neighbor", async () => {
+    vi.mocked(api.swipeFeed).mockResolvedValue({
+      items: items.map((item) => ({ ...item, cover: "/" + item.id })),
+      hasMore: false,
+    });
+    const posters = () =>
+      Array.from(container.querySelectorAll("img"), (img) => [img.getAttribute("src"), img.dataset.priority]);
+    await render();
+    expect(posters()).toEqual([["/a", "high"]]);
+    await show("fixture::a");
+    expect(posters()).toEqual([]);
+    await click("模拟起播");
+    expect(posters()).toEqual([["/b", "low"]]);
+    await show("fixture::b");
+    expect(posters()).toEqual([]);
+    await click("模拟起播");
+    expect(posters()).toEqual([["/c", "low"]]);
   });
 
   it("prepares one card after playback, reuses the request and cancels when continuous play stops", async () => {

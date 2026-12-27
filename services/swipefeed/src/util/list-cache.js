@@ -33,9 +33,10 @@ export function ttlMs(value) {
  * @param {string} key 缓存键（一般直接用列表 URL）
  * @param {() => Promise<T>} producer 真正打上游的函数
  * @param {number} [ttl] 毫秒，默认 60s
+ * @param {(value: T) => boolean} [keep] Skip transient or oversized results.
  * @returns {Promise<T>}
  */
-export async function cached(key, producer, ttl) {
+export async function cached(key, producer, ttl, keep = () => true) {
   if (cacheDisabled()) return producer();
 
   const now = Date.now();
@@ -61,7 +62,7 @@ export async function cached(key, producer, ttl) {
     try {
       const value = await producer();
       const life = ttlMs(ttl);
-      if (life > 0) {
+      if (life > 0 && keep(value)) {
         store.set(key, { exp: Date.now() + life, value });
         while (store.size > MAX_ENTRIES) {
           const oldest = store.keys().next().value;
@@ -91,4 +92,13 @@ export function invalidate(prefix) {
 
 export function cacheStats() {
   return { size: store.size, inflight: inflight.size, ...counters };
+}
+
+
+// Only the anonymous browse landing page. The producer removes upstream
+// raw HTML and plugin metadata before the result reaches this cache.
+export function browseFirstPage(site, producer) {
+  return cached('browse:' + site, producer, 20_000, page =>
+    Array.isArray(page?.items) && page.items.length > 0 &&
+    Buffer.byteLength(JSON.stringify(page)) <= 256 * 1024);
 }

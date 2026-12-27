@@ -12,7 +12,6 @@
  * 需要把分片地址改回本代理；不解密、不绕过任何鉴权）。
  */
 import express from 'express';
-import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { fetchRaw } from '../util/http.js';
 import {
@@ -46,10 +45,9 @@ function isHttp(u) {
  * 之前用 AbortSignal.timeout 覆盖整个 body，长视频会在 30s 处被 abort，
  * 并触发 Readable 的未处理 error 事件把进程带崩。
  */
-async function openUpstream(url, headers) {
+async function openUpstream(url, headers, ctrl) {
   // 媒体走 identity：既避免长度不符，也省掉解压开销
   const hdrs = { 'Accept-Encoding': 'identity', ...headers };
-  const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), DEFAULT_TIMEOUT);
   try {
     return await fetchRaw(url, { headers: hdrs, signal: ctrl.signal });
@@ -116,92 +114,92 @@ function sendManifest(res, upstream, buf, referer) {
   return res.send(rewritten);
 }
 
-async function pipeUpstream(req, res, url, referer) {
-  const headers = {};
-  if (req.headers.range) headers.Range = req.headers.range;
-  if (referer) headers.Referer = referer;
-  const upstream = await openUpstream(url, headers);
+const MANIFEST_LIMIT = 2 * 1024 * 1024;
+
+// Extensionless playlists may arrive as application/octet-stream or with
+// the magic bytes split across network packets. Only manifests need buffering.
+async function forwardMedia(req, res, upstream, referer, sniff) {
   if (upstream.status >= 400) {
-    res.status(upstream.status).type('text').send(`upstream ${upstream.status}`);
-    return;
+    await upstream.body?.cancel();
+    return res.status(upstream.status).type('text').send('upstream ' + upstream.status);
   }
-  // Some pages advertise MP4 but redirect the player to HLS.
-  if (/mpegurl/i.test(upstream.headers.get('content-type') || '')) {
-    return sendManifest(res, upstream, Buffer.from(await upstream.arrayBuffer()), referer);
-  }
-  passThroughHeaders(res, upstream, {
-    'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*',
-  });
-  res.status(upstream.status);
+  const headers = { 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' };
   if (req.method === 'HEAD' || !upstream.body) {
-    res.end();
+    passThroughHeaders(res, upstream, headers);
+    res.status(upstream.status).end();
+    await upstream.body?.cancel();
     return;
   }
-  // 用 pipeline 接错误：客户端中途断开（拖动进度条）不会变成未捕获异常
-  const source = Readable.fromWeb(upstream.body);
-  req.on('close', () => {
-    try { source.destroy(); } catch { /* ignore */ }
-  });
+
+  const reader = upstream.body.getReader();
+  const prefix = [];
+  let size = 0;
+  let manifest = /mpegurl/i.test(upstream.headers.get('content-type') || '');
   try {
-    await pipeline(source, res);
-  } catch {
-    try { res.destroy(); } catch { /* ignore */ }
+    if (sniff && !manifest) {
+      while (size < 4096) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const block = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+        prefix.push(block);
+        size += block.length;
+        if (size < 7) continue;
+        const head = Buffer.concat(prefix, Math.min(size, 4096)).toString('utf8').trimStart();
+        if (head.length < 7) continue;
+        manifest = head.startsWith('#EXTM3U');
+        break;
+      }
+    }
+    if (manifest) {
+      if (upstream.status !== 200) return res.status(502).send('partial playlist');
+      while (size <= MANIFEST_LIMIT) {
+        const { value, done } = await reader.read();
+        if (done) return sendManifest(res, upstream, Buffer.concat(prefix, size), referer);
+        size += value.byteLength;
+        prefix.push(value);
+      }
+      return res.status(502).send('playlist too large');
+    }
+    passThroughHeaders(res, upstream, headers);
+    res.status(upstream.status);
+    // Keep backpressure and preserve the sniffed bytes exactly once.
+    await pipeline(async function* () {
+      yield* prefix;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        yield value;
+      }
+    }, res);
+  } finally {
+    await reader.cancel().catch(() => {});
   }
 }
 
-export function createMediaRouter() {
+export function createMediaRouter(open = openUpstream) {
   const router = express.Router();
-
-  /**
-   * HLS：清单就地改写，分片/密钥原样转发（含 Range）。
-   * GET /api/hls?u=<encoded>&r=<referer>
-   */
-  router.get('/hls', async (req, res) => {
-    const u = String(req.query.u || '');
-    const referer = String(req.query.r || '');
-    if (!isHttp(u)) return res.status(400).type('text').send('bad url');
-    try {
+  for (const path of ['/hls', '/stream']) {
+    router.get(path, async (req, res) => {
+      const url = String(req.query.u || '');
+      const referer = String(req.query.r || '');
+      if (!isHttp(url)) return res.status(400).type('text').send('bad url');
       const headers = {};
       if (referer) headers.Referer = referer;
       if (req.headers.range) headers.Range = req.headers.range;
-      const upstream = await openUpstream(u, headers);
-      if (upstream.status >= 400) {
-        return res.status(upstream.status).type('text').send(`upstream ${upstream.status}`);
+      const ctrl = new AbortController();
+      const disconnect = () => { if (!res.writableFinished) ctrl.abort(); };
+      res.once('close', disconnect);
+      try {
+        const upstream = await open(url, headers, ctrl);
+        await forwardMedia(req, res, upstream, referer, path === '/hls');
+      } catch {
+        if (res.headersSent) res.destroy();
+        else if (!res.destroyed) res.status(502).type('text').send('upstream unavailable');
+      } finally {
+        res.off('close', disconnect);
       }
-      const ct = (upstream.headers.get('content-type') || '').toLowerCase();
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      const head = buf.subarray(0, 7).toString('utf8');
-      const looksPlaylist = ct.includes('mpegurl') || head === '#EXTM3U';
-      if (!looksPlaylist) {
-        // 分片 / 密钥：原样回传
-        passThroughHeaders(res, upstream, {
-          'Cache-Control': 'no-store',
-          'Access-Control-Allow-Origin': '*',
-        });
-        return res.status(upstream.status).send(buf);
-      }
-      return sendManifest(res, upstream, buf, referer);
-    } catch (e) {
-      return res.status(502).type('text').send(e.message || String(e));
-    }
-  });
-
-  /**
-   * 直接 MP4 / TS：流式转发，支持 Range（可拖动）。
-   * GET /api/stream?u=<encoded>&r=<referer>
-   */
-  router.get('/stream', async (req, res) => {
-    const u = String(req.query.u || '');
-    const referer = String(req.query.r || '');
-    if (!isHttp(u)) return res.status(400).type('text').send('bad url');
-    try {
-      await pipeUpstream(req, res, u, referer);
-    } catch (e) {
-      if (!res.headersSent) res.status(502).type('text').send(e.message || String(e));
-      else res.end();
-    }
-  });
+    });
+  }
 
   /**
    * 海角专用 HLS：清单里的 `.key` 解不开，需要先合成出真正的 AES 密钥，

@@ -143,3 +143,47 @@ async def test_range_round_trip_verifies_each_read_and_releases_slot(media: Medi
         assert response.headers["Content-Range"] == f"bytes {byte_range}/12"
         chunks = [chunk async for chunk in response.body_iterator]
         assert chunks == [expected] and not streams.connections.locked()
+
+
+async def test_stream_forwards_first_packet_before_tail_and_sniffs_split_manifests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tail_read = False
+
+    class Packets(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            nonlocal tail_read
+            yield PACKET
+            tail_read = True
+            yield PACKET
+
+    class SplitManifest(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b"\xef\xbb"
+            yield b"\xbf #EX"
+            yield PLAYLIST[3:]
+
+    @asynccontextmanager
+    async def remote(url: str, **options: object) -> AsyncIterator[tuple[httpx.URL, httpx.Response]]:
+        yield (
+            httpx.URL(url),
+            httpx.Response(
+                200,
+                request=httpx.Request("GET", url),
+                stream=Packets() if url.endswith("ts") else SplitManifest(),
+            ),
+        )
+
+    monkeypatch.setattr(tvbox_stream, "open_remote", remote)
+    streams = tvbox_stream.BrowserStreams(max_connections=1)
+    url = streams.issue("demo", HOST + "/video.ts", "video/mp2t", {}, allow_http=False, prefix="/stream")
+    _, key, resource = url.rsplit("/", 2)
+    session = streams.lookup(key, "/stream")
+    response = await streams.response(session, resource, None)
+    assert isinstance(response, StreamingResponse)
+    assert not tail_read
+    assert [chunk async for chunk in response.body_iterator] == [PACKET, PACKET]
+    assert tail_read
+    manifest = await streams.response(session, session.register(HOST + "/child"), None)
+    assert manifest.media_type == HLS and b"video.ts" not in bytes(manifest.body)
+    assert not streams.connections.locked()

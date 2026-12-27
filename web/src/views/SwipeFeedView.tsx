@@ -13,7 +13,7 @@ import {
   type CatalogPage,
 } from "../lib/catalogQuery";
 import { CoverImage } from "../components/CoverImage";
-import { InAppPlayer, type PlayerSource } from "../components/InAppPlayer";
+import { InAppPlayer, prepareSwipePlayer, type PlayerSource } from "../components/InAppPlayer";
 import {
   OfflineDownloadDialog,
   offlineDirectoryLabel,
@@ -130,6 +130,7 @@ function durationLabel(duration: TubeItem["duration"]) {
 const TubeCard = memo(function TubeCard({
   item,
   index,
+  posterPriority,
   playback,
   resolving,
   failed,
@@ -145,6 +146,7 @@ const TubeCard = memo(function TubeCard({
 }: {
   item: TubeItem;
   index: number;
+  posterPriority?: "high" | "low";
   playback?: Playback;
   resolving: boolean;
   failed: boolean;
@@ -177,11 +179,12 @@ const TubeCard = memo(function TubeCard({
             onEnded={onEnded}
             onPlaybackStarted={onStarted}
           />
-        ) : item.cover ? (
+        ) : item.cover && posterPriority ? (
           <CoverImage
             src={appUrl(item.cover)!}
             className="swipe-card-cover"
-            loading={index < 3 ? "eager" : "lazy"}
+            loading="eager"
+            fetchPriority={posterPriority}
           />
         ) : (
           <div className="poster-fallback swipe-card-fallback" aria-hidden />
@@ -397,7 +400,14 @@ export function SwipeFeedView({
   }
   const tubeByKey = useMemo(() => new Map(tubeItems.map((item) => [tubeKey(item), item])), [tubeItems]);
   const activeTubeItem = activeTubeKey ? tubeByKey.get(activeTubeKey) : undefined;
-  const followingItem = activeTubeItem ? tubeItems[tubeItems.indexOf(activeTubeItem) + 1] : undefined;
+  const activeIndex = activeTubeItem ? tubeItems.indexOf(activeTubeItem) : 0;
+  const followingItem = activeTubeItem ? tubeItems[activeIndex + 1] : undefined;
+  const canWarmPoster =
+    !!activeTubeKey &&
+    !picker &&
+    !station &&
+    !buffering &&
+    (started === activeTubeKey || failedKey === activeTubeKey);
   const current = tubePlayback?.key === activeTubeKey ? tubePlayback : undefined;
   const displayed = useRef(current);
   useEffect(() => {
@@ -582,6 +592,7 @@ export function SwipeFeedView({
   useEffect(() => {
     if (mode === "library") return;
     if (tubeReady || tubeLoading) return;
+    prepareSwipePlayer();
     void loadTube({ reset: true });
   }, [mode, tubeReady, tubeLoading, loadTube]);
 
@@ -796,7 +807,7 @@ export function SwipeFeedView({
         if (!(error instanceof ExternalPlaybackError) && preparing.current?.controller === controller)
           preparing.current = null;
       });
-    }, 800);
+    }, 350);
     return () => window.clearTimeout(timer);
   }, [
     followingItem,
@@ -1075,6 +1086,13 @@ export function SwipeFeedView({
                   key={key}
                   item={item}
                   index={index}
+                  posterPriority={
+                    index === activeIndex
+                      ? "high"
+                      : canWarmPoster && index === activeIndex + 1
+                        ? "low"
+                        : undefined
+                  }
                   playback={active ? current : undefined}
                   failed={active && failedKey === key && !tubeResolving}
                   originalPage={active && external?.key === key ? external.page : undefined}

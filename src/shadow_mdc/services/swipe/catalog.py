@@ -56,6 +56,7 @@ from .host import (
     invoke,
     read_resource,
 )
+from .posters import PosterCache
 
 
 class Site(BaseModel):
@@ -369,6 +370,7 @@ class PluginCatalog:
         self.streams = BrowserStreams()
         self._slots = asyncio.Semaphore(4)
         self._images = asyncio.Semaphore(6)
+        self._poster_cache = PosterCache()
         self._descriptions: OrderedDict[str, tuple[Site | Missing | None, float]] = OrderedDict()
         self._active: dict[str, ActivePlugin] = {}
         self._previous: dict[str, ActivePlugin] = {}
@@ -923,13 +925,22 @@ class PluginCatalog:
     async def cover(self, site_id: str, key: str) -> tuple[bytes, str]:
         module = await asyncio.to_thread(self._get, site_id)
         revision, account, image = self._pictures[key]
-        if revision == module.revision and account == playback_account.get():
+        if revision != module.revision or account != playback_account.get():
+            raise LookupError("封面不可用")
+
+        async def fetch() -> tuple[bytes, str]:
             async with self._images, asyncio.timeout(8):
                 response = await read_resource(module.config, image)
                 mime = response.headers.get("content-type", "").split(";", 1)[0].lower()
-                if response.status == 200 and mime in {"image/jpeg", "image/png", "image/webp", "image/avif"}:
+                if (
+                    response.status == 200
+                    and response.body
+                    and mime in {"image/jpeg", "image/png", "image/webp", "image/avif"}
+                ):
                     return response.body, mime
-        raise LookupError("封面不可用")
+            raise LookupError("封面不可用")
+
+        return await self._poster_cache.get(site_id, revision, image.model_dump_json(), fetch)
 
     async def resolve(self, site_id: str, request: PlayRequest, *, prefix: str) -> Resolved:
         module = await asyncio.to_thread(self._get, site_id)

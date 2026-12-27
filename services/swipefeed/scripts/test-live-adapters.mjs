@@ -7,7 +7,10 @@ import { e18j, rb91 } from '../src/plugins/newwave2.js';
 import { mainVideo, navigationCategories, okxxx, porntop, variantPlayer } from '../src/plugins/extras.js';
 import { listingSearchPath, playerManifest } from '../src/plugins/extras_batch2.js';
 import { extractCategoryLinks } from '../src/plugins/category-discovery.js';
-import { rewritePlaylist } from '../src/routes/media.js';
+import express from 'express';
+import { once } from 'node:events';
+import { browseFirstPage } from '../src/util/list-cache.js';
+import { createMediaRouter, rewritePlaylist } from '../src/routes/media.js';
 import { hsexWatchPage } from '../src/plugins/aggregators.js';
 import { xvideos, xvParseWatch } from '../src/plugins/xvideos.js';
 
@@ -176,4 +179,114 @@ test('watch page must match the original secure site and requested item', () => 
     pageUrl.replace('://', '://user@'), pageUrl + '/two']) {
     assert.throws(() => xhWatchPage({ id: 'one', pageUrl: url }));
   }
+});
+
+
+async function mediaFixture(t, open) {
+  const app = express();
+  app.use('/api', createMediaRouter(open));
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  return (path, init) => fetch('http://127.0.0.1:' + server.address().port +
+    '/api/' + path + '?u=https://example.org/clip', init);
+}
+
+test('HLS bytes arrive before upstream EOF, including Range and the sniffed prefix', { timeout: 5000 }, async (t) => {
+  let pending;
+  const get = await mediaFixture(t, async (_, headers) => {
+    assert.equal(headers.Range, 'bytes=20-31');
+    const body = new ReadableStream({
+      start(controller) {
+        pending = controller;
+        controller.enqueue(Buffer.from('abc'));
+        controller.enqueue(Buffer.from('defgh'));
+      },
+    });
+    return new Response(body, { status: 206, headers: {
+      'content-type': 'video/mp2t', 'content-range': 'bytes 20-31/90', 'content-length': '12',
+    } });
+  });
+  const response = await get('hls', { headers: { Range: 'bytes=20-31' } });
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('content-range'), 'bytes 20-31/90');
+  const reader = response.body.getReader();
+  const first = await reader.read();
+  assert.ok(first.value.length > 0);
+  pending.enqueue(Buffer.from('ijkl'));
+  pending.close();
+  const chunks = [first.value];
+  for (;;) {
+    const result = await reader.read();
+    if (result.done) break;
+    chunks.push(result.value);
+  }
+  assert.equal(Buffer.concat(chunks).toString(), 'abcdefghijkl');
+});
+
+test('HLS sniffs split playlists and bounds response size without buffering MP4', async (t) => {
+  const replies = [
+    new Response(new ReadableStream({
+      start(controller) {
+        for (const part of ['\uFEFF  #', 'EXT', 'M3U\n', 'https://example.org/seg.ts\n']) {
+          controller.enqueue(Buffer.from(part));
+        }
+        controller.close();
+      },
+    })),
+    new Response(Buffer.alloc(2 ** 21 + 1), { headers: { 'content-type': 'application/vnd.apple.mpegurl' } }),
+    new Response(Buffer.from('abcde')),
+    new Response('error', { status: 416 }),
+    new Response('partial', { status: 206, headers: { 'content-type': 'application/vnd.apple.mpegurl' } }),
+  ];
+  const get = await mediaFixture(t, () => {
+    const { status, body, headers } = replies.shift();
+    return { status, body, headers, url: 'https://example.org/list' };
+  });
+  const playlist = await get('hls');
+  assert.match(await playlist.text(), /^#EXTM3U\n.*\/hls\?u=https%3A/);
+  assert.equal((await get('hls')).status, 502);
+  assert.equal(await (await get('stream')).text(), 'abcde');
+  assert.equal((await get('hls')).status, 416);
+  assert.equal((await get('hls')).status, 502);
+});
+
+test('leaving a swipe cancels the active upstream transfer', { timeout: 5000 }, async (t) => {
+  let notify;
+  const cancelled = new Promise(resolve => { notify = resolve; });
+  const get = await mediaFixture(t, async (_, __, ctrl) => {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(Buffer.from('playing...'));
+        ctrl.signal.addEventListener('abort', () => {
+          controller.error(new Error('closed'));
+          notify();
+        });
+      },
+    });
+    return new Response(body);
+  });
+  const response = await get('hls');
+  await response.body.cancel();
+  await cancelled;
+});
+
+
+test('browse coalesces first-page requests, skips empty/large results and separates sites', async () => {
+  let calls = 0;
+  const produce = async () => {
+    calls += 1;
+    if (calls === 1) return { items: [] };
+    if (calls === 2) return { items: ['x'.repeat(262144)] };
+    return { items: [calls] };
+  };
+  await browseFirstPage('fixture', produce);
+  await browseFirstPage('fixture', produce);
+  const results = await Promise.all([1, 2, 3].map(() => browseFirstPage('fixture', produce)));
+  assert.deepEqual(results.map(r => r.items[0]), [3, 3, 3]);
+  assert.deepEqual(await browseFirstPage('fixture', produce), { items: [3] });
+  assert.deepEqual(await browseFirstPage('other', produce), { items: [4] });
 });

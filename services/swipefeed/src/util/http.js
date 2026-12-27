@@ -100,6 +100,7 @@ async function doFetch(url, fetchOpts, preferProxy = true) {
     try {
       return await undiciFetch(url, { ...fetchOpts, dispatcher: agent });
     } catch (e) {
+      if (fetchOpts.signal?.aborted) throw e;
       // Proxy TLS/CONNECT failed — fall back to direct (may still fail on locked-down NAS)
       proxyStatus = proxyStatus.includes('fallback')
         ? proxyStatus
@@ -109,7 +110,8 @@ async function doFetch(url, fetchOpts, preferProxy = true) {
   if (agent && !proxyStatus.startsWith('ProxyAgent')) {
     try {
       return await undiciFetch(url, { ...fetchOpts, dispatcher: agent });
-    } catch {
+    } catch (e) {
+      if (fetchOpts.signal?.aborted) throw e;
       /* continue to global fetch */
     }
   }
@@ -232,7 +234,8 @@ export async function fetchBuffer(url, opts = {}) {
     try {
       return await run(headers);
     } catch (e) {
-      // one retry
+      // A timed-out image cannot retry with the same aborted signal.
+      if (ctrl.signal.aborted) throw e;
       await new Promise((r) => setTimeout(r, 300));
       return await run({ ...headers, 'User-Agent': DESKTOP_UA });
     }

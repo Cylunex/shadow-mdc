@@ -19,6 +19,7 @@ from ..tvbox_stream import HLS, BrowserStreams, playback_account
 from .catalog import PlayRequest, Quality, Resolved, Site
 from .content import Card, Category, Detail, Episode, Page, Person
 from .host import PageParams
+from .posters import PosterCache
 
 
 class ExternalPlayback(TvBoxError):
@@ -83,6 +84,7 @@ class Tube:
         self.base = (upstream or "").rstrip("/")
         self.cards: OrderedDict[str, tuple[str, str, TubeItem]] = OrderedDict()
         self.sessions = BrowserStreams()
+        self._poster_cache = PosterCache()
 
     async def _call(
         self, client: httpx.AsyncClient, path: str, body: dict[str, object] | None = None
@@ -165,16 +167,25 @@ class Tube:
         return Detail(**card.model_dump(), episodes=[Episode(id="main", title="正片")])
 
     async def poster(self, client: httpx.AsyncClient, key: str) -> Response:
-        account, _, card = self.cards[key]
+        account, site, card = self.cards[key]
         if account != playback_account.get() or not card.cover:
             raise LookupError
         query = urlencode({"u": card.cover, "r": card.pageUrl or ""})
-        res = await client.send(httpx.Request("GET", self.base + "/api/img?" + query))
-        mime = res.headers.get("content-type", "").split(";")[0].lower()
-        if mime not in {"image/jpeg", "image/webp", "image/png", "image/avif", "image/gif"}:
-            raise LookupError
+
+        async def fetch() -> tuple[bytes, str]:
+            res = await client.send(httpx.Request("GET", self.base + "/api/img?" + query))
+            mime = res.headers.get("content-type", "").split(";")[0].lower()
+            if (
+                res.status_code != 200
+                or not res.content
+                or mime not in {"image/jpeg", "image/webp", "image/png", "image/avif", "image/gif"}
+            ):
+                raise LookupError
+            return res.content, mime
+
+        body, mime = await self._poster_cache.get(site, self.base, query, fetch)
         return Response(
-            res.content,
+            body,
             media_type=mime,
             headers={
                 "Cache-Control": "private, max-age=180",
