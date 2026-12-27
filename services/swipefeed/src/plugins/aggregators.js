@@ -546,6 +546,14 @@ export const netflav = {
 
 const HSEX_BASE = 'https://hsex.tv';
 
+export function hsexWatchPage(card) {
+  const expected = HSEX_BASE + '/video-' + card.id + '.htm';
+  if (!/^\d+$/.test(card.id) || (card.pageUrl && card.pageUrl !== expected)) {
+    throw new Error('Invalid watch page');
+  }
+  return expected;
+}
+
 export const hsex = {
   id: 'hsex',
   name: '好色TV',
@@ -625,18 +633,18 @@ export const hsex = {
     return pageResult(items, page, { _httpStatus: status, _raw: body });
   },
   async resolve(card) {
-    const pageUrl = card.pageUrl || `${HSEX_BASE}/video-${card.id}.htm`;
-    const { body } = await fetchText(pageUrl, { referer: HSEX_BASE });
+    const pageUrl = hsexWatchPage(card);
+    const { body, status, finalUrl } = await fetchText(pageUrl, { referer: HSEX_BASE, retry: false });
+    if (status === 403 || finalUrl !== pageUrl) return { externalPlayback: true };
+    if (status !== 200) throw Object.assign(new Error('HTTP ' + status), { status });
     const src = firstMatch(/<source[^>]+src=["']([^"']+)/i, body)
       || firstMatch(/https?:\/\/[^"'\\\s]+\.m3u8[^"'\\\s]*/i, body)
       || firstMatch(/https?:\/\/[^"'\\\s]+\.mp4[^"'\\\s]*/i, body);
     if (src) {
       const url = unescape(src);
-      return streamFromMap({ [/\.m3u8/i.test(url) ? 'hls' : 'mp4']: url });
+      return streamFromMap({ [/\.m3u8/i.test(url) ? 'hls' : 'mp4']: url }) || { externalPlayback: true };
     }
-    const loose = looseMp4Hls(body);
-    if (loose) return loose;
-    throw new Error('No playable stream for ' + card.id);
+    return looseMp4Hls(body) || { externalPlayback: true };
   },
 };
 

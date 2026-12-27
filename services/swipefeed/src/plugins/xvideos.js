@@ -38,7 +38,31 @@ function parseListing(html, preferVertical = false) {
   return out;
 }
 
-function parseWatch(html) {
+function publishedVideo(html) {
+  // Some public watch pages publish the MP4 only in their VideoObject.
+  // Never select clips embedded in unrelated scripts or a preview carousel.
+  if (!/\bis_premium\b["']?\s*[:=]\s*false\b/i.test(html)) return null;
+  for (const match of html.matchAll(/<script\b[^>]*\btype=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+    let video;
+    try {
+      video = JSON.parse(match[1]);
+    } catch {
+      continue;
+    }
+    if (video?.['@type'] !== 'VideoObject' || String(video.isAccessibleForFree) === 'false') continue;
+    const src = video.contentUrl;
+    if (typeof src !== 'string' || !URL.canParse(src)) continue;
+    const url = new URL(src);
+    if (url.protocol !== 'https:' || !url.hostname.endsWith('.xvideos-cdn.com') ||
+        url.username || url.password || url.port || url.hash || !/\.mp4$/i.test(url.pathname) ||
+        /preview|thumb|trailer|sample/i.test(url.pathname)) continue;
+    return streamFromMap({ mp4: url.href });
+  }
+  return null;
+}
+
+export function xvParseWatch(html) {
+  if (/\bis_(?:premium|private|restricted)\b["']?\s*[:=]\s*(?:true|1)\b/i.test(html)) return null;
   const q = {};
   const hls = firstMatch(/html5player\.setVideoHLS\(\s*['"]([^'"]+)['"]\s*\)/i, html);
   const high = firstMatch(/html5player\.setVideoUrlHigh\(\s*['"]([^'"]+)['"]\s*\)/i, html);
@@ -47,11 +71,18 @@ function parseWatch(html) {
   if (high) q.high = unescape(high);
   if (low) q.low = unescape(low);
   if (!Object.keys(q).length) {
-    const re = /(?:setVideoUrl\w+|contentUrl)\s*[\(=]\s*['"](https?:\/\/[^'"]+\.(?:mp4|m3u8)[^'"]*)['"]/gi;
+    const re = /setVideoUrl\w+\s*[\(=]\s*['"](https?:\/\/[^'"]+\.(?:mp4|m3u8)[^'"]*)['"]/gi;
     let m, i = 0;
     while ((m = re.exec(html)) !== null) q[`q${i++}`] = unescape(m[1]);
   }
-  return streamFromMap(q);
+  return streamFromMap(q) || publishedVideo(html);
+}
+
+function matchesWatch(pageUrl, id) {
+  if (!/^[a-z0-9]+$/i.test(id) || !URL.canParse(pageUrl)) return false;
+  const page = new URL(pageUrl);
+  return page.origin === BASE && !page.username && !page.password && !page.search && !page.hash &&
+    (page.pathname === '/video.' + id || page.pathname.startsWith('/video.' + id + '/'));
 }
 
 export const xvideos = {
@@ -94,9 +125,10 @@ export const xvideos = {
     return { items, nextCursor: items.length ? { page: page + 1 } : null, hasMore: items.length > 0 };
   },
   async resolve(card) {
-    const { body } = await fetchText(card.pageUrl, { referer: BASE });
-    const stream = parseWatch(body);
-    if (!stream) throw new Error('No playable stream for ' + card.id);
-    return stream;
+    if (!matchesWatch(card.pageUrl, card.id)) throw new Error('Invalid watch page');
+    const { body, status, finalUrl } = await fetchText(card.pageUrl, { referer: BASE, retry: false });
+    if (status === 403 || !matchesWatch(finalUrl, card.id)) return { externalPlayback: true };
+    if (status !== 200) throw Object.assign(new Error('HTTP ' + status), { status });
+    return xvParseWatch(body) || { externalPlayback: true };
   },
 };
