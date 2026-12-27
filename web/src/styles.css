@@ -4064,9 +4064,18 @@ a.javranking-badge:hover {
 }
 
 /* —— Magnet row multi-column flex layout inside work detail —— */
+.magnet-panel,
+.work-page-section .magnet-list {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.magnet-panel-head {
+  flex-wrap: wrap;
+}
 .magnet-panel .magnet-row {
   display: flex;
   flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 8px 10px;
 }
@@ -4076,6 +4085,44 @@ a.javranking-badge:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.magnet-panel .magnet-row > small {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  .magnet-panel-head h2 {
+    flex-basis: 100%;
+  }
+  .magnet-panel-head button {
+    flex: 1;
+  }
+  .magnet-panel .magnet-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px 6px;
+    padding: 12px;
+  }
+  .magnet-panel .magnet-row > span:first-child {
+    grid-column: 1 / -1;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+  }
+  .magnet-panel .magnet-row > small {
+    grid-column: 1 / 3;
+  }
+  .magnet-panel .magnet-row > .offline-chip {
+    justify-self: end;
+    max-width: 100%;
+  }
+  .magnet-panel .magnet-row > button {
+    min-width: 0;
+    padding-inline: 4px;
+    font-size: 13px;
+  }
+  .magnet-panel .magnet-row > button:first-of-type {
+    grid-column-start: 1;
+  }
 }
 
 /* —— CatalogFeedView layout polish —— */

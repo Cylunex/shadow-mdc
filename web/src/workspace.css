@@ -362,7 +362,7 @@ body:has(dialog.find-dialog[open]) {
 
 /* Global page directory and secondary navigation. */
 .top-nav button.directory-trigger,
-.directory-head button.ghost,
+.page-directory-head button.ghost,
 .rail-actions button.ghost {
   display: inline-grid;
   place-items: center;
@@ -396,7 +396,7 @@ body:has(dialog.find-dialog[open]) {
 .page-directory::backdrop {
   background: #05090fc4;
 }
-.directory-head,
+.page-directory-head,
 .directory-field,
 .directory-grid h3,
 .directory-grid button.ghost,
@@ -406,12 +406,12 @@ body:has(dialog.find-dialog[open]) {
   align-items: center;
   gap: 8px;
 }
-.directory-head,
+.page-directory-head,
 .directory-grid button.ghost,
 .related-error {
   justify-content: space-between;
 }
-.directory-head h2 {
+.page-directory-head h2 {
   margin: 0;
   font-size: 21px;
 }
@@ -428,6 +428,7 @@ body:has(dialog.find-dialog[open]) {
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .directory-field input[type="search"] {
+  min-width: 0;
   background: transparent;
   border: 0;
   outline: 0;
