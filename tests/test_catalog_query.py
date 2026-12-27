@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, event
 
 from shadow_mdc.api import app
-from shadow_mdc.db.models import Actor, Work, WorkActor
+from shadow_mdc.db.models import Actor, CatalogPersonCredit, Work, WorkActor
 from shadow_mdc.db.people_index_schema import init_people_index
 from shadow_mdc.services.actor_catalog import ActorProfile, ActorWorkReference
 from shadow_mdc.services.catalog_people import MergeRequest, PersonDocument, import_people, merge_people
@@ -313,3 +313,76 @@ def test_followed_cards_match_legacy_preferences_after_merges(
     assert not any("catalog_people.document" in sql for sql in statements)
     client.put("/api/catalog/people/one/preference", json={"favorite": False}).raise_for_status()
     assert client.get(endpoint, params={"followed": True}).json()["total"] == 1
+
+
+def test_catalog_page_uses_indexed_credits_and_preserves_legacy_order(
+    client: TestClient, statements: list[str]
+) -> None:
+    runtime = app.state.runtime
+    with runtime.database.session() as session:
+        session.add_all(
+            [
+                Work(id="a", title="One", actors=["Legacy", "Alias", "Removed"]),
+                Work(id="b", title="Two", actors=["ALIAS", "Other"]),
+            ]
+        )
+        session.flush()
+        import_people(
+            session,
+            [
+                PersonDocument(
+                    id="one", ref="person:one", name="First", aliases=["Alias"], work_ids=["a", "b"]
+                ),
+                PersonDocument(id="removed", ref="person:removed", name="Removed", excluded_work_ids=["a"]),
+            ],
+        )
+        session.add(CatalogPersonCredit(person_id="one", work_id="a", role="actor"))
+        session.add(CatalogPersonCredit(person_id="one", work_id="b", role="actor"))
+    client.get("/api/catalog/people-cards").raise_for_status()
+    endpoint = "/api/catalog/works/query"
+    statements.clear()
+    result = client.post(endpoint, json={"q": "One"}).json()
+    assert result["items"][0]["actors"] == ["Legacy", "First"]
+    assert not any(
+        "catalog_people.document" in sql or "SELECT search FROM mdc_people_cards" in sql for sql in statements
+    )
+    assert client.post(endpoint, json={"q": "Two"}).json()["items"][0]["actors"] == ["First", "Other"]
+    # A new, unrelated claimant invalidates case-insensitive fallback immediately.
+    with runtime.database.session() as session:
+        import_people(session, [PersonDocument(id="another", ref="person:another", name="Alias")])
+    assert client.post(endpoint, json={"q": "Two"}).json()["items"][0]["actors"] == [
+        "ALIAS",
+        "Other",
+        "First",
+    ]
+
+
+def test_catalog_sqlite_upgrade_restores_page_indexes(client: TestClient) -> None:
+    database = app.state.runtime.database
+    indexes = {
+        "ix_works_category_added",
+        "ix_pan_offline_export",
+        "ix_people_edited",
+        "ix_person_credit_work",
+    }
+    with database.engine.begin() as connection:
+        for name in indexes:
+            connection.exec_driver_sql(f"DROP INDEX {name}")
+    database.initialize()
+    database.initialize()
+    with database.engine.connect() as connection:
+        assert indexes <= set(
+            connection.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='index'").scalars()
+        )
+        category = connection.exec_driver_sql(
+            "EXPLAIN QUERY PLAN SELECT id, title FROM works WHERE category = 'Japan' "
+            "ORDER BY created_at DESC, id DESC LIMIT 61"
+        ).all()
+        assert any("ix_works_category_added" in row[3] for row in category)
+        assert not any("TEMP B-TREE" in row[3] for row in category)
+        exports = connection.exec_driver_sql(
+            "EXPLAIN QUERY PLAN SELECT work_id FROM pan_offline_tasks "
+            "WHERE work_id IN ('a', 'b') AND status IN ('done', 'completed') "
+            "AND strm_path IS NOT NULL AND strm_path != ''"
+        ).all()
+        assert any("ix_pan_offline_export" in row[3] for row in exports)

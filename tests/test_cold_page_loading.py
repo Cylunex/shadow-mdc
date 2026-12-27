@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -246,3 +248,35 @@ def test_search_works_without_a_cache_store(client: TestClient, monkeypatch: pyt
     response.raise_for_status()
     assert response.json()["total"] >= 1
     assert response.json()["items"][0]["primary_code"] == "ABC-030"
+
+
+def test_page_resolves_only_requested_directories_and_tracks_cover_changes(tmp_path: Path) -> None:
+    root = tmp_path / "artwork"
+    folder = root / "one"
+    folder.mkdir(parents=True)
+    (folder / "thumb.jpg").write_bytes(b"fixture")
+    (root / "unrelated").mkdir()
+    works = [Work(id=key, title="Fixture", artwork=[]) for key in ["one", "one", "two"]]
+    with patch("os.scandir", wraps=os.scandir) as scan:
+        images = resolve_work_display_images(works, data_dir=tmp_path)
+        assert images == {"one": "/api/works/one/artwork/thumb", "two": None}
+        assert [call.args[0] for call in scan.call_args_list] == [folder, root / "two"]
+    (folder / "thumb.jpg").unlink()
+    (folder / "poster.jpg").write_bytes(b"fixture")
+    (root / "two").mkdir()
+    (root / "two" / "fanart.jpg").write_bytes(b"fixture")
+    assert resolve_work_display_images(works, data_dir=tmp_path) == {
+        "one": "/api/works/one/artwork/poster",
+        "two": "/api/works/two/artwork/fanart",
+    }
+
+
+def test_empty_and_large_artwork_batches_bound_directory_reads(tmp_path: Path) -> None:
+    root = tmp_path / "artwork"
+    root.mkdir()
+    works = [Work(id=str(i), title="Fixture", artwork=[]) for i in range(101)]
+    with patch("os.scandir", wraps=os.scandir) as scan:
+        assert resolve_work_display_images([], data_dir=tmp_path) == {}
+        scan.assert_not_called()
+        assert not any(resolve_work_display_images(iter(works), data_dir=tmp_path).values())
+        scan.assert_called_once_with(root)

@@ -84,7 +84,8 @@ def _scan(directory: Path) -> tuple[set[str], set[str], set[str]] | None:
     return files, stems, dirs
 
 
-def listing(directory: Path) -> DirectoryListing:
+def existing_listing(directory: Path) -> DirectoryListing | None:
+    """Return None for missing or unreadable directories without caching a miss."""
     key = str(directory)
     now = time.monotonic()
     with _lock:
@@ -93,15 +94,7 @@ def listing(directory: Path) -> DirectoryListing:
             return cached
     scanned = _scan(directory)
     if scanned is None:
-        # Missing / unreadable directory: never cache that, a directory can be
-        # created at any moment (a fresh work's artwork dir).
-        return DirectoryListing(
-            files=frozenset(),
-            stems=frozenset(),
-            dirs=frozenset(),
-            generation=_next_generation(),
-            expires_at=0.0,
-        )
+        return None
     files, stems, dirs = scanned
     snapshot = DirectoryListing(
         files=frozenset(files),
@@ -115,6 +108,16 @@ def listing(directory: Path) -> DirectoryListing:
             _listings.clear()
         _listings[key] = snapshot
     return snapshot
+
+
+def listing(directory: Path) -> DirectoryListing:
+    return existing_listing(directory) or DirectoryListing(
+        files=frozenset(),
+        stems=frozenset(),
+        dirs=frozenset(),
+        generation=_next_generation(),
+        expires_at=0.0,
+    )
 
 
 def has_file(directory: Path, name: str) -> bool:

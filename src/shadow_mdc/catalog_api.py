@@ -6,6 +6,8 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
+import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -457,14 +459,11 @@ def catalog_credit_names(
     work_ids = [work.id for work in works]
     if not work_ids:
         return {}
+    # Separate EXISTS probes let SQLite use the small edited and merge indexes.
     overrides = session.scalar(
-        select(
-            exists().where(
-                or_(
-                    CatalogPersonRecord.edits != {},
-                    CatalogPersonRecord.merged_into.is_not(None),
-                )
-            )
+        text(
+            "SELECT EXISTS(SELECT 1 FROM catalog_people WHERE edits != '{}') "
+            "OR EXISTS(SELECT 1 FROM catalog_people WHERE merged_into IS NOT NULL)"
         )
     )
     explicit = session.scalar(select(exists().where(CatalogPersonCredit.work_id.in_(work_ids))))
@@ -472,19 +471,18 @@ def catalog_credit_names(
         return {}
     _sync_people(runtime_state, session)
     refresh_cards(session)
-    encoded_work_ids = json.dumps(work_ids)
-    touching_ids = set(
-        session.execute(
-            text("""
-        SELECT person_id FROM mdc_people_card_works WHERE work_id IN (SELECT value FROM json_each(:works))
-        UNION
-        SELECT person_id FROM mdc_people_excluded_names WHERE work_id IN (SELECT value FROM json_each(:works))
-        UNION
-        SELECT person_id FROM catalog_person_credits WHERE work_id IN (SELECT value FROM json_each(:works))
-    """),
-            {"works": encoded_work_ids},
-        ).scalars()
-    )
+    # The refreshed projection already resolves merges, removals and explicit
+    # credits. Only fetch links for this page, never profiles and their full filmographies.
+    links = session.execute(
+        text("""
+            WITH page AS (SELECT value AS id FROM json_each(:works))
+            SELECT person_id, work_id, 1 FROM mdc_people_card_works WHERE work_id IN (SELECT id FROM page)
+            UNION
+            SELECT person_id, work_id, 0 FROM mdc_people_excluded_names WHERE work_id IN (SELECT id FROM page)
+        """),
+        {"works": json.dumps(work_ids)},
+    ).all()
+    touching_ids = {row[0] for row in links}
     if not touching_ids:
         return {}
     has_page_override = explicit or bool(
@@ -501,24 +499,38 @@ def catalog_credit_names(
     )
     if not has_page_override:
         return {}
-    profiles = stored_people(session, root_ids=touching_ids)
-    claim_counts: Counter[str] = Counter()
-    for (search_blob,) in session.execute(text("SELECT search FROM mdc_people_cards")):
-        if search_blob:
-            for line in set(str(search_blob).split("\n")):
-                if line:
-                    claim_counts[line] += 1
-    work_id_set = set(work_ids)
-    by_work: dict[str, list[tuple[CatalogPerson, set[str], set[str], bool]]] = {}
-    for profile in profiles:
-        aliases = {profile.name, *profile.aliases}
-        folded = {fold_name(alias) for alias in aliases if claim_counts[fold_name(alias)] <= 1}
-        included_set = set(profile.work_ids) & work_id_set
-        excluded_set = set(profile.excluded_work_ids) & work_id_set
-        for wid in included_set:
-            by_work.setdefault(wid, []).append((profile, aliases, folded, True))
-        for wid in excluded_set - included_set:
-            by_work.setdefault(wid, []).append((profile, aliases, folded, False))
+    cards = {
+        person_id: (name, {name, *json.loads(aliases)})
+        for person_id, name, aliases in session.execute(
+            text(
+                "SELECT id,name,aliases FROM mdc_people_cards WHERE id IN (SELECT value FROM json_each(:ids))"
+            ),
+            {"ids": json.dumps(sorted(touching_ids))},
+        )
+    }
+    originals = {work.id: set(work.actors) for work in works}
+    by_work: dict[str, list[tuple[str, set[str], set[str], bool]]] = {}
+    candidates: set[str] = set()
+    for person_id, work_id, included in links:
+        if person_id not in cards:
+            continue
+        name, aliases = cards[person_id]
+        # Exact matches need no disambiguation. A folded name can only
+        # affect order or suppress a legacy credit when the spelling differs.
+        folded = {fold_name(value) for value in originals[work_id] - aliases}
+        if folded:
+            folded.intersection_update(fold_name(alias) for alias in aliases)
+            candidates.update(folded)
+        by_work.setdefault(work_id, []).append((name, aliases, folded, bool(included)))
+    ambiguous: set[str] = set()
+    if candidates:
+        claimed: set[str] = set()
+        for search in session.scalars(text("SELECT search FROM mdc_people_cards")):
+            if search:
+                hits = candidates.intersection(search.split("\n"))
+                hits.discard("")
+                ambiguous.update(claimed & hits)
+                claimed.update(hits)
     names: dict[str, list[str]] = {}
     for work in works:
         matched_profiles = by_work.get(work.id)
@@ -528,7 +540,8 @@ def catalog_credit_names(
         entries: list[tuple[int, str]] = []
         known_aliases: set[str] = set()
         known_folded: set[str] = set()
-        for profile, aliases, folded, is_included in matched_profiles:
+        for name, aliases, folded, is_included in matched_profiles:
+            folded.difference_update(ambiguous)
             known_aliases.update(aliases)
             known_folded.update(folded)
             if is_included:
@@ -540,7 +553,7 @@ def catalog_credit_names(
                     ),
                     default=1000000,
                 )
-                entries.append((position, profile.name))
+                entries.append((position, name))
         # Preserve legacy text credits that have not yet acquired an entity relationship.
         entries.extend(
             (position, name)
@@ -1086,6 +1099,7 @@ def build_catalog_router(
         )
 
     def query_works(filters: CatalogFilter, request: Request, session: Session) -> CatalogPage:
+        started = time.perf_counter()
         statement = filtered_statement(filters, request, session)
         order = work_order(filters, request)
         order_column, ascending = order.column, order.ascending
@@ -1126,6 +1140,7 @@ def build_catalog_router(
             )
         )
         rows = session.execute(page.limit(filters.limit + 1)).all()
+        selected = time.perf_counter()
         # A complete first page already gives the exact count, including empty searches.
         total = (
             len(rows) if not filters.cursor and len(rows) <= filters.limit else (session.scalar(count) or 0)
@@ -1136,7 +1151,19 @@ def build_catalog_router(
             value = key.isoformat() if isinstance(key, datetime) else str(key)
             encoded = json.dumps([scope, value, last.id]).encode()
             next_cursor = base64.urlsafe_b64encode(encoded).decode()
+        counted = time.perf_counter()
         cards = work_cards(request, session, [work for work, _ in rows[: filters.limit]], order.honors)
+        finished = time.perf_counter()
+        if finished - started >= 1:
+            logging.getLogger(__name__).warning(
+                "Slow catalog query sort=%s cursor=%s rows=%d select_ms=%.0f count_ms=%.0f cards_ms=%.0f",
+                filters.sort,
+                bool(filters.cursor),
+                len(cards),
+                (selected - started) * 1000,
+                (counted - selected) * 1000,
+                (finished - counted) * 1000,
+            )
         return CatalogPage(items=cards, next_cursor=next_cursor, total=total)
 
     def _export_conditions() -> tuple[ColumnElement[bool], ...]:
