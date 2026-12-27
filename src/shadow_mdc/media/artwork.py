@@ -685,13 +685,24 @@ def resolve_work_display_image(
 def resolve_work_display_images(
     works: Iterable[Work], *, data_dir: Path, kind: str = "poster"
 ) -> dict[str, str | None]:
-    """Resolve one request's covers from a fresh root listing, once per unique work.
-
-    This snapshot is deliberately request-scoped: new artwork is visible on the next
-    request without a directory-existence TTL or one stat per absent work directory.
-    """
-
+    """Bound paged reads to the requested works; retain one root scan for full exports."""
     root = data_dir / "artwork"
+    unique: dict[str, Work] = {}
+    for work in works:
+        unique.setdefault(work.id, work)
+    if not unique:
+        return {}
+    # A catalog page has at most 100 cards. Scanning the entire artwork tree's
+    # top level for each page is costly on network filesystems. Reuse the same
+    # per-work listing as the stem checks, without caching absent directories.
+    if len(unique) <= 100:
+        resolved: dict[str, str | None] = {}
+        for key, work in unique.items():
+            candidate = root / key
+            direct_child = candidate.name == key and key not in ("", "..")
+            available = direct_child and directory_index.existing_listing(candidate) is not None
+            resolved[key] = _work_display_image(work, kind, candidate if available else None)
+        return resolved
     names: set[str] | None
     try:
         with os.scandir(root) as entries:
@@ -700,10 +711,8 @@ def resolve_work_display_images(
         names = set()
     except OSError:
         names = None
-    resolved: dict[str, str | None] = {}
-    for work in works:
-        if work.id in resolved:
-            continue
+    resolved = {}
+    for work in unique.values():
         work_root = (
             _resolve_artwork_root(work, data_dir)
             if names is None

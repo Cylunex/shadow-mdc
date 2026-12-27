@@ -291,6 +291,10 @@ class Database:
                     "ALTER TABLE works ADD COLUMN category VARCHAR(30) NOT NULL DEFAULT 'Other'"
                 )
                 connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_works_category ON works (category)")
+            # Seek directly into a category in the same order as the catalog cursor.
+            connection.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_works_category_added ON works (category, created_at, id)"
+            )
             if "field_sources" not in work_columns:
                 connection.exec_driver_sql(
                     "ALTER TABLE works ADD COLUMN field_sources JSON NOT NULL DEFAULT '{}'"
@@ -345,6 +349,12 @@ class Database:
                 str(row[1]) for row in connection.exec_driver_sql("PRAGMA table_info(pan_offline_tasks)")
             }
             # Nullable ADD COLUMN is a metadata-only change in SQLite (no table rewrite).
+            if "strm_path" in offline_columns:
+                # Only export receipts need to cover the card and availability queries.
+                connection.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_pan_offline_export "
+                    "ON pan_offline_tasks(work_id, status, strm_path) WHERE strm_path IS NOT NULL"
+                )
             if offline_columns and "backend" not in offline_columns:
                 connection.exec_driver_sql("ALTER TABLE pan_offline_tasks ADD COLUMN backend VARCHAR(20)")
             if offline_columns and "remote_task_id" not in offline_columns:

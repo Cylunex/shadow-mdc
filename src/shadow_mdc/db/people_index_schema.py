@@ -5,6 +5,8 @@ from sqlalchemy import Connection
 
 def init_people_index(connection: Connection) -> None:
     for ddl in (
+        "CREATE INDEX IF NOT EXISTS ix_person_credit_work ON catalog_person_credits(work_id,person_id)",
+        "CREATE INDEX IF NOT EXISTS ix_people_edited ON catalog_people(id) WHERE edits != '{}'",
         "CREATE TABLE IF NOT EXISTS mdc_people_dirty"
         " (kind TEXT, id TEXT, PRIMARY KEY(kind,id)) WITHOUT ROWID",
         "CREATE TABLE IF NOT EXISTS mdc_people_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
