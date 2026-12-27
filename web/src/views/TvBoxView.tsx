@@ -49,7 +49,7 @@ function saveList<T>(name: string, value: T[]) {
   }
 }
 
-function Poster({ card }: { card: TvBoxCard }) {
+function Poster({ card, priority = false }: { card: TvBoxCard; priority?: boolean }) {
   const [failed, setFailed] = useState(false);
   return (
     <div className="tvbox-poster">
@@ -57,7 +57,9 @@ function Poster({ card }: { card: TvBoxCard }) {
         <img
           src={appUrl(`/api/tvbox${tvboxItemPath(card)}/image`)!}
           alt=""
-          loading="lazy"
+          loading={priority ? "eager" : "lazy"}
+          fetchPriority={priority ? "high" : undefined}
+          decoding="async"
           onError={() => setFailed(true)}
         />
       ) : (
@@ -79,10 +81,10 @@ function FilmGrid({
 }) {
   return (
     <ul className="tvbox-grid">
-      {[...new Map(cards.map((card) => [tvboxCardKey(card), card])).values()].map((card) => (
+      {[...new Map(cards.map((card) => [tvboxCardKey(card), card])).values()].map((card, index) => (
         <li key={tvboxCardKey(card)}>
           <button className="tvbox-film" onClick={() => onSelect(card)}>
-            <Poster card={card} />
+            <Poster key={tvboxCardKey(card)} card={card} priority={index < 3} />
             <strong>{card.title}</strong>
             <span className="muted">{[card.year, subtitle(card)].filter(Boolean).join(" · ")}</span>
           </button>

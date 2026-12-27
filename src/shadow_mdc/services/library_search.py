@@ -5,10 +5,11 @@ from __future__ import annotations
 import heapq
 import re
 import threading
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import lru_cache
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
 from ..db.catalog_index import library_version
@@ -16,7 +17,7 @@ from ..db.models import Work
 from ..normalize_code import normalize_code, to_comparison_key
 from ..normalize_code import normalize_query as normalize_query
 from ..tag_models import TagRegistry
-from ..tags import chips_from_genres, current_registry, normalize_tags, work_matches_tags
+from ..tags import chips_from_genres, current_registry, normalize_tags, resolve_tag, work_matches_tags
 
 _CODEISH = re.compile(r"^[A-Za-z]{1,10}[-_\s]?\d{2,7}[A-Za-z]?$", re.ASCII)
 
@@ -250,61 +251,86 @@ class _Snapshot:
     providers: dict[str, tuple[str, ...]] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _RelatedEntry:
+    id: str
+    title: str
+    actors: tuple[str, ...]
+    genres: frozenset[str]
+    release_order: int
+
+
+@dataclass(frozen=True, slots=True)
+class _RelatedSnapshot:
+    version: str
+    registry: TagRegistry
+    entries: dict[str, _RelatedEntry]
+
+
 class LibrarySearchIndex:
     """Share one lightweight search projection per runtime, never whole work cards."""
 
     def __init__(self, *, max_entries: int = 25_000) -> None:
         self._snapshot: _Snapshot | None = None
+        self._related: _RelatedSnapshot | None = None
         self._lock = threading.Lock()
         self._max_entries = max_entries
 
-    def _projection(self, session: Session, *, include_plots: bool = False) -> _Snapshot:
+    def _projection(self, session: Session) -> _Snapshot:
         registry = current_registry()
         version = library_version(session, "search")
         with self._lock:
             cache = self._snapshot
-            if cache is None or cache.version != version or cache.registry is not registry:
-                self._snapshot = None
-                cache = _Snapshot(version, registry, self._load(session))
-            # Related cards need only the shared lightweight projection. Upgrade
-            # it on the first search without rebuilding credits or genre chips.
-            if include_plots and cache.plots is None:
-                statement = select(Work.id, Work.plot, Work.original_plot, Work.field_sources)
-                plots: dict[str, tuple[str, ...]] = {}
-                providers: dict[str, tuple[str, ...]] = {}
-                for row in session.execute(statement.execution_options(yield_per=256)):
-                    if row.plot or row.original_plot:
-                        plots[row.id] = _normalized_terms((row.plot or "", row.original_plot or ""))
-                    if labels := source_names(row.field_sources):
-                        providers[row.id] = _normalized_terms(labels)
-                cache = replace(cache, plots=plots, providers=providers)
+            if cache is not None and cache.version == version and cache.registry is registry:
+                return cache
+            related = self._related
+            if related is not None and (related.version != version or related.registry is not registry):
+                related = None
+            self._snapshot = None
+            self._related = None
+            cache = self._load(session, version, registry, related)
             if len(cache.entries) <= self._max_entries:
                 self._snapshot = cache
             return cache
 
     @staticmethod
-    def _load(session: Session) -> dict[str, _Entry]:
+    def _load(
+        session: Session, version: str, registry: TagRegistry, related: _RelatedSnapshot | None
+    ) -> _Snapshot:
         @lru_cache(maxsize=2048)
         def genres(tags: tuple[str, ...]) -> tuple[str, ...]:
             return tuple(normalize_tags(tags))
 
-        statement = select(
+        statement: Select[Any] = select(
             Work.id,
-            Work.title,
             Work.original_title,
             Work.primary_code,
-            Work.actors,
             Work.studio,
             Work.series,
             Work.category,
             Work.tags,
             Work.label,
             Work.family,
-            Work.release_date,
             Work.directors,
-        ).order_by(Work.created_at.desc(), Work.id.desc())
+            Work.plot,
+            Work.original_plot,
+            Work.field_sources,
+        )
+        # A related-first visit already supplies order, normalized titles and
+        # credits. Read only missing fields in the same pass as search text.
+        if related is None:
+            statement = statement.add_columns(Work.title, Work.actors, Work.release_date).order_by(
+                Work.created_at.desc(), Work.id.desc()
+            )
         entries: dict[str, _Entry] = {}
-        for row in session.execute(statement.execution_options(yield_per=512)):
+        plots: dict[str, tuple[str, ...]] = {}
+        providers: dict[str, tuple[str, ...]] = {}
+        for row in session.execute(statement.execution_options(yield_per=256)):
+            prior = related.entries.get(row.id) if related else None
+            if row.plot or row.original_plot:
+                plots[row.id] = _normalized_terms((row.plot or "", row.original_plot or ""))
+            if names := source_names(row.field_sources):
+                providers[row.id] = _normalized_terms(names)
             tags = tuple(row.tags or ())
             # Search every credit and genre, even those beyond the preview card limits.
             labels = genres(tags)
@@ -319,10 +345,10 @@ class LibrarySearchIndex:
             )
             entries[row.id] = _Entry(
                 id=row.id,
-                title=normalize_query(row.title),
+                title=prior.title if prior else normalize_query(row.title),
                 original_title=normalize_query(row.original_title or ""),
                 code_forms=_code_forms(row.primary_code),
-                actors=_normalized_terms(row.actors),
+                actors=prior.actors if prior else _normalized_terms(row.actors),
                 directors=_normalized_terms(row.directors),
                 studio=normalize_query(row.studio or ""),
                 series=normalize_query(row.series or ""),
@@ -330,9 +356,13 @@ class LibrarySearchIndex:
                 tags=tags,
                 chips=_normalized_terms(tuple(chips) or tags),
                 genres=frozenset(labels),
-                release_order=-row.release_date.toordinal() if row.release_date else 0,
+                release_order=prior.release_order
+                if prior
+                else (-row.release_date.toordinal() if row.release_date else 0),
             )
-        return entries
+        if related is not None:
+            entries = {key: entries[key] for key in related.entries}
+        return _Snapshot(version, registry, entries, plots, providers)
 
     def search(
         self,
@@ -371,7 +401,7 @@ class LibrarySearchIndex:
         # requested page, preserving newest-first order within ties.
         groups: dict[float, list[RankedHit]] = {}
         total = 0
-        projection = self._projection(session, include_plots=True)
+        projection = self._projection(session)
         plots = projection.plots or {}
         providers = projection.providers or {}
         for entry in projection.entries.values():
@@ -400,13 +430,54 @@ class LibrarySearchIndex:
         ordered = [key for score in sorted(groups, reverse=True) for key in groups[score]]
         return ordered[offset : offset + limit], total
 
+    def _related_entries(self, session: Session) -> dict[str, _RelatedEntry] | dict[str, _Entry]:
+        registry = current_registry()
+        version = library_version(session, "search")
+        with self._lock:
+            full = self._snapshot
+            if full is not None and full.version == version and full.registry is registry:
+                return full.entries
+            cached = self._related
+            if cached is not None and cached.version == version and cached.registry is registry:
+                return cached.entries
+
+            # Most individual tags repeat across works, whereas entire tag
+            # lists rarely do. No search fields or chip formatting are needed.
+            tag = lru_cache(maxsize=16384)(resolve_tag)
+            normalized = lru_cache(maxsize=16384)(normalize_query)
+            statement = select(Work.id, Work.title, Work.actors, Work.tags, Work.release_date).order_by(
+                Work.created_at.desc(), Work.id.desc()
+            )
+            entries: dict[str, _RelatedEntry] = {}
+            for row in session.execute(statement.execution_options(yield_per=512)):
+                labels: dict[str, str] = {}
+                for raw in row.tags or ():
+                    if definition := tag(raw):
+                        labels[definition.id] = min(
+                            definition.name, labels.get(definition.id, definition.name)
+                        )
+                entries[row.id] = _RelatedEntry(
+                    row.id,
+                    normalized(row.title),
+                    tuple(
+                        name
+                        for item in row.actors or ()
+                        if isinstance(item, str) and (name := normalized(item))
+                    ),
+                    frozenset(labels.values()),
+                    -row.release_date.toordinal() if row.release_date else 0,
+                )
+            if len(entries) <= self._max_entries:
+                self._related = _RelatedSnapshot(version, registry, entries)
+            return entries
+
     def related(
         self,
         session: Session,
         work_id: str,
         limit: int,
     ) -> tuple[list[str], list[str]] | None:
-        entries = self._projection(session).entries
+        entries = self._related_entries(session)
         work = entries.get(work_id)
         if work is None:
             return None

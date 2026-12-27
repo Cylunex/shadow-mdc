@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { xhParseWatch, xhWatchPage, xhamster } from '../src/plugins/core_rest.js';
 import fs from 'node:fs';
 import { capturePage } from '../src/util/browser-fetch.js';
 import assert from 'node:assert/strict';
@@ -103,5 +104,32 @@ test('a sandboxed browser can start under a root service with private TMPDIR', {
     if (saved === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = saved;
     fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+
+test('watch adapter selects main public sources and preserves their formats', () => {
+  const page = sources => 'window.initials = ' + JSON.stringify({ xplayerSettings: { sources } }) + ';';
+  const media = xhParseWatch(page({
+    standard: { h264: [
+      { url: 'https://example.com/preview.mp4' },
+      { quality: '720p', url: '//example.com/main.mp4' },
+      { url: 'https://example.com/main.mp4' },
+    ] },
+    hls: { h264: { url: 'https://example.com/index.m3u8' } },
+  }));
+  assert.equal(media.url, 'https://example.com/main.mp4');
+  assert.deepEqual(media.qualities.map(q => q.type), ['mp4', 'hls']);
+  assert.equal(xhParseWatch(page({ hls: { h264: 'opaque' } }) + 'https://example.com/ad.mp4'), null);
+  assert.equal(xhParseWatch('<video src="https://example.com/preview.mp4">'), null);
+  assert.equal(xhParseWatch(page({ standard: { h264: [{ url: 'javascript:void(0)' }] } })), null);
+});
+
+test('watch page must match the original secure site and requested item', () => {
+  const pageUrl = xhamster.base + '/videos/one';
+  assert.equal(xhWatchPage({ id: 'one', pageUrl }), pageUrl);
+  for (const url of ['https://example.com/videos/one', pageUrl + '?next=1',
+    pageUrl.replace('://', '://user@'), pageUrl + '/two']) {
+    assert.throws(() => xhWatchPage({ id: 'one', pageUrl: url }));
   }
 });

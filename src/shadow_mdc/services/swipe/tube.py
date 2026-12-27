@@ -20,6 +20,14 @@ from .content import Card, Category, Detail, Episode, Page, Person
 from .host import PageParams
 
 
+class ExternalPlayback(TvBoxError):
+    """Only an original, publicly navigable watch page is available."""
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+        super().__init__("该来源只支持在原站观看。可打开原站或滑到下一条")
+
+
 class TubeResponse(BaseModel):
     sites: list[object] = Field(default_factory=list)
     categories: list[object] = Field(default_factory=list)
@@ -187,16 +195,37 @@ class Tube:
         account, owner, item = self.cards[request.ticket]
         if account != playback_account.get() or owner != site:
             raise LookupError
-        payload = await self._call(
-            client,
-            "resolve",
-            {
-                "id": item.id,
-                "site": owner,
-                "pageUrl": item.pageUrl,
-                "refresh": request.reason == "refresh",
-            },
-        )
+        try:
+            payload = await self._call(
+                client,
+                "resolve",
+                {
+                    "id": item.id,
+                    "site": owner,
+                    "pageUrl": item.pageUrl,
+                    "refresh": request.reason == "refresh",
+                },
+            )
+        except httpx.HTTPStatusError as exc:
+            # The adapter validates the origin and item ID before offering
+            # this fallback. Never trust a URL returned by an error response.
+            if (
+                exc.response.status_code == 422
+                and item.pageUrl
+                and exc.response.headers.get("X-Swipe-Playback") == "external"
+            ):
+                page = urlsplit(item.pageUrl)
+                if (
+                    page.scheme == "https"
+                    and page.hostname
+                    and not page.username
+                    and not page.password
+                    and not page.query
+                    and not page.fragment
+                    and "\\" not in item.pageUrl
+                ):
+                    raise ExternalPlayback(item.pageUrl) from exc
+            raise
         rows = payload.qualities or []
         seen: set[str] = set()
         qualities: list[Quality] = []

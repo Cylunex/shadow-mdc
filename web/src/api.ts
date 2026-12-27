@@ -1063,6 +1063,7 @@ export const api = {
               name: z.string(),
               cursor: z.string(),
               stage: z.enum(["page", "waiting"]).optional(),
+              message: z.string().nullish(),
             }),
           )
           .optional(),

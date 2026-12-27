@@ -23,6 +23,8 @@ from .services.swipe.feed import (
     Sources,
     SuggestRequest,
 )
+from .services.swipe.host import SourceRefused
+from .services.swipe.tube import ExternalPlayback
 from .services.tvbox_http import TvBoxError
 
 if TYPE_CHECKING:
@@ -35,6 +37,10 @@ async def _errors() -> AsyncIterator[None]:
         yield
     except LookupError as exc:
         raise HTTPException(404, "站点或卡片已失效。请重新加载") from exc
+    except SourceRefused as exc:
+        raise HTTPException(503, str(exc), headers={"Retry-After": "120"}) from exc
+    except ExternalPlayback as exc:
+        raise HTTPException(422, {"code": "external_playback", "message": str(exc), "page": exc.url}) from exc
     except TvBoxError as exc:
         raise HTTPException(502, str(exc)) from exc
     except (OSError, TimeoutError, ValueError, httpx.HTTPError, httpx.InvalidURL) as exc:

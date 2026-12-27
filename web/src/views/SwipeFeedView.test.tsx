@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "../api";
+import { ExternalPlaybackError, responseError } from "../lib/httpError";
 import type { PlayerSource } from "../components/InAppPlayer";
 import { memoryStorage } from "../test/storage";
 import { workSchema } from "../model";
@@ -511,4 +512,15 @@ describe("SwipeFeedView request lifecycle", () => {
     await click("本库");
     expect(container.textContent).not.toContain("解析中");
   });
+});
+
+it("offers an original watch page only for an explicit secure playback response", async () => {
+  const parse = (page: string, status = 422) =>
+    responseError(new Response(JSON.stringify({ detail: { code: "external_playback", page } }), { status }));
+  const safe = "https://example.com/videos/1";
+  expect(await parse(safe)).toBeInstanceOf(ExternalPlaybackError);
+  expect(await parse(safe, 502)).not.toBeInstanceOf(ExternalPlaybackError);
+  for (const url of ["javascript:bad", "https://user@example.com", safe + "?token=1", safe + "#fragment"]) {
+    expect(await parse(url)).not.toBeInstanceOf(ExternalPlaybackError);
+  }
 });

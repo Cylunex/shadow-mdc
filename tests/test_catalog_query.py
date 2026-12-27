@@ -21,6 +21,7 @@ from shadow_mdc.db.models import (
     Work,
     WorkActor,
     WorkCollection,
+    WorkTaxonomy,
 )
 from shadow_mdc.db.people_index_schema import init_people_index
 from shadow_mdc.services.actor_catalog import ActorProfile, ActorWorkReference
@@ -375,6 +376,7 @@ def test_catalog_sqlite_upgrade_restores_page_indexes(client: TestClient) -> Non
         "ix_works_category_added",
         "ix_works_search_text",
         "ix_works_release_id",
+        "ix_works_related",
         "ix_org_parent",
         "ix_work_series_lookup",
         "ix_pan_offline_status_work",
@@ -550,3 +552,24 @@ def test_added_order_filtered_cursor_uses_stable_ties(client: TestClient) -> Non
                     break
             assert cursor is None
             assert found == expected
+
+
+@pytest.mark.parametrize(("sort", "order"), [("newest", "cbad"), ("oldest", "abcd")])
+def test_release_order_pages_respect_explicit_year_ties_and_unknowns(
+    client: TestClient, sort: str, order: str
+) -> None:
+    with app.state.runtime.database.session() as session:
+        session.add_all(Work(id=k, title=k, release_date=date(2001, 1, 2)) for k in "ab")
+        session.add_all([Work(id="c", title="C", release_date=date(1999, 1, 1)), Work(id="d", title="D")])
+        session.flush()
+        session.add(WorkTaxonomy(work_id="c", release_year=2020))
+    cursor = None
+    for expected in order:
+        page = (
+            client.post("/api/catalog/works/query", json={"sort": sort, "limit": 1, "cursor": cursor})
+            .raise_for_status()
+            .json()
+        )
+        assert [item["id"] for item in page["items"]] == [expected]
+        cursor = page["next_cursor"]
+    assert cursor is None

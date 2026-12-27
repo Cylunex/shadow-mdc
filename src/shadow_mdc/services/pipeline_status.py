@@ -7,8 +7,10 @@ implemented against OpenList + shadow-mdc — no product switch.
 from __future__ import annotations
 
 import time
-from functools import lru_cache
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from sqlalchemy import func, select
@@ -92,9 +94,47 @@ def _scan_export_tree(root: Path | None) -> dict[str, Any]:
     }
 
 
-@lru_cache(maxsize=32)
-def _cached_export_tree(root: Path | None, _revision: int, _interval: int) -> dict[str, Any]:
-    return _scan_export_tree(root)
+@dataclass(slots=True)
+class _ExportScan:
+    root: Path
+    revision: int
+    started: float
+    future: Future[dict[str, Any]]
+
+
+_scan_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mdc-strm-sample")
+_scan_lock = Lock()
+_scan: _ExportScan | None = None
+
+
+def _cached_export_tree(root: Path | None, revision: int) -> dict[str, Any]:
+    # A single NAS directory listing can exceed the entire scan budget.
+    # Never queue more work behind a blocked mount, or label a previous
+    # root/revision's counts as current.
+    global _scan
+    if root is None:
+        return _scan_export_tree(None)
+    pending = {**_scan_export_tree(None), "pending": True, "truncated": True}
+    with _scan_lock:
+        scan = _scan
+        now = time.monotonic()
+        if scan and not scan.future.done() and (scan.root != root or scan.revision != revision):
+            return pending
+        if scan is None or (
+            scan.future.done()
+            and (
+                scan.root != root
+                or scan.revision != revision
+                or now - scan.started >= 30
+                or scan.future.exception() is not None
+            )
+        ):
+            scan = _ExportScan(root, revision, now, _scan_pool.submit(_scan_export_tree, root))
+            _scan = scan
+    try:
+        return scan.future.result(timeout=0.08)
+    except TimeoutError:
+        return pending
 
 
 def build_pipeline_status(
@@ -139,7 +179,6 @@ def build_pipeline_status(
     export = _cached_export_tree(
         Path(cfg.strm_output_root) if cfg.strm_enabled and cfg.strm_output_root else None,
         export_revision(),
-        int(time.monotonic() // 30),
     )
     config_errors = strm_config_problems(cfg, emby_notify=bool(media_settings.enabled))
     maintenance = poller.maintenance
@@ -204,6 +243,7 @@ def build_pipeline_status(
             "orphan_strm_files": export["orphan_strm_files"],
             "truncated": export["truncated"],
             "directory_limit": _EXPORT_SAMPLE_CAP,
+            "scan_pending": export.get("pending", False),
             "maintenance_running": maintenance.running,
             "last_reconcile_at": maintenance.last_reconcile_at,
             "last_reconcile": maintenance.last_reconcile,

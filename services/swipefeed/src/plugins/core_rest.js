@@ -7,25 +7,50 @@ import {
 
 /* ---------- xhamster (custom: initials JSON) ---------- */
 const XH_BASE = 'https://xhamster.com';
-function xhParseWatch(html) {
-  const initials = firstMatch(/window\.initials\s*=\s*(\{[\s\S]*?\});/i, html)
-    || firstMatch(/xplayerPreferences[^=]*=\s*(\{[\s\S]*?\});/i, html);
-  if (initials) {
-    try {
-      const root = JSON.parse(initials);
-      const sources = root.sources || root.videoModel?.sources || null;
-      if (sources && typeof sources === 'object') {
-        const q = {};
-        for (const [k, v] of Object.entries(sources)) {
-          const url = typeof v === 'string' ? v : v?.url;
-          if (url?.startsWith('http')) q[k] = unescape(url);
-        }
-        const s = streamFromMap(q);
-        if (s) return s;
-      }
-    } catch { /* fall through */ }
+export function xhParseWatch(html) {
+  const json = firstMatch(/window\.initials\s*=\s*(\{[\s\S]*?\})\s*;/i, html)
+    || firstMatch(/xplayerPreferences[^=]*=\s*(\{[\s\S]*?\})\s*;/i, html);
+  if (!json) return null;
+  let root;
+  try { root = JSON.parse(json); } catch { return null; }
+  const player = root?.xplayerSettings?.sources;
+  const streams = new Map();
+  function add(entry, name, format) {
+    const raw = typeof entry === 'string' ? entry : entry?.url;
+    if (typeof raw !== 'string' || !/^(?:https:)?\/\//i.test(raw)) return;
+    let url;
+    try { url = new URL(unescape(raw), XH_BASE); } catch { return; }
+    if (url.protocol !== 'https:' || url.username || url.password ||
+        /(?:preview|thumb|trailer|sample|\/ads?\/)/i.test(url.pathname)) return;
+    const type = format || (/\.m3u8$/i.test(url.pathname) ? 'hls'
+      : /\.mp4$/i.test(url.pathname) ? 'mp4' : null);
+    if (!type || streams.has(url.href)) return;
+    const label = String(entry?.quality || entry?.label || name).slice(0, 48);
+    streams.set(url.href, { label, url: url.href, type });
   }
-  return looseMp4Hls(html);
+  if (player) {
+    for (const row of (Array.isArray(player.standard?.h264) ? player.standard.h264 : [])) {
+      add(row, 'MP4', 'mp4');
+    }
+    add(player.hls?.h264, 'HLS', 'hls');
+  }
+  for (const [name, value] of Object.entries(root?.sources || root?.videoModel?.sources || {})) {
+    add(value, name);
+  }
+  // Never mistake preview links elsewhere in the page for a main feature.
+  const qualities = [...streams.values()];
+  if (!qualities.length) return null;
+  return { url: qualities[0].url, type: qualities[0].type, qualities };
+}
+
+export function xhWatchPage(card) {
+  if (!card.pageUrl) throw new Error('Missing watch page');
+  const page = new URL(card.pageUrl, XH_BASE);
+  if (page.origin !== XH_BASE || page.username || page.password || page.search || page.hash ||
+      !page.pathname.startsWith('/videos/') || page.pathname.slice(8) !== card.id) {
+    throw new Error('Invalid watch page');
+  }
+  return page.href;
 }
 
 const XH_HREF = /href=["']((?:https?:\/\/(?:[\w.-]+\.)?xhamster\.com)?\/videos\/([^"'?#]+))["']/gi;
@@ -45,14 +70,6 @@ export const xhamster = {
       site: 'xhamster', base: XH_BASE,
       hrefRe: /href=["']((?:https?:\/\/(?:[\w.-]+\.)?xhamster\.com)?\/videos\/([^"'?#]+))["']/gi,
     });
-    // also shorts
-    if (!items.length) {
-      const alt = collectHrefCards(body, {
-        site: 'xhamster', base: XH_BASE,
-        hrefRe: /href=["']((?:https?:\/\/(?:[\w.-]+\.)?xhamster\.com)?\/videos\/([^"'?#]+))["']/gi,
-      });
-      return { items: alt, nextCursor: alt.length ? { page: page + 1 } : null, hasMore: !!alt.length, _httpStatus: status, _raw: body };
-    }
     return { items, nextCursor: items.length ? { page: page + 1 } : null, hasMore: items.length > 0, _httpStatus: status, _raw: body };
   },
   async search(q, cursor) {
@@ -82,10 +99,13 @@ export const xhamster = {
     return { items, nextCursor: items.length ? { page: page + 1 } : null, hasMore: items.length > 0 };
   },
   async resolve(card) {
-    const { body } = await fetchText(card.pageUrl, { referer: XH_BASE });
-    const s = xhParseWatch(body);
-    if (!s) throw new Error('No stream for ' + card.id);
-    return s;
+    const page = xhWatchPage(card);
+    const { body, status } = await fetchText(page, { referer: XH_BASE });
+    if (status !== 200) throw Object.assign(new Error('Watch page unavailable'), { status });
+    const stream = xhParseWatch(body);
+    if (stream) return stream;
+    if (body.includes('xplayerSettings')) return { externalPlayback: true };
+    throw new Error('Unrecognized watch page');
   },
 };
 

@@ -18,6 +18,7 @@ import {
   offlineDirectoryLabel,
   offlineTaskLabel,
 } from "../components/OfflineDownloadDialog";
+import { ExternalPlaybackError } from "../lib/httpError";
 import { mediaUrl } from "../lib/mediaUrl";
 import type { Work } from "../model";
 
@@ -129,6 +130,7 @@ const TubeCard = memo(function TubeCard({
   playback,
   resolving,
   failed,
+  originalPage,
   onSelect,
   onEnded,
   onRefresh,
@@ -143,6 +145,7 @@ const TubeCard = memo(function TubeCard({
   playback?: Playback;
   resolving: boolean;
   failed: boolean;
+  originalPage?: string;
   onSelect?: (episode?: Episode) => void;
   onEnded?: () => void;
   onStarted?: () => void;
@@ -222,6 +225,11 @@ const TubeCard = memo(function TubeCard({
                 {item.site === "queue" ? "全部来源" : "站点详情"}
               </button>
             )}
+            {failed && originalPage && (
+              <a className="flow-link" href={originalPage} target="_blank" rel="noopener noreferrer">
+                在原站观看 ↗
+              </a>
+            )}
             {failed && (
               <button type="button" className="secondary" onClick={() => onSelect?.()}>
                 重新解析
@@ -275,6 +283,7 @@ export function SwipeFeedView({
   const [tubePlayback, setTubePlayback] = useState<(Playback & { key: string }) | null>(null);
   const [tubeResolving, setTubeResolving] = useState(false);
   const [failedKey, setFailedKey] = useState("");
+  const [external, setExternal] = useState<{ key: string; page: string }>();
   const [selection, setSelection] = useState<{ episode?: Episode; refresh?: boolean }>();
   const [options, setOptions] = useState(() => initialSources ?? initialSwipeFilter());
   const [picker, setPicker] = useState(false);
@@ -701,6 +710,7 @@ export function SwipeFeedView({
     setStarted(undefined);
     const cached = resolveCache.current.get(activeTubeKey);
     setFailedKey("");
+    setExternal(undefined);
     if (!selection && cached && cached.expiresAt > Date.now()) {
       ready?.controller.abort();
       setTubePlayback({ key: activeTubeKey, ...cached });
@@ -723,7 +733,7 @@ export function SwipeFeedView({
     const pending = prepared
       ? prepared.result
           .catch((error) => {
-            if (controller.signal.aborted) throw error;
+            if (controller.signal.aborted || error instanceof ExternalPlaybackError) throw error;
             return load();
           })
           .then((result) => (result.expiresAt > Date.now() ? result : load()))
@@ -741,6 +751,7 @@ export function SwipeFeedView({
       })
       .catch((error) => {
         if (controller.signal.aborted) return;
+        if (error instanceof ExternalPlaybackError) setExternal({ key: activeTubeKey, page: error.page });
         setFailedKey(activeTubeKey);
         report(error instanceof Error ? error.message : String(error));
       })
@@ -776,8 +787,9 @@ export function SwipeFeedView({
       const controller = new AbortController();
       const result = resolveItem(followingItem, controller.signal, undefined, "preload");
       preparing.current = { key, controller, result };
-      void result.catch(() => {
-        if (preparing.current?.controller === controller) preparing.current = null;
+      void result.catch((error: unknown) => {
+        if (!(error instanceof ExternalPlaybackError) && preparing.current?.controller === controller)
+          preparing.current = null;
       });
     }, 800);
     return () => window.clearTimeout(timer);
@@ -966,6 +978,7 @@ export function SwipeFeedView({
               onClick={() => void loadTube({ retry: row })}
             >
               {failures.includes(row.name) ? "重试" : "继续"} · {row.name}
+              {row.message && <span> · {row.message}</span>}
             </button>
           ))}
           {stopNotice && (
@@ -1055,6 +1068,7 @@ export function SwipeFeedView({
                   index={index}
                   playback={active ? current : undefined}
                   failed={active && failedKey === key && !tubeResolving}
+                  originalPage={active && external?.key === key ? external.page : undefined}
                   onSelect={
                     active
                       ? (episode) => {

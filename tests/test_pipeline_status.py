@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from shadow_mdc.services import pipeline_status
 from shadow_mdc.services.media_server import MediaServerSettings
 from shadow_mdc.services.pan import PanSettings, RemoteVideo
 from shadow_mdc.services.pipeline_status import _scan_export_tree, build_pipeline_status
@@ -103,3 +108,33 @@ def test_slow_scan_stops_at_directory_boundary(tmp_path: Path) -> None:
 def test_unreadable_root_cannot_report_complete_empty_library(tmp_path: Path) -> None:
     assert _scan_export_tree(tmp_path / "unmounted")["truncated"]
     assert not _scan_export_tree(None)["truncated"]
+
+
+def test_directory_scan_returns_pending_and_coalesces_slow_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = Event()
+    finished = Event()
+    calls = []
+
+    def slow(root: Path | None) -> dict[str, Any]:
+        if root is None:
+            return _scan_export_tree(None)
+        calls.append(root)
+        assert release.wait(5)
+        finished.set()
+        return {"root": root}
+
+    monkeypatch.setattr(pipeline_status, "_scan", None)
+    monkeypatch.setattr(pipeline_status, "_scan_export_tree", slow)
+    read = pipeline_status._cached_export_tree
+    try:
+        assert read(tmp_path, 1)["pending"]
+        assert read(tmp_path, 1)["pending"]
+        assert read(tmp_path / "changed", 2)["pending"]
+    finally:
+        release.set()
+    assert finished.wait(5)
+    assert read(tmp_path, 1) == {"root": tmp_path}
+    assert calls == [tmp_path]
+    assert read(tmp_path / "changed", 2) == {"root": tmp_path / "changed"}

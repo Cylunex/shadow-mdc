@@ -304,6 +304,11 @@ class Database:
             connection.exec_driver_sql(
                 "CREATE INDEX IF NOT EXISTS ix_works_release_id ON works (release_date, id)"
             )
+            # Keep the related-works projection in its stable tie-break order.
+            connection.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_works_related "
+                "ON works (created_at, id, release_date, title, actors, tags)"
+            )
             # Trigram FTS cannot serve one- or two-character searches. Scan
             # only public text, keeping plots, artwork and other large JSON off the path.
             connection.exec_driver_sql(

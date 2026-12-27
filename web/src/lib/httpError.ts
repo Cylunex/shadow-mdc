@@ -16,12 +16,29 @@ export function httpDetail(payload: unknown, fallback: string): string {
   return messages.join("，") || fallback;
 }
 
+export class ExternalPlaybackError extends Error {
+  constructor(readonly page: string) {
+    super("该来源只支持在原站观看，可打开原站或滑到下一条");
+  }
+}
+
 export async function responseError(response: Response): Promise<Error> {
   const text = (await response.text()).trim();
   const fallback = `HTTP ${response.status}`;
   if (text.startsWith("{") || text.startsWith("[")) {
     try {
-      return new Error(httpDetail(JSON.parse(text), fallback));
+      const payload = JSON.parse(text);
+      if (
+        response.status === 422 &&
+        payload?.detail?.code === "external_playback" &&
+        typeof payload.detail.page === "string"
+      ) {
+        const page = new URL(payload.detail.page);
+        if (page.protocol === "https:" && !page.username && !page.password && !page.search && !page.hash) {
+          return new ExternalPlaybackError(page.href);
+        }
+      }
+      return new Error(httpDetail(payload, fallback));
     } catch {
       return new Error(fallback);
     }

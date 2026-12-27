@@ -1,3 +1,4 @@
+import asyncio
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -7,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from shadow_mdc.api import app
+from shadow_mdc.db.repository import Database
 from shadow_mdc.services import tvbox, tvbox_http
 from shadow_mdc.services.media_server import MediaServerSettings
 from shadow_mdc.services.tvbox_http import Download, TvBoxError
@@ -227,3 +229,35 @@ def test_normalize_xml_strips_control_chars_and_rejects_null_or_doctype() -> Non
     ]
     with pytest.raises(TvBoxError):
         normalize_xml(b"<rss><list><video><name>bad\x00</name></video></list></rss>")
+
+
+def test_poster_download_coalesces_and_checks_current_revision(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = tvbox.TvBoxService(Database("sqlite://"))
+    site = tvbox.SiteInput(name="Sample", endpoint="https://example.com", allow_http=False)
+    catalog = tvbox.SiteCatalog(
+        site, [tvbox.Category.model_validate({"type_id": "1", "type_name": "A"})], revision="a"
+    )
+    monkeypatch.setattr(service, "_catalog", lambda key: catalog)
+    calls = []
+
+    async def fetch(url: str, **options: object) -> Download:
+        calls.append(url)
+        await asyncio.sleep(0.01)
+        if len(calls) == 2:
+            catalog.revision = "b"
+        return Download(url, "image/jpeg", b"poster")
+
+    monkeypatch.setattr(tvbox, "download", fetch)
+
+    async def run() -> None:
+        for key in ("1", "2"):
+            service._posters[("s", key)] = (time.monotonic() + 300, "https://example.com/cover", "1")
+        result = await asyncio.gather(*(service.image("s", "1") for _ in range(5)))
+        assert result == [(b"poster", "image/jpeg")] * 5
+        assert await service.image("s", "1") == result[0]
+        assert len(calls) == 1
+        with pytest.raises(LookupError):
+            await service.image("s", "2")
+        assert ("s", "2") not in service._poster_images
+
+    asyncio.run(run())
