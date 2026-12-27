@@ -8,6 +8,36 @@ import { mainVideo, navigationCategories, okxxx, porntop, variantPlayer } from '
 import { listingSearchPath, playerManifest } from '../src/plugins/extras_batch2.js';
 import { extractCategoryLinks } from '../src/plugins/category-discovery.js';
 import { rewritePlaylist } from '../src/routes/media.js';
+import { hsexWatchPage } from '../src/plugins/aggregators.js';
+import { xvideos, xvParseWatch } from '../src/plugins/xvideos.js';
+
+test('watch metadata only accepts the published public video on the source CDN', () => {
+  const url = 'https://fixture.xvideos-cdn.com/test/movie.mp4?key=fixture';
+  const markup = (contentUrl, overrides = {}) => '<script type="application/ld+json">' +
+    JSON.stringify({ '@type': 'VideoObject', contentUrl, ...overrides }) + '</script>';
+  const prefix = '{"is_premium":false}';
+  assert.equal(xvParseWatch(prefix + markup(url)).url, url);
+  assert.equal(xvParseWatch(prefix + '<script type="application/ld+json">[</script>' + markup(url)).url, url);
+  assert.equal(xvParseWatch(markup(url)), null);
+  assert.equal(xvParseWatch(prefix + markup(url, { '@type': 'ImageObject' })), null);
+  assert.equal(xvParseWatch(prefix + markup(url, { isAccessibleForFree: false })), null);
+  assert.equal(xvParseWatch(prefix + '{"is_private":true}' + markup(url)), null);
+  for (const value of ['invalid', url.replace('https:', 'http:'), url.replace('movie', 'preview'),
+    url.replace('fixture.', 'user@fixture.'), url.replace('.com/', '.com.example.org/'), url.replace('mp4', 'js')]) {
+    assert.equal(xvParseWatch(prefix + markup(value)), null);
+  }
+  const primary = 'https://example.com/main.m3u8';
+  assert.equal(xvParseWatch(prefix + markup(url) + 'html5player.setVideoHLS("' + primary + '")').url, primary);
+});
+
+test('a watch fallback is bound to its original source and item', async () => {
+  const pageUrl = hsexWatchPage({ id: '123' });
+  assert.equal(hsexWatchPage({ id: '123', pageUrl }), pageUrl);
+  assert.throws(() => hsexWatchPage({ id: '124', pageUrl }));
+  assert.throws(() => hsexWatchPage({ id: '123', pageUrl: pageUrl + '?next=1' }));
+  assert.throws(() => hsexWatchPage({ id: '../bad' }));
+  await assert.rejects(xvideos.resolve({ id: 'abc', pageUrl: 'https://example.com/video.abc/test' }));
+});
 
 test('listing paths keep the original link and deduplicate repeated cards', () => {
   for (const [source, path, id] of [
