@@ -9,6 +9,7 @@ import re
 import secrets
 import unicodedata
 from collections import Counter, OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
@@ -31,7 +32,7 @@ from ..tvbox_stream import playback_account
 from .catalog import PlayRequest, Quality, Resolved
 from .content import Card, Detail, Episode, EpisodePage, Playlist
 from .feed import EpisodeRequest, FeedPage, FeedRequest, ItemRequest, ResolveRequest, Retry, Stop
-from .tube import TubeItem
+from .tube import ExternalPlayback, TubeItem
 
 if TYPE_CHECKING:
     from ...api import Runtime
@@ -127,12 +128,12 @@ class Group:
             include={"people", "tags", "author", "year", "score", "description", "badge", "type"}
         )
 
-    def choices(self) -> list[Episode]:
+    def choices(self, streams: list[tuple[Episode, Card, Episode | None]] | None = None) -> list[Episode]:
         rows = [
             Episode(id=loc.key, line="本库" if loc.kind == "local" else "网盘", title=loc.name[:200])
             for loc in self.locations
         ]
-        rows.extend(entry[0] for entry in self.streams())
+        rows.extend(entry[0] for entry in (self.streams() if streams is None else streams))
         return rows
 
 
@@ -155,6 +156,36 @@ class Ticket:
     owner: str = ""
 
 
+def local_locations(files: Iterable[tuple[str, Path]]) -> list[Location]:
+    result: list[Location] = []
+    seen: set[tuple[int, int]] = set()
+    for asset_id, path in files:
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        inode = (stat.st_dev, stat.st_ino)
+        if stat.st_ino and inode in seen:
+            continue
+        seen.add(inode)
+        result.append(
+            Location(
+                "local",
+                asset_id,
+                path.name,
+                path,
+                revision=(
+                    stat.st_dev,
+                    stat.st_ino,
+                    stat.st_size,
+                    stat.st_mtime_ns,
+                    stat.st_ctime_ns,
+                ),
+            )
+        )
+    return result
+
+
 def locations(rt: Runtime, work_id: str) -> list[Location]:
     with rt.database.session() as db:
         files = Repository(db).playback_files(work_id)
@@ -169,34 +200,11 @@ def locations(rt: Runtime, work_id: str) -> list[Location]:
                 .order_by(PanOfflineTask.id)
             )
         )
-    result: list[Location] = []
-    seen: set[tuple[int, int]] = set()
-    for row in files:
-        path = local_media_path(row.root, row.path, MIMES)
-        if path:
-            try:
-                stat = path.stat()
-            except OSError:
-                continue
-            inode = (stat.st_dev, stat.st_ino)
-            if stat.st_ino and inode in seen:
-                continue
-            seen.add(inode)
-            result.append(
-                Location(
-                    "local",
-                    row.asset_id,
-                    path.name,
-                    path,
-                    revision=(
-                        stat.st_dev,
-                        stat.st_ino,
-                        stat.st_size,
-                        stat.st_mtime_ns,
-                        stat.st_ctime_ns,
-                    ),
-                )
-            )
+    result = local_locations(
+        (row.asset_id, path)
+        for row in files
+        if (path := local_media_path(row.root, row.path, MIMES)) is not None
+    )
     if not exports:
         return result
     try:
@@ -479,11 +487,15 @@ class PlaybackQueue:
         self.tickets.move_to_end(key)
         return ticket.group
 
-    def issue(self, prefix: str, group: Group) -> Card:
+    def issue_ticket(self, prefix: str, group: Group) -> str:
         token = secrets.token_urlsafe(24)
         self.tickets[token] = Ticket(prefix, monotonic() + 86400, group, playback_account.get())
         while len(self.tickets) > 2048:
             self.tickets.popitem(last=False)
+        return token
+
+    def issue(self, prefix: str, group: Group) -> Card:
+        token = self.issue_ticket(prefix, group)
         labels = list(dict.fromkeys(e.line or "" for e in group.choices()))
         return Card(
             **group.metadata(),
@@ -774,6 +786,7 @@ class PlaybackQueue:
             return QueuePlayback(
                 episodes=episodes, chosen=ep, qualities=choices, expiresAt=None, subtitles=tracks
             )
+        fallback: tuple[Card, QueuePlayback] | None = None
         attempted: set[tuple[str, str]] = set()
         for row, card, choice in group.streams():
             key = card.site, card.id
@@ -805,19 +818,27 @@ class PlaybackQueue:
                     ),
                     prefix,
                 )
+            except ExternalPlayback as exc:
+                # The adapter already verified this page against the original card.
+                main = Episode(id="main", title="正片")
+                resolved = Resolved(
+                    chosen=main, episodes=[main], qualities=[], expiresAt=None, official_page=exc.url
+                )
             except (OSError, ValueError, LookupError, httpx.HTTPError, TimeoutError):
                 if selected or len(attempted) >= min(3, len(group.online)):
+                    if fallback is not None:
+                        break
                     raise
                 continue
             if card not in group.online:
                 raise LookupError
             if not group.episodes.get(key) or card.site.startswith("tvbox:"):
                 group.episodes[key] = resolved.episodes
-            episodes = group.choices()
+            streams = group.streams()
             picked = next(
                 (
                     option
-                    for option, source, episode in group.streams()
+                    for option, source, episode in streams
                     if source is card
                     and episode
                     and episode.id == resolved.chosen.id
@@ -833,9 +854,10 @@ class PlaybackQueue:
                 and params.policy not in ("auto", "prefer")
             ):
                 raise LookupError("分集已变化。请重新选择")
-            return QueuePlayback(
-                episodes=episodes,
+            playback = QueuePlayback(
+                episodes=group.choices(streams),
                 chosen=picked,
+                official_page=resolved.official_page,
                 qualities=resolved.qualities,
                 expiresAt=resolved.expiresAt,
                 subtitles=resolved.subtitles,
@@ -844,4 +866,16 @@ class PlaybackQueue:
                 fallback_reason=resolved.fallback_reason,
                 attempt_id=resolved.attempt_id,
             )
+            if playback.qualities or selected:
+                return playback
+            # Automatic playback prefers a stream. Never open an external page automatically.
+            if playback.official_page and fallback is None:
+                fallback = (card, playback)
+            if len(attempted) >= 3:
+                break
+        if fallback is not None and fallback[0] in group.online:
+            playback = fallback[1]
+            playback.episodes = group.choices()
+            if playback.chosen in playback.episodes:
+                return playback
         raise LookupError

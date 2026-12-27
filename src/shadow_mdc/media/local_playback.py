@@ -6,7 +6,7 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..domain import LocalMediaFile
 from .parts import SubtitleDirectory, pair_subtitles, subtitle_language, subtitle_tags
@@ -15,6 +15,8 @@ from .parts import SubtitleDirectory, pair_subtitles, subtitle_language, subtitl
 class WorkSubtitle(BaseModel):
     url: str
     track_id: str | None = None
+    version_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    asset_revision: str | None = Field(default=None, exclude_if=lambda value: value is None)
     label: str
     language: str | None = None
     default: bool = False

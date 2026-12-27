@@ -428,3 +428,68 @@ def test_public_search_matches_the_catalog_on_all_clients(
         assert attach.status_code == 200, attach.text
         expect(client, "新艺名", ["second"])
         expect(client, "旧署名", ["second"])
+
+
+def test_local_cue_plan_pins_each_revision_without_vod_or_path_leak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SHADOW_MDC_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SHADOW_MDC_DATABASE_URL", f"sqlite:///{tmp_path / 'cue.db'}")
+    online = AsyncMock(return_value=PlayResolveResult(work_id="film", sources=[]))
+    monkeypatch.setattr("shadow_mdc.media_api.resolve_play", online)
+    headers = {"Authorization": "Bearer REPLACE_MOBILE_TOKEN"}
+    url = "/api/media/v1/works/film/plan?online=true&local_subtitles=true"
+    with TestClient(app) as client:
+        rt = app.state.runtime
+        rt.media_server_store.save(MediaServerSettings(media_client_token="REPLACE_MOBILE_TOKEN"))
+        with rt.database.session() as db:
+            db.add_all(
+                [Work(id="film", title="Film"), Library(id="library", name="Tests", root_path=str(tmp_path))]
+            )
+            db.flush()
+            for part in ("one", "two"):
+                file = tmp_path / f"{part}.mp4"
+                file.write_bytes(b"test-movie")
+                (tmp_path / f"{part}.srt").write_text(f"1\n00:00:01,000 --> 00:00:02,000\n{part}\n")
+                db.add(
+                    MediaAsset(
+                        id=part, work_id="film", library_id="library", path=str(file), size=10, hints={}
+                    )
+                )
+        assert client.post(url).status_code == 401
+        plan = client.post(url, headers=headers).raise_for_status().json()
+        assert len(plan["sources"]) == len(plan["subtitles"]) == 2
+        assert str(tmp_path) not in str(plan)
+        first, second = plan["sources"]
+        assert first["version_id"] != second["version_id"]
+        for track, source in zip(plan["subtitles"], plan["sources"], strict=True):
+            assert track["version_id"] == source["version_id"]
+            assert track["asset_revision"] == source["asset_revision"]
+            assert client.get(source["url"]).status_code == 401
+            assert client.get(source["url"], headers={**headers, "Range": "bytes=0-3"}).content == b"test"
+        exact = url + "&version_id=" + first["version_id"]
+        pinned = client.post(exact, headers=headers).raise_for_status().json()
+        assert len(pinned["sources"]) == len(pinned["subtitles"]) == 1
+        assert pinned["sources"][0]["version_id"] == first["version_id"]
+        (tmp_path / "one.mp4").write_bytes(b"replacement")
+        assert client.get(first["url"], headers=headers).status_code == 404
+        assert client.post(exact, headers=headers).json()["sources"] == []
+        assert client.get(second["url"], headers=headers).status_code == 200
+        (tmp_path / "two.srt").unlink()
+        resumed = client.post(url + "&version_id=" + second["version_id"], headers=headers).json()
+        assert resumed["subtitles"] == []
+        assert resumed["sources"][0]["version_id"] == second["version_id"]
+        # The queue serves only the first path to an inode. A subtitle on a later
+        # alias must not be bound to an unplayable URL or a different filename.
+        alias = tmp_path / "alias.mp4"
+        alias.hardlink_to(tmp_path / "one.mp4")
+        with rt.database.session() as db:
+            db.add(
+                MediaAsset(
+                    id="alias", work_id="film", library_id="library", path=str(alias), size=11, hints={}
+                )
+            )
+        preview = client.post(url, headers=headers).raise_for_status().json()
+        assert len(preview["subtitles"]) == 1 and preview["sources"] == []
+        assert not preview["subtitles"][0].get("version_id")
+        online.assert_not_awaited()
