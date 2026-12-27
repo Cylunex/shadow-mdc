@@ -621,6 +621,7 @@ def catalog_text_match(
     actor_name: str = "",
     actors: list[str] | None = None,
     actors_all: bool = False,
+    scope: Literal["catalog", "playlist_page"] = "catalog",
 ) -> ColumnElement[bool]:
     """Match public catalog names and credits for Web, mobile and aggregate search."""
     _sync_people(runtime_state, session)
@@ -633,6 +634,8 @@ def catalog_text_match(
 
     # Start with matching names, then follow only their memberships. Expanding
     # every credit and its ancestors on each keystroke was the dominant cost.
+    # A saved rule and the search within its page share one SQL statement.
+    # Cloning an anonymous CTE for UNION or MATERIALIZED can reuse its alias.
     matched_orgs = (
         select(Collection.id)
         .where(
@@ -642,7 +645,7 @@ def catalog_text_match(
                 _json_name_contains(Collection.aliases, query),
             ),
         )
-        .cte(recursive=True)
+        .cte(f"{scope}_matched_orgs", recursive=True)
     )
     matched_orgs = matched_orgs.union(
         select(CatalogOrganization.id)
@@ -666,7 +669,7 @@ def catalog_text_match(
                 _json_name_contains(CatalogSeries.aliases, query),
             )
         )
-        .cte()
+        .cte(f"{scope}_matched_series")
         .prefix_with("MATERIALIZED")
     )
     series_ids = select(matched_series.c.id)
@@ -1339,7 +1342,9 @@ def build_catalog_router(
                     filters = CatalogFilter.model_validate(rule.filters)
                     statement = ordered_playlist_works(filters, request, session)
                 if q.strip():
-                    statement = statement.where(catalog_text_match(runtime(request), session, q.strip()))
+                    statement = statement.where(
+                        catalog_text_match(runtime(request), session, q.strip(), scope="playlist_page")
+                    )
                 matching = statement.with_only_columns(Work.id).order_by(None).subquery()
                 total = session.scalar(select(func.count()).select_from(matching)) or 0
                 rows = list(session.scalars(card_query(statement).offset(offset).limit(limit)))
