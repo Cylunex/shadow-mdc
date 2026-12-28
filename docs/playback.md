@@ -38,6 +38,8 @@ Schema 示例（示例域名为 `example.invalid`，**勿提交真实站点**）
 - 移动端的 `GET /api/media/v1/works` 和 `GET /api/media/v1/works/{id}` 都返回 `year`、`rating_value` 和 `rating_max`。年份优先采用人工分类中的发行年，缺失时取发行日期。评分和满分沿用来源量表，未知时为空。
 - `POST /api/media/v1/works/{id}/plan?online=true` 返回可用在线线路。探测通过或跳过时均保留候选的 `version_id`、`source_id` 和 `mime_type`，探测失败仍剔除。跳过探测时 `probe_ok` 为空。
 - 已知在线版本时，`POST /api/media/v1/works/{id}/plan?online=true&version_id=…` 会跳过 Emby 和其它版本的播放探测，先匹配标识再应用可用线路数量限制。原有来源站点数量和总超时仍生效。找不到对应版本时返回空候选，由客户端提供重新选线入口。
+- 查找本地字幕时，传入 `local_subtitles=true`。服务按文件配对字幕，跳过外部探测。能通过片库分段读取的 MP4、M4V、WebM 在播放源和对应字幕上共享 `version_id`、`asset_revision`。其他格式只供预览台词。跳转前按原 `version_id` 重新取计划并核对字幕内容与时间，文件更换后旧地址失效。客户端只向当前片库的受保护相对路径发送访问凭证。
+- 混刷自动选线优先尝试可播放流。仅有原站入口时会返回 `official_page` 和空的 `qualities`，保留选中的来源与分集。客户端仅在用户点击后打开已校验的页面。
 - 客户端按连接、作品、版本关联历史。播放地址失效时重新获取计划并匹配原版本。如果该版本已经下线，请用户选择其他线路，避免把旧时间套在不同剪辑上。
 
 ## 安全与合规

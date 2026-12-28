@@ -35,6 +35,7 @@ from .services.playback import (
 )
 from .services.scanner import MEDIA_EXTENSIONS
 from .services.swipe.feed import ClientSession
+from .services.swipe.queue import MIMES, Group, Location, local_locations
 from .services.tvbox_stream import playback_account
 from .swipe_api import build_swipe_router
 from .tvbox_api import build_tvbox_router
@@ -100,6 +101,47 @@ class OnlinePlan(BaseModel):
     emby: EmbyTarget | None = None
     sources: list[PlaySource] = Field(default_factory=list)
     subtitles: list[WorkSubtitle] = Field(default_factory=list)
+
+
+def _cue_files(app: Runtime, work_id: str, version_id: str | None) -> tuple[Group, list[WorkSubtitle]]:
+    with app.database.session() as session:
+        work = session.get(Work, work_id, options=[load_only(Work.primary_code, Work.title)])
+        if work is None:
+            raise HTTPException(404, "work not found")
+        title, code = work.title, work.primary_code
+        files = Repository(session).playback_files(work_id)
+    # Pair against every cut before filtering formats, so an ambiguous subtitle stays ambiguous.
+    cuts = local_playback(files, code, MEDIA_EXTENSIONS)
+    available = {
+        loc.key: loc
+        for loc in local_locations(
+            (cut.asset_id, cut.path) for cut in cuts if cut.path.suffix.lower() in MIMES
+        )
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", loc.key)
+    }
+    group = Group(work_id, title, [])
+    tracks: list[WorkSubtitle] = []
+    for cut in cuts:
+        # A previously played cut can resume even after its subtitle is removed.
+        if not cut.subtitles and version_id is None:
+            continue
+        loc = available.get(cut.asset_id)
+        revision = _cue_revision(loc) if loc else None
+        version = f"local-{revision}" if revision else None
+        if version_id is not None and version_id != version:
+            continue
+        if loc:
+            group.locations.append(loc)
+        for track in cut.subtitles:
+            public = track.public(f"/api/media/v1/works/{work_id}/subtitles/{track.key}")
+            public.version_id = version
+            public.asset_revision = revision
+            tracks.append(public)
+    return group, tracks
+
+
+def _cue_revision(loc: Location) -> str:
+    return hashlib.sha256(f"{loc.identity}:{loc.revision}".encode()).hexdigest()[:32]
 
 
 class BindingChoice(BaseModel):
@@ -461,8 +503,31 @@ def build_media_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
         work_id: str,
         request: Request,
         online: bool = False,
+        local_subtitles: bool = False,
         version_id: Annotated[str | None, Query(pattern=r"^[A-Za-z0-9_-]{1,128}$")] = None,
     ) -> OnlinePlan:
+        if local_subtitles or (version_id and version_id.startswith("local-")):
+            app = runtime(request)
+            group, tracks = await run_in_threadpool(_cue_files, app, work_id, version_id)
+            plan = OnlinePlan(subtitles=tracks)
+            if group.locations:
+                prefix = "/api/media/v1/swipe"
+                token = app.queue.issue_ticket(prefix, group)
+                for loc in group.locations:
+                    revision = _cue_revision(loc)
+                    plan.sources.append(
+                        PlaySource(
+                            kind="direct_video",
+                            label=loc.name,
+                            mime_type=loc.mime,
+                            playable_in_app=True,
+                            source_id=loc.key,
+                            version_id=f"local-{revision}",
+                            asset_revision=revision,
+                            url=f"{prefix}/queue/file/{token}/{loc.key}",
+                        )
+                    )
+            return plan
         if not online and version_id is None:
             with runtime(request).database.session() as session:
                 has_binding = session.get(MediaEmbyBinding, work_id) is not None

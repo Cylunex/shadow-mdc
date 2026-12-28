@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from ..db.models import CatalogVersionChange, CatalogWorkVersion, Work
@@ -48,6 +48,18 @@ class VersionView(BaseModel):
     token: str | None = None
 
 
+def _related_rows(session: Session, roots: set[str]) -> dict[str, CatalogWorkVersion]:
+    """Walk both indexed directions. UNION deduplicates nodes even in damaged cycles."""
+    edge = CatalogWorkVersion
+    seeds = func.json_each(json.dumps(sorted(roots))).table_valued("value")
+    ids = select(seeds.c.value.label("id")).cte(recursive=True)
+    ids = ids.union(
+        select(edge.work_id).join(ids, edge.parent_id == ids.c.id),
+        select(edge.parent_id).join(ids, edge.work_id == ids.c.id).where(edge.parent_id.is_not(None)),
+    )
+    return {row.work_id: row for row in session.scalars(select(edge).join(ids, edge.work_id == ids.c.id))}
+
+
 def _component(anchor: str, links: dict[str, str]) -> set[str]:
     neighbours: dict[str, set[str]] = defaultdict(set)
     for child, parent in links.items():
@@ -80,6 +92,11 @@ def _repairs(links: dict[str, str], known: set[str]) -> list[VersionEdge]:
                 break
             key = links[key]
         done.update(path)
+    # Retain the edge nearest the root when repairing an existing chain.
+    remaining = links.keys() - broken.keys()
+    for child in remaining:
+        if links[child] in remaining:
+            broken[child] = "版本关系串联"
     return [
         VersionEdge(child_id=key, before=links[key], after=None, reason=reason)
         for key, reason in sorted(broken.items())
@@ -96,7 +113,7 @@ def _works(session: Session, ids: set[str]) -> dict[str, VersionWork]:
     return works
 
 
-def _undoable(session: Session, anchor: str, revisions: dict[str, str]) -> CatalogVersionChange | None:
+def _undoable(session: Session, anchor: str) -> CatalogVersionChange | None:
     entries = session.scalars(
         select(CatalogVersionChange)
         .where(
@@ -106,7 +123,18 @@ def _undoable(session: Session, anchor: str, revisions: dict[str, str]) -> Catal
         )
         .order_by(CatalogVersionChange.created_at.desc())
         .limit(10)
-    )
+    ).all()
+    # Unlink can leave a child outside the anchor's component.
+    children = {str(edge["child_id"]) for entry in entries for edge in entry.changes}
+    revisions = {
+        key: version
+        for batch in batched(sorted(children), 500)
+        for key, version in session.execute(
+            select(CatalogWorkVersion.work_id, CatalogWorkVersion.change_id).where(
+                CatalogWorkVersion.work_id.in_(batch)
+            )
+        )
+    }
     return next(
         (
             entry
@@ -123,21 +151,22 @@ def versions(session: Session, anchor: str, request: VersionRequest | None = Non
         # This endpoint owns a fresh SQLite session. Serialize read/validate/write
         # so concurrent A→B and B→A confirmations cannot introduce a cycle.
         session.execute(text("BEGIN IMMEDIATE"))
-    rows = {row.work_id: row for row in session.scalars(select(CatalogWorkVersion))}
-    links = {key: row.parent_id for key, row in rows.items() if row.parent_id is not None}
-    revisions = {key: row.change_id for key, row in rows.items()}
-    group = _component(anchor, links)
-    visible = {key: links[key] for key in sorted(group) if key in links}
-    latest = _undoable(session, anchor, revisions)
-    ids = group.copy()
+    latest = _undoable(session, anchor)
+    roots = {anchor}
     if request and request.action == "link" and request.parent_id:
-        ids.update(_component(request.parent_id, links))
+        roots.add(request.parent_id)
     if request and request.action == "undo" and latest:
         for item in latest.changes:
             edge = VersionEdge.model_validate(item)
-            ids.update(_component(edge.child_id, links))
+            roots.add(edge.child_id)
             if edge.before:
-                ids.update(_component(edge.before, links))
+                roots.add(edge.before)
+    rows = _related_rows(session, roots)
+    links = {key: row.parent_id for key, row in rows.items() if row.parent_id is not None}
+    revisions = {key: row.change_id for key, row in rows.items()}
+    ids = roots.union(rows, links.values())
+    group = ids if len(roots) == 1 else _component(anchor, links)
+    visible = {key: links[key] for key in sorted(group) if key in links}
     works = _works(session, ids)
     if anchor not in works:
         raise HTTPException(404, "作品不存在")
@@ -179,15 +208,15 @@ def versions(session: Session, anchor: str, request: VersionRequest | None = Non
                     reason=f"撤销{edge.reason}",
                 )
             )
-        if latest.action != "repair":
-            restored = {key: value for key, value in links.items() if key in ids}
-            for edge in view.changes:
-                if edge.after:
-                    restored[edge.child_id] = edge.after
-                else:
-                    restored.pop(edge.child_id, None)
-            if _repairs(restored, set(works)):
-                raise HTTPException(409, "撤销会形成无效引用。请先检查相关作品")
+        # Undoing a repair is only safe if its old endpoints are now valid.
+        restored = links.copy()
+        for edge in view.changes:
+            if edge.after:
+                restored[edge.child_id] = edge.after
+            else:
+                restored.pop(edge.child_id, None)
+        if _repairs(restored, set(works)):
+            raise HTTPException(409, "撤销会形成无效引用。请先检查相关作品")
     if not view.changes:
         raise HTTPException(409, "没有需要变更的关系")
     signature = json.dumps(

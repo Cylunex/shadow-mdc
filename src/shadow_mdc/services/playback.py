@@ -89,6 +89,7 @@ class PlaySource(BaseModel):
     mime_type: str | None = None
     version_id: str | None = None
     source_id: str | None = None
+    asset_revision: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PlayProbeFailure(BaseModel):
