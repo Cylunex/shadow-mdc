@@ -17,6 +17,7 @@ from PIL import Image
 from pydantic import HttpUrl
 
 from shadow_mdc.api import app
+from shadow_mdc.db.models import Work
 from shadow_mdc.db.repository import Repository
 from shadow_mdc.domain import Artwork, ProviderRecord
 from shadow_mdc.enums import ContentFamily, MediaCategory
@@ -627,10 +628,112 @@ def test_fill_uses_ranked_provenance_per_missing_field(client: TestClient) -> No
     assert result["changed"] == ["actors", "plot"]
     detail = call(client, "works.detail", {"work_id": work_id})
     assert detail["actors"] == list(dump.actors) and detail["plot"] == javdb.plot
+    assert detail["release_date"] is None
     sources = detail["field_sources"]
     assert isinstance(sources, dict)
     assert sources["actors"] == "r18dump"
     assert sources["plot"] == "javdb"
+
+    assert call(client, "works.query", {"missing_metadata": "year"})["total"] == 1
+    result = call(client, "works.fill", {"work_id": work_id, "fields": ["release_date"]})
+    assert result["changed"] == ["release_date"]
+    assert call(client, "works.query", {"missing_metadata": "year"})["total"] == 0
+    detail = call(client, "works.detail", {"work_id": work_id})
+    assert detail["release_date"] == "2019-03-13" and detail["plot"] == javdb.plot
+    sources = detail["field_sources"]
+    locks = detail["field_locks"]
+    assert isinstance(sources, dict) and sources["release_date"] == "r18dump"
+    assert isinstance(locks, list) and "release_date" not in locks
+    assert (
+        call(client, "works.fill", {"work_id": work_id, "fields": ["release_date"]})["outcome"] == "skipped"
+    )
+
+
+def test_fill_release_date_honors_locks_and_requires_source_evidence(client: TestClient) -> None:
+    work_id = str(call(client, "intake.item", {"code": "SSIS-123"})["work_id"])
+    args: dict[str, object] = {"work_id": work_id, "fields": ["release_date"]}
+    result = client.post("/api/skill/v1/call", json={"name": "works.fill", "arguments": args}).json()
+    assert not result["ok"] and result["result"]["changed"] == []
+    assert call(client, "works.detail", {"work_id": work_id})["release_date"] is None
+    with app.state.runtime.database.session() as session:
+        repo = Repository(session)
+        work = repo.get_work(work_id)
+        assert work is not None
+        repo.set_field_locks(work, ["release_date"])
+    app.state.runtime.providers.search.reset_mock()
+    assert call(client, "works.fill", args)["outcome"] == "skipped"
+    app.state.runtime.providers.search.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("code", "variant"), [("010115-001", "010115-01"), ("ABC-1", "ABC-001")])
+@pytest.mark.parametrize("case", ["exact", "other_title", "padded", "duplicate", "only_number"])
+def test_legacy_code_fill_requires_unique_code_and_independent_evidence(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, code: str, variant: str, case: str
+) -> None:
+    title = code.replace("-", "_") if case == "only_number" else "Fixture original"
+    with app.state.runtime.database.session() as session:
+        session.add(
+            Work(
+                id="ranked",
+                primary_code=code,
+                family=ContentFamily.JAV.value,
+                category=MediaCategory.JAPAN.value,
+                title="Local translation",
+                original_title=title,
+            )
+        )
+        if case == "duplicate":
+            session.add(Work(id="other", primary_code=code.replace("-", "_"), title="Another edition"))
+        else:
+            session.add(Work(id="other", primary_code=variant, title="Distinct work"))
+    incoming = record().model_copy(
+        update={
+            "code": variant if case == "padded" else code,
+            "title": "Other title" if case == "other_title" else title,
+            "runtime_seconds": 4200,
+        }
+    )
+    monkeypatch.setattr(
+        app.state.runtime.providers,
+        "search",
+        AsyncMock(return_value=SearchBatch(records=(incoming,), failures=())),
+    )
+    result = client.post(
+        "/api/skill/v1/call",
+        json={"name": "works.fill", "arguments": {"work_id": "ranked", "fields": ["runtime_seconds"]}},
+    ).json()
+    assert result["ok"] is (case == "exact")
+    if case == "duplicate":
+        assert result["status"] == 409
+        app.state.runtime.providers.search.assert_not_awaited()
+    detail = call(client, "works.detail", {"work_id": "ranked"})
+    assert detail["runtime_seconds"] == (4200 if case == "exact" else None)
+    assert detail["title"] == "Local translation"
+    assert call(client, "works.detail", {"work_id": "other"})["runtime_seconds"] is None
+
+
+@pytest.mark.parametrize("duplicate_during_search", [True, False])
+def test_legacy_code_fill_rechecks_code_and_accepts_known_provider(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, duplicate_during_search: bool
+) -> None:
+    local = record().model_copy(update={"code": "010115-001"})
+    with app.state.runtime.database.session() as session:
+        work_id = Repository(session).upsert_provider_record(local, overwrite=False).id
+
+    async def search(*args: object, **kwargs: object) -> SearchBatch:
+        if duplicate_during_search:
+            with app.state.runtime.database.session() as session:
+                session.add(Work(title="Different edition", primary_code="010115_001"))
+        incoming = local.model_copy(update={"title": "New name", "plot": "Description"})
+        return SearchBatch(records=(incoming,), failures=())
+
+    monkeypatch.setattr(app.state.runtime.providers, "search", search)
+    args = {"work_id": work_id, "fields": ["plot"]}
+    result = client.post("/api/skill/v1/call", json={"name": "works.fill", "arguments": args}).json()
+    assert result["status"] == (409 if duplicate_during_search else 200)
+    detail = call(client, "works.detail", {"work_id": work_id})
+    assert detail["plot"] == (None if duplicate_during_search else "Description")
+    assert detail["title"] == local.title
 
 
 def test_intake_with_download_keeps_selected_metadata_provider(client: TestClient) -> None:

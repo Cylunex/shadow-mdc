@@ -47,11 +47,19 @@
 {"work_id":"REPLACE_WORK_ID","fields":["actors","artwork","translation"]}
 ```
 
-调用 `works.fill`。可选 `title/plot/actors/artwork/translation/runtime_seconds`：
+调用 `works.fill`，默认字段如上。先用 `describe works.fill` 核对当前连接可用的字段。
+可选字段为 `title/plot/actors/artwork/translation/runtime_seconds/release_date`。
+
+按缺项清单处理时，保留原作品 ID，回读 `works.detail` 核对编号和当前缺项。仅传仍需补齐的字段。
+简介、时长、年份、封面分别对应 `plot`、`runtime_seconds`、`release_date`、`artwork`。
+分类另用 `classifications.fill`，只提交有依据的维度。缺少补空权限时保留清单并报告缺失的能力。
+`works.lookup` 会重新刮削，可能覆盖已有资料。`intake.item` 对已建档的编号可能跳过刮削，两者都不适合代替补空。
 
 - 元数据只查询和写入被请求且为空的字段，不改其它元数据，也不覆盖人工锁。
 - 只接受达到既有匹配门槛的来源记录；没有编号时不自动套用远程演员，改用有依据的 `works.update`。
-- 编号解析会丢失分段号等身份信息时，返回 `incomplete catalog code match`，不查询母版。查询期间作品编号实际变化才返回 409。
+- `release_date` 只接受匹配来源的发行日期，不从编号或榜单年份推算。缺少可信日期时保留空值。
+- 日期型纯数字番号和一位流水号仅限已建档的日本 JAV。保留前导零，要求库内唯一、来源编号一致，且来源 ID 已关联同一作品或原片名相符。仅有编号无法证明身份。
+- 编号解析会丢失分段号等身份信息时，返回 `incomplete catalog code match`，不查询母版。遇到重号或查询期间身份变化导致的 409，重新核对原 ID 和编号。
 - translation 跳过已有翻译、人工填写和被锁的片名或剧情，沿用当前翻译配置和缓存。
   Google 翻译并发上限为 2，短暂错误最多重试一次。限流时遵守 Retry-After，较长等待返回 HTTP 状态或 cooldown。
   遇到部分失败先检查 changed 并回读作品，只对仍缺的译文单独调用 `fields=["translation"]`。

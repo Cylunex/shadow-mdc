@@ -39,6 +39,8 @@ scripts/mdc call works.query input.json
 核对一批库内番号时，用 `works.resolve_codes` 传入 `{"codes":["ABC-012","XYZ123"]}`。
 每批最多 500 个，结果与输入逐项对应。只将 `matched` 的 `work.id` 用作片单成员。
 `missing` 表示库内缺失，`ambiguous` 表示有多部作品，`invalid` 表示格式不支持。
+日期型纯数字番号按完整编号查询。`010115-01` 和 `010115-001` 是不同编号，禁止自行补零。
+旧服务不识别编号但清单已有作品 ID 时，用 `works.detail` 核对原记录，避免重复建档。
 仅要求核对时到此结束。需要追加到手选片单时，保留原成员和顺序，追加尚未出现的 ID，用该片单的最新 revision 保存。
 
 `playlists.list` 可传 `{"compact":true}` 查看动态片单的 `work_count` 和规则，此时动态片单的 `work_ids` 留空。
@@ -66,6 +68,9 @@ SSH 端使用已有 HTTP 私有配置。CLI 不跟随 HTTP 重定向，不输出
 
 查询资料缺项时，先用 `works.metadata_gaps` 读取当前范围的去重计数，再用 `works.query` 的
 `missing_metadata` 传 `plot`、`cover`、`tags`、`year`、`duration` 或 `any` 分页取作品。
+若当前连接只提供 `works.query`，传 `{"missing_metadata":"any","limit":1}` 读取 `total`。
+按需替换为单项筛选并保留相同范围。各项可能重叠，去重总数以 `any` 为准。
+批量修复前先取完所有分页并固定作品 ID，避免边补边翻页漏项。详见[只补空](maintenance.md#只补空)。
 封面按登记记录统计。动态片单可保存同一筛选；修复后重新查询即可核对。
 
 作品时长筛选可用 `works.query` / `works.facets` 的 `duration_min`、`duration_max`（秒，左闭右开）或 `unknown_duration`。

@@ -66,6 +66,28 @@ def test_pasted_codes_resolve_in_order_without_changing_playlists(
         assert not client.get("/api/catalog/playlists").json()
 
 
+def test_numeric_catalog_codes_require_complete_unambiguous_matches(tmp_path: Path) -> None:
+    database = Database(f"sqlite:///{tmp_path / 'numeric.db'}")
+    database.initialize()
+    with database.session() as session:
+        session.add_all(
+            Work(id=str(i), primary_code=code, title="Example")
+            for i, code in enumerate(["010115-001", "010115_01", "010115-002", "010115_002", "ABC-003"])
+        )
+    with database.session() as session:
+        codes = ["010115_001", "010115-01", "010115-002", "010115-03", "010115-001 cut", "abc003"]
+        rows = resolve_catalog_codes(session, codes)
+        assert [r.status for r in rows] == [
+            "matched",
+            "matched",
+            "ambiguous",
+            "missing",
+            "invalid",
+            "matched",
+        ]
+        assert [r.work.id for r in rows if r.work] == ["0", "1", "4"]
+
+
 def test_code_index_handles_external_changes_and_batches(tmp_path: Path) -> None:
     path = tmp_path / "codes.db"
     database = Database(f"sqlite:///{path}")

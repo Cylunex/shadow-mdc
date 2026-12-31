@@ -38,7 +38,7 @@
 ## 数据约束
 
 - `works.tags` 保留无关标签；`works.update.tags` 才是整组替换。标签接受注册表别名并归一，查询使用固定 ID。
-- `works.fill` 只补指定空字段、尚未翻译字段与缺失图片缓存，保留原值和人工锁；仅接受达到既有匹配门槛的来源记录。
+- `works.fill` 只补指定空字段、尚未翻译字段与缺失图片缓存，保留原值和人工锁。补发行日期须显式传 `release_date`。日期型番号和一位流水号还需核对来源身份或原片名，详见[只补空](../skills/mdc-operator/references/maintenance.md#只补空)。
 - `classifications.fill` 仅填空或 unknown；已有明确维度保持原值。语言与制作地区分别取证，不从内容分区猜测；题材用 works.tags 维护。
 - 自动入库与恢复共用 LTX 优先磁力排序，保留番号匹配和片段惩罚；用户指定磁力仍优先。
 - `intake.recover` 只让既有远端任务/结果重新进入轮询核对，不新提下载；返回 rechecking 不代表恢复完成。

@@ -27,7 +27,7 @@ import httpx
 from ..config import Settings
 from ..domain import Artwork, ProviderRecord, ReviewHighlight
 from ..enums import ContentFamily
-from ..identity import extract_code
+from ..identity import extract_code, legacy_catalog_code
 from ..media.magnets import MagnetLink, magnet_quality_flags
 from .base import retry_after_seconds
 
@@ -275,6 +275,7 @@ def parse_movie_detail(
     data: Mapping[str, Any],
     *,
     site_base_url: str = "https://javdb.com",
+    allow_legacy_codes: bool = False,
 ) -> ProviderRecord:
     """Map ``/api/v4/movies/{id}`` ``data`` into a provider record (``provider=javdb``)."""
 
@@ -285,6 +286,8 @@ def parse_movie_detail(
         raise JavDBApiError("movie detail missing id")
     number = _as_str(movie.get("number"))
     parsed_code, family = extract_code(number) if number else (None, ContentFamily.UNKNOWN)
+    if allow_legacy_codes and parsed_code is None:
+        parsed_code = legacy_catalog_code(number) or None
     title = _as_str(movie.get("origin_title")) or _as_str(movie.get("title")) or number
     if not title:
         raise JavDBApiError("movie detail missing title")
@@ -599,12 +602,14 @@ class JavDBAppApi:
         )
         return parse_reviews(data, provider="javdb", limit=limit)
 
-    async def movie_detail(self, movie_id: str) -> ProviderRecord:
+    async def movie_detail(self, movie_id: str, *, allow_legacy_codes: bool = False) -> ProviderRecord:
         """Detail via ``/api/v4/movies/{id}``; best-effort attach short reviews."""
 
         mid = movie_id.strip()
         data = await self.get_json(f"/api/v4/movies/{mid}")
-        record = parse_movie_detail(data, site_base_url=self._site_base_url)
+        record = parse_movie_detail(
+            data, site_base_url=self._site_base_url, allow_legacy_codes=allow_legacy_codes
+        )
         try:
             highlights = await self.reviews(mid)
         except Exception:  # reviews must not fail detail scrape

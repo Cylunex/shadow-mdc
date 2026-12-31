@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .classification import classify_media
 from .domain import IdentityHints
 from .enums import ContentFamily, MediaCategory, QueryMode
-from .normalize_code import catalog_code_key
+from .normalize_code import catalog_code_key, catalog_date_code
 from .remaster import parse_remaster_identity
 
 _NOISE = re.compile(
@@ -381,6 +381,15 @@ def possible_edition_code(path: Path, base_code: str | None) -> str | None:
                 if len(tail) == 1 and tail.upper() in "ABCD":
                     return base_code + tail.upper()
     return None
+
+
+def legacy_catalog_code(raw: str | None) -> str:
+    """Exact-only legacy identifiers for an existing work, never filename inference."""
+    code = (raw or "").strip()
+    short = re.fullmatch(r"([A-Za-z]{2,10})[-_]([0-9])", code)
+    if short and short[1].upper() not in _DISALLOWED_PREFIXES:
+        return f"{short[1].upper()}-{short[2]}"
+    return catalog_date_code(code)
 
 
 def parse_catalog_code(

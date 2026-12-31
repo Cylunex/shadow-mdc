@@ -31,7 +31,7 @@ from .db.models import (
     WorkCollection,
 )
 from .enums import MediaAvailability, MediaCategory, OrganizationKind, OrganizationRole
-from .normalize_code import catalog_code_key
+from .normalize_code import catalog_code_key, catalog_date_code
 
 if TYPE_CHECKING:
     from .api import Runtime
@@ -225,10 +225,19 @@ class CodeMatch(BaseModel):
 
 
 def resolve_catalog_codes(session: Session, codes: list[str]) -> list[CodeMatch]:
-    """Resolve a pasted list in one indexed lookup, preserving order and uncertainty."""
-    keys = [catalog_code_key(code) for code in codes]
-    unique = set(keys) - {""}
+    """Resolve a pasted list with indexed lookups, preserving order and uncertainty."""
+    keys = [catalog_code_key(code) or catalog_date_code(code) for code in codes]
+    numeric = {key for key in keys if catalog_date_code(key)}
+    unique = set(keys) - numeric - {""}
     matches: dict[str, PlaylistMember | None] = {}
+    if numeric:
+        # Old code-key indexes omit numeric IDs. Use the indexed original value
+        # and keep differently padded suffixes distinct, even on existing databases.
+        variants = numeric | {key.replace("-", "_") for key in numeric}
+        rows = select(Work.primary_code, Work.id, Work.title).where(Work.primary_code.in_(variants))
+        for raw, work_id, title in session.execute(rows):
+            key = catalog_date_code(raw)
+            matches[key] = None if key in matches else PlaylistMember(id=work_id, title=title)
     if unique:
         refresh_work_codes(session)
         statement = (

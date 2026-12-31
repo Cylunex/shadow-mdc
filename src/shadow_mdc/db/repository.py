@@ -1616,6 +1616,7 @@ class Repository:
         tags: list[str] | None = None,
         plot: str | None = None,
         runtime_seconds: int | None = None,
+        release_date: date | None = None,
         only_missing: bool = False,
         lock_edited: bool = True,
     ) -> Work:
@@ -1634,6 +1635,8 @@ class Repository:
             plot = plot if not work.plot and "plot" not in locks else None
             if work.runtime_seconds or "runtime_seconds" in locks:
                 runtime_seconds = None
+            if work.release_date is not None or "release_date" in locks:
+                release_date = None
         if title is not None:
             work.title = title.strip()
             sources["title"] = "manual"
@@ -1675,6 +1678,11 @@ class Repository:
             sources["runtime_seconds"] = "manual"
             if lock_edited and "runtime_seconds" not in locks:
                 locks.append("runtime_seconds")
+        if release_date is not None:
+            work.release_date = release_date
+            sources["release_date"] = "manual"
+            if lock_edited and "release_date" not in locks:
+                locks.append("release_date")
         work.field_sources = sources
         work.field_locks = locks
         self.sync_work_collections(work)

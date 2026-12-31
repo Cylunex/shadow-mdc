@@ -13,6 +13,7 @@ import pytest
 from shadow_mdc.domain import IdentityHints
 from shadow_mdc.enums import ContentFamily, QueryMode
 from shadow_mdc.providers.javdb import JavDBProvider, parse_javdb_detail
+from shadow_mdc.providers.javdb_api import parse_movie_detail
 
 FIXTURES = Path(__file__).parent / "fixtures"
 NAV_LABELS = {"有碼", "無碼", "歐美", "FC2", "動漫", "類別", "推薦"}
@@ -20,6 +21,41 @@ NAV_LABELS = {"有碼", "無碼", "歐美", "FC2", "動漫", "類別", "推薦"}
 
 def _fixture() -> str:
     return (FIXTURES / "javdb_detail_dldss546.html").read_text(encoding="utf-8")
+
+
+def test_numeric_codes_only_come_from_explicit_number_fields() -> None:
+    url = "https://example.com/v/example"
+    html = '<h2 class="title"><strong>010115_001</strong><strong class="current-title">Example</strong></h2>'
+    assert parse_javdb_detail(html, url).code is None
+    assert parse_javdb_detail(html, url, allow_legacy_codes=True).code == "010115-001"
+    for title_only in (
+        '<h1 class="title">010115-001</h1>',
+        '<h2 class="title"><strong class="current-title">010115-001</strong></h2>',
+        '<h2 class="title"><strong class="origin-title">010115-001</strong>'
+        '<strong class="current-title">Translated</strong></h2>',
+    ):
+        assert parse_javdb_detail(title_only, url, allow_legacy_codes=True).code is None
+    detail = {"id": "example", "number": "010115-01", "title": "Example"}
+    assert parse_movie_detail(detail).code is None
+    assert parse_movie_detail(detail, allow_legacy_codes=True).code == "010115-01"
+    assert parse_movie_detail({"id": "example", "title": "010115-01"}, allow_legacy_codes=True).code is None
+
+
+@pytest.mark.parametrize("code", ["010115-001", "ABC-1"])
+async def test_exact_code_search_can_read_legacy_numbers_without_changing_url_imports(code: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/search":
+            return httpx.Response(200, text='<a class="box" href="/v/example">Example</a>')
+        html = f'<h2 class="title"><strong>{code}</strong><strong class="current-title">Test</strong></h2>'
+        return httpx.Response(200, text=html)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = JavDBProvider(client, "https://example.com")
+        url = "https://example.com/v/example"
+        (by_code,) = await provider.search(IdentityHints(term=code, mode=QueryMode.CODE, code=code))
+        (by_url,) = await provider.search(IdentityHints(term=url, mode=QueryMode.URL, source_url=url))
+    assert by_code.code == code
+    assert by_url.code is None
 
 
 def test_detail_panel_fields_ignore_site_navbar() -> None:
