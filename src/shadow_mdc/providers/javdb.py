@@ -7,7 +7,7 @@ from selectolax.parser import HTMLParser, Node
 
 from ..domain import Artwork, IdentityHints, ProviderDescriptor, ProviderRecord
 from ..enums import ContentFamily, QueryMode
-from ..identity import extract_code
+from ..identity import extract_code, legacy_catalog_code
 from ..media.magnets import MagnetLink, parse_magnet_links_from_html
 from .base import HttpProvider, ProviderError
 from .html import (
@@ -75,6 +75,7 @@ class JavDBProvider(HttpProvider):
     async def search(self, hints: IdentityHints) -> list[ProviderRecord]:
         if hints.mode is QueryMode.URL and hints.source_url:
             return [await self._detail(hints.source_url)]
+        allow_legacy_codes = hints.mode is QueryMode.CODE and bool(legacy_catalog_code(hints.code))
         api = self._app_api
         if api is not None and api.has_token:
             app_error: ProviderError
@@ -84,7 +85,7 @@ class JavDBProvider(HttpProvider):
                 if not rows:
                     return []
                 records = await asyncio.gather(
-                    *(api.movie_detail(movie_id) for movie_id in ids),
+                    *(api.movie_detail(movie_id, allow_legacy_codes=allow_legacy_codes) for movie_id in ids),
                     return_exceptions=True,
                 )
                 matches = [
@@ -101,15 +102,15 @@ class JavDBProvider(HttpProvider):
                 reason = "blocked" if blocked else "http"
                 app_error = ProviderError(self.descriptor.id, reason, "authenticated app search unavailable")
             try:
-                fallback = await self._search_html(hints.term)
+                fallback = await self._search_html(hints.term, allow_legacy_codes=allow_legacy_codes)
             except ProviderError as exc:
                 raise app_error from exc
             if fallback:
                 return fallback
             raise app_error
-        return await self._search_html(hints.term)
+        return await self._search_html(hints.term, allow_legacy_codes=allow_legacy_codes)
 
-    async def _search_html(self, term: str) -> list[ProviderRecord]:
+    async def _search_html(self, term: str, *, allow_legacy_codes: bool) -> list[ProviderRecord]:
         url = f"{self._base_url}/search?q={quote(term)}&f=all"
         html = await self._get_text(self.descriptor.id, url, params={"locale": "zh"})
         _check_region_restriction(html, self.descriptor.id)
@@ -127,7 +128,10 @@ class JavDBProvider(HttpProvider):
             href = canonical.attributes.get("href")
             if href and "/v/" in href:
                 links.append(urljoin(self._base_url + "/", href))
-        results = await asyncio.gather(*(self._detail(link) for link in links[:5]), return_exceptions=True)
+        results = await asyncio.gather(
+            *(self._detail(link, allow_legacy_codes=allow_legacy_codes) for link in links[:5]),
+            return_exceptions=True,
+        )
         records = [result for result in results if isinstance(result, ProviderRecord)]
         if links and not records:
             failure = next((result for result in results if isinstance(result, Exception)), None)
@@ -135,10 +139,10 @@ class JavDBProvider(HttpProvider):
                 raise failure
         return records
 
-    async def _detail(self, url: str) -> ProviderRecord:
+    async def _detail(self, url: str, *, allow_legacy_codes: bool = False) -> ProviderRecord:
         html = await self._get_text(self.descriptor.id, url, params={"locale": "zh"})
         _check_region_restriction(html, self.descriptor.id)
-        record = parse_javdb_detail(html, url)
+        record = parse_javdb_detail(html, url, allow_legacy_codes=allow_legacy_codes)
         return await self._attach_reviews(record, html=html)
 
     async def _attach_reviews(self, record: ProviderRecord, *, html: str | None = None) -> ProviderRecord:
@@ -312,7 +316,7 @@ def _parse_rating(text: str | None) -> tuple[float | None, int | None]:
     return value, count
 
 
-def parse_javdb_detail(html: str, url: str) -> ProviderRecord:
+def parse_javdb_detail(html: str, url: str, *, allow_legacy_codes: bool = False) -> ProviderRecord:
     """Parse a JavDB ``/v/<id>`` detail page into a provider record."""
 
     root = HTMLParser(html)
@@ -323,8 +327,8 @@ def parse_javdb_detail(html: str, url: str) -> ProviderRecord:
         current = title_node.css_first("strong.current-title")
         if current is not None:
             title = current.text(separator=" ", strip=True) or None
-            first = title_node.css_first("strong")
-            if first is not None and first is not current:
+            first = title_node.css_first("strong:first-child:not(.current-title):not(.origin-title)")
+            if first is not None:
                 code_text = first.text(strip=True) or None
         else:
             title = title_node.text(separator=" ", strip=True) or None
@@ -345,11 +349,15 @@ def parse_javdb_detail(html: str, url: str) -> ProviderRecord:
         clipboard.attributes.get("data-clipboard-text") if clipboard is not None else None
     ) or _value_text(blocks.get("code"))
     parsed_code, family = None, ContentFamily.UNKNOWN
-    for candidate in (panel_code, code_text, title):
+    for candidate in (panel_code, code_text):
         if candidate:
             parsed_code, family = extract_code(candidate)
+            if allow_legacy_codes and parsed_code is None:
+                parsed_code = legacy_catalog_code(candidate) or None
             if parsed_code is not None:
                 break
+    if parsed_code is None:
+        parsed_code, family = extract_code(title)
 
     external_id = urlparse(url).path.rstrip("/").split("/")[-1]
     if blocks:

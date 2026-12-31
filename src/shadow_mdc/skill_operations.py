@@ -15,10 +15,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import and_, case, delete, exists, func, or_, select, tuple_
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import Session, load_only
 
 from .api_models import OfflineDirectory
 from .catalog_gaps import gap_conditions
+from .catalog_management import resolve_catalog_codes
 from .classification import category_for_family
 from .classifications import DURATION_FORM_IDS, ClassificationSelection
 from .db.models import (
@@ -40,9 +41,9 @@ from .db.models import (
     WorkTaxonomy,
 )
 from .db.repository import ProviderIdentityConflict, Repository, fill_missing_cover
-from .domain import IdentityHints
+from .domain import IdentityHints, ProviderRecord
 from .enums import ContentFamily, IdentityKind, MatchDecision, MediaCategory, QueryMode
-from .identity import normalize_identity_value, parse_catalog_code
+from .identity import legacy_catalog_code, normalize_identity_value, parse_catalog_code
 from .intake_core import (
     MAGNET_INGEST_PROVIDER,
     MAGNET_INGEST_TAGS,
@@ -57,11 +58,11 @@ from .intake_core import (
     require_service_token,
     select_metadata_providers,
 )
-from .matching import rank_candidates
+from .matching import normalize_title, rank_candidates
 from .media import atomicfile, directory_index
 from .media.artwork import ArtworkStore, ensure_list_thumbnail
 from .media.nfo_import import read_movie_element, resolve_sidecar_nfo
-from .normalize_code import is_format_equivalent
+from .normalize_code import catalog_code_key, is_format_equivalent
 from .providers.base import ProviderSelection
 from .services.archive_result import archive_count, archive_stage
 from .services.catalog_classifications import validate_selection, work_classifications
@@ -95,9 +96,9 @@ class TagsEdit(WorkTarget):
 
 
 class FillInput(WorkTarget):
-    fields: list[Literal["title", "plot", "actors", "artwork", "translation", "runtime_seconds"]] = Field(
-        default=["actors", "artwork", "translation"], min_length=1, max_length=6
-    )
+    fields: list[
+        Literal["title", "plot", "actors", "artwork", "translation", "runtime_seconds", "release_date"]
+    ] = Field(default=["actors", "artwork", "translation"], min_length=1, max_length=7)
     providers: ProviderSelection | None = None
 
 
@@ -293,9 +294,35 @@ def _missing_metadata_fields(work: Work, fields: Set[str]) -> set[str]:
             "actors": work.actors,
             "artwork": work.has_cover or work.artwork_locked,
             "runtime_seconds": work.runtime_seconds,
+            "release_date": work.release_date,
         }.items()
         if key in fields and not value
     }
+
+
+def _legacy_jav_code(work: Work) -> str:
+    if work.family != ContentFamily.JAV or work.category != MediaCategory.JAPAN:
+        return ""
+    return legacy_catalog_code(work.primary_code)
+
+
+def _require_unique_legacy_work(session: Session, work: Work, code: str) -> None:
+    match = resolve_catalog_codes(session, [code])[0]
+    if _legacy_jav_code(work) != code or not match.work or match.work.id != work.id:
+        raise HTTPException(409, "legacy catalog code is ambiguous or changed")
+
+
+def _verified_legacy_record(repo: Repository, work: Work, record: ProviderRecord) -> bool:
+    """Short serials and bare numbers can be ambiguous. Require independent evidence."""
+    code = legacy_catalog_code(work.primary_code)
+    if not code or code != legacy_catalog_code(record.code):
+        return False
+    owner = repo.find_work_by_provider_identity(record.provider, record.external_id, exact=True)
+    if owner is not None:
+        return owner.id == work.id
+    local = normalize_title(work.original_title or work.title)
+    remote = normalize_title(record.original_title or record.title)
+    return local == remote and catalog_code_key(local) != code and any(c.isalpha() for c in local)
 
 
 def apply_tags(repo: Repository, work_id: str, add: list[str], remove: list[str]) -> list[str]:
@@ -901,6 +928,10 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                     )
                 else:
                     code, family = parse_catalog_code(work.primary_code, MediaCategory(work.category))
+                    legacy_code = _legacy_jav_code(work)
+                    if legacy_code:
+                        _require_unique_legacy_work(session, work, legacy_code)
+                        code, family = legacy_code, ContentFamily.JAV
                     if not code:
                         errors.append("unrecognized catalog code; provide verified fields with works.update")
                     elif not is_format_equivalent(code, work.primary_code):
@@ -921,12 +952,16 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                             raise HTTPException(404, "work not found")
                         if not work.primary_code or not is_format_equivalent(code, work.primary_code):
                             raise HTTPException(409, "work identity changed during lookup")
+                        if legacy_code:
+                            _require_unique_legacy_work(session, work, legacy_code)
                         fields = set(payload.fields) - set(work.field_locks or [])
                         missing = _missing_metadata_fields(work, fields)
                         for candidate in rank_candidates(hints, batch.records):
                             if not missing or candidate.decision is not MatchDecision.ACCEPT:
                                 break
                             record = candidate.record
+                            if legacy_code and not _verified_legacy_record(repo, work, record):
+                                continue
                             if not repo.can_merge_provider_record(work, record):
                                 continue
                             updates: dict[str, str] = {}
@@ -939,6 +974,7 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                                 title=updates.get("title"),
                                 plot=updates.get("plot"),
                                 actors=list(record.actors) if "actors" in missing and record.actors else None,
+                                release_date=record.release_date if "release_date" in missing else None,
                                 runtime_seconds=(
                                     record.runtime_seconds
                                     if "runtime_seconds" in missing and record.runtime_seconds
@@ -952,6 +988,8 @@ def build_operator_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
                                 written.append("actors")
                             if "runtime_seconds" in missing and record.runtime_seconds:
                                 written.append("runtime_seconds")
+                            if "release_date" in missing and record.release_date is not None:
+                                written.append("release_date")
                             if "artwork" in missing and fill_missing_cover(work, record):
                                 written.append("artwork")
                             work.field_sources = {

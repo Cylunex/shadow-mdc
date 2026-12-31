@@ -44,6 +44,12 @@ def catalog_code_key(raw: str | None) -> str:
     return f"{match[1]}-{match[2]}" if match else ""
 
 
+def catalog_date_code(raw: str | None) -> str:
+    """Match a complete stored numeric identifier, never a date embedded in a filename."""
+    code = (raw or "").strip()
+    return code.replace("_", "-") if re.fullmatch(r"[0-9]{6}[-_][0-9]{2,4}", code) else ""
+
+
 def to_comparison_key(raw: str | None) -> str:
     """Comparison key with separators removed (letters/digits preserved).
 
